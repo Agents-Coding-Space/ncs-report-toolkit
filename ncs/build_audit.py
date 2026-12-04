@@ -66,9 +66,10 @@ def rollup(host, crit, code_index) -> dict:
     """Gộp mọi sub-control của 1 (host, mã) → 1 dòng."""
     items = [a for a in host.audits if a.code == crit.code]
     if not items:
-        return {"result": "N/A", "evidence": "—",
-                "note": "Control không xuất hiện trong kết quả quét — điều kiện áp dụng không thoả",
-                "n": 0, "counts": Counter()}
+        # Không có kết quả trong .nessus → để trống (không ghi "Không áp dụng").
+        # Việc thiếu mã được báo riêng ở sheet "Đối soát mã".
+        return {"result": "", "evidence": "",
+                "note": "", "n": 0, "counts": Counter()}
     counts = Counter(a.result for a in items)
     worst = max(items, key=lambda a: RESULT_RANK.get(a.result, 0)).result
     blocks = []
@@ -136,12 +137,17 @@ def _sheet_summary(ws, project, date, hosts, checklist, note):
         n_fail = res.get("FAILED", 0) + res.get("ERROR", 0)
         n_pass = res.get("PASSED", 0)
         n_na = res.get("N/A", 0)
+        n_none = res.get("", 0)
         total = n_fail + n_pass
         rate = f"{n_pass / total * 100:.1f}%" if total else "—"
+        summary_txt = f"{n_pass} Pass / {n_fail} Failed / {n_na} N/A"
+        if n_none:
+            summary_txt += f" / {n_none} chưa có kết quả"
+        summary_txt += f" — Tỉ lệ Pass {rate}"
         vals = [i + 1, h.label, h.ip, h.mac or "—",
                 "Máy chủ" if h.os_family in ("WIN", "LNX") else "Thiết bị",
                 h.os or "—", "TCVN 11930:2017", date,
-                f"{n_pass} Pass / {n_fail} Failed / {n_na} N/A — Tỉ lệ Pass {rate}",
+                summary_txt,
                 "Có xác thực" if h.credentialed else "Không xác thực"]
         for k, v in enumerate(vals):
             cell = ws.cell(r + k, col, v)
@@ -181,7 +187,7 @@ def _sheet_summary(ws, project, date, hosts, checklist, note):
     for i, (cat, n) in enumerate(sorted(cats.items(), key=lambda kv: (-kv[1], kv[0])), 1):
         res = cat_res[cat]
         vals = [i, cat, res.get("PASSED", 0), res.get("FAILED", 0) + res.get("ERROR", 0),
-                res.get("N/A", 0), res.get("WARNING", 0)]
+                res.get("N/A", 0), res.get("WARNING", 0) + res.get("", 0)]
         for j, v in enumerate(vals):
             cell = ws.cell(rr, 6 + j, v)
             cell.font = F(10)
@@ -217,7 +223,7 @@ def _sheet_checklist(ws, project, date, hosts, checklist, stats):
             vals = [stt, h.label, h.ip, crit.code, crit.group or "—", crit.title,
                     crit.risk or "—", crit.criteria or "—", crit.method or "—",
                     RESULT_VI.get(ro["result"], ro["result"]),
-                    clip(ro["evidence"]) if ro["evidence"] else "—",
+                    clip(ro["evidence"]) if ro["evidence"] else "",
                     ro["note"], crit.recommend or "—",
                     crit.cis or crit.tcvn or "—",
                     ro["n"]]
@@ -261,7 +267,7 @@ def _sheet_groups(ws, project, date, hosts, checklist, stats):
         npass = res.get("PASSED", 0)
         nfail = res.get("FAILED", 0) + res.get("ERROR", 0)
         nna = res.get("N/A", 0)
-        nwait = res.get("WARNING", 0)
+        nwait = res.get("WARNING", 0) + res.get("", 0)
         total = npass + nfail
         vals = [i, grp, n_crit[grp], npass, nfail, nna, nwait,
                 f"{npass / total * 100:.1f}%" if total else "—"]

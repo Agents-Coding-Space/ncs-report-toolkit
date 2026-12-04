@@ -100,7 +100,7 @@ def _fill_assets(ws, hosts, override: dict) -> None:
             "env": ov.get("env") or "Production",
             "critical": ov.get("critical") or "Quan trọng",
             "virt": ov.get("virt") or "—",
-            "vlan": ov.get("vlan") or h.zone or "—",
+            "vlan": ov.get("vlan") or h.zone or "",
             "owner": ov.get("owner") or "—",
             "kind": ov.get("kind") or "VA & Security Audit",
             "std": ov.get("std") or "TCVN 11930:2017",
@@ -229,7 +229,7 @@ def _build_audit_sheet(ws, hosts, checklist):
         res = Counter(a.result for a in h.audits)
         vals = [i + 1, h.label, h.ip, h.mac or "—", h.os or "—", "TCVN 11930:2017",
                 res.get("PASSED", 0), res.get("FAILED", 0) + res.get("ERROR", 0),
-                res.get("N/A", 0), res.get("WARNING", 0)]
+                res.get("N/A", 0), res.get("WARNING", 0) + res.get("", 0)]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, v)
             cell.font = F(11)

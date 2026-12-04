@@ -77,11 +77,13 @@ Bóc sản phẩm theo thứ tự: CPE → giao thức (nếu là lỗi cấu h�
 | Vùng DMZ / Public / Internet | Cao |
 | Vùng LAN / Nội bộ | Trung bình |
 | Vùng MGMT / Cô lập | Thấp |
-| Không khai báo vùng | Cao (giữ nguyên mức CVSS) |
+| Chưa khai báo vùng | **để trống** (không tự đoán) |
 
 `Rủi ro thực tế = MATRIX[Mức CVSS][Exposure]` · `Mức độ (báo cáo) = Rủi ro thực tế` · thiếu CVSS → `⚠ nhập tay`.
 
-**Audit** — map `Mã kiểm tra` (WIN-*/LNX-*) ↔ `compliance-check-name` trong `.nessus`; nhiều sub-control cùng mã → roll-up theo mức xấu nhất (`ERROR > FAILED > WARNING > PASSED`), bằng chứng gắn tiền tố `[tên check]`.
+**Nguồn vùng mạng** (ưu tiên giảm dần): `--zones` → `--assets` (`vlan`/`zone`) → cột K `2. Danh mục tài sản` của `<project>_Master.xlsx` lần trước → `Assets/Master.xlsx`.
+
+**Audit** — map `Mã kiểm tra` (WIN-*/LNX-*) ↔ `compliance-check-name` trong `.nessus`; nhiều sub-control cùng mã → roll-up theo mức xấu nhất (`ERROR > FAILED > WARNING > PASSED`), bằng chứng gắn tiền tố `[tên check]`. Mã không có trong kết quả quét → **để trống** (không ghi "Không áp dụng"), chỉ báo ở sheet `Đối soát mã` và cảnh báo QA.
 
 **Master** — `2. Danh mục tài sản` là nguồn chuẩn, khóa chính `Asset_ID`; đối soát `Asset_ID → IP → Hostname`; chỉ ghi vùng kết quả, không sửa sheet khảo sát 0–5; tự backup `Master_backup_<timestamp>.xlsx`.
 

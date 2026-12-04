@@ -348,10 +348,10 @@ def build_groups(rows: list[dict]) -> tuple[list[dict], dict]:
                 counts[sev] += 1
         sev_max = min((SEV_INT.get(int(m.get("severity") or 0), "Thông tin")
                        for m in members), key=lambda s: SEV_ORDER.get(s, 9))
-        # Mức độ (báo cáo) = MAX của Rủi ro thực tế trong nhóm (bỏ dòng ⚠ nhập tay)
+        # Mức độ (báo cáo) = MAX của Rủi ro thực tế trong nhóm (bỏ dòng ⚠ nhập tay / chưa có Exposure)
         rep = [m.get("report_level") for m in members
                if m.get("report_level") and not m.get("manual")]
-        rep_max = min(rep, key=lambda s: SEV_ORDER.get(s, 9)) if rep else sev_max
+        rep_max = min(rep, key=lambda s: SEV_ORDER.get(s, 9)) if rep else ""
         cvss_max = max(filter(None, [m.get("cvss3") or m.get("cvss2") for m in members]),
                        default=None)
         cves, n_cve = _top_cves(members)

@@ -187,7 +187,7 @@ def _host_stats(hosts, checklist):
         out[h.ip] = {
             "crit": cnt.get(4, 0), "high": cnt.get(3, 0), "med": cnt.get(2, 0),
             "low": cnt.get(1, 0), "info": cnt.get(0, 0),
-            "pass": n_pass, "fail": n_fail, "na": res.get("N/A", 0),
+            "pass": n_pass, "fail": n_fail, "na": res.get("N/A", 0) + res.get("", 0),
             "warn": res.get("WARNING", 0),
             "rate": f"{n_pass / total * 100:.1f}%" if total else "—",
         }
@@ -502,17 +502,20 @@ def _prio_label(sev: str) -> str:
 
 
 def _exposure_note(g) -> str:
-    exps = Counter(m.get("exposure", "—") for m in g["members"])
+    exps = Counter(m.get("exposure") or "Chưa xác định" for m in g["members"])
     if not exps:
-        return "—"
+        return ""
     return ", ".join(f"{k}: {v}" for k, v in exps.most_common())
 
 
 def _risk_note(g) -> str:
     """Mức độ rủi ro thực tế = ma trận CVSS × Exposure (lấy mức cao nhất trong nhóm)."""
-    risks = Counter(m.get("risk_actual", "—") for m in g["members"])
-    order = {"Nghiêm trọng": 0, "Cao": 1, "Trung bình": 2, "Thấp": 3, "—": 9}
+    risks = Counter(m.get("risk_actual") or "Chưa xác định" for m in g["members"])
+    order = {"Nghiêm trọng": 0, "Cao": 1, "Trung bình": 2, "Thấp": 3,
+             "Chưa xác định": 8, "—": 9}
     top = sorted(risks, key=lambda k: order.get(k, 9))[0]
+    if top == "Chưa xác định":
+        return "Chưa xác định (thiếu vùng mạng)"
     manual = sum(1 for m in g["members"] if m.get("manual"))
     txt = f"{top} ({risks[top]}/{len(g['members'])} phát hiện)"
     if manual:
@@ -951,7 +954,7 @@ def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
                 results.append(worst)
                 if worst in ("FAILED", "ERROR"):
                     fail_ips.append(h.ip)
-            overall = max(results, key=lambda s: RESULT_RANK.get(s, 0)) if results else "N/A"
+            overall = max(results, key=lambda s: RESULT_RANK.get(s, 0)) if results else ""
             vals = [i, crit.title, RESULT_VI.get(overall, overall),
                     "\n".join(fail_ips) if fail_ips else "",
                     (crit.recommend or "") if overall in ("FAILED", "ERROR") else ""]

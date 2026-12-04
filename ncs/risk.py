@@ -7,9 +7,9 @@ Công thức (theo yêu cầu khách hàng):
            DMZ / Public / Internet → Cao
            LAN / Nội bộ / Internal → Trung bình
            MGMT / Cô lập / Isolated → Thấp
-       Không khai báo vùng → Cao (giữ nguyên mức CVSS, không tự hạ mức)
+       Chưa khai báo vùng → để trống (không tự đoán), ghi lý do ở cột Ghi chú
   2. Rủi ro thực tế = MATRIX[Mức CVSS][Exposure]
-  3. Mức độ (báo cáo) = Rủi ro thực tế; nếu thiếu CVSS → nhập tay.
+  3. Mức độ (báo cáo) = Rủi ro thực tế; thiếu CVSS → nhập tay.
 """
 from __future__ import annotations
 
@@ -45,14 +45,14 @@ def parse_av(vector: str) -> str:
 
 
 def zone_level(zone: str) -> str:
-    """Vùng mạng → Exposure. Không rõ vùng → 'Cao' (giữ nguyên mức CVSS, không hạ)."""
+    """Vùng mạng → Exposure. Chưa/không rõ vùng → '' (để trống, không đoán)."""
     z = (zone or "").strip().lower()
     if not z:
-        return "Cao"
+        return ""
     for k, v in ZONE_MAP.items():
         if k in z:
             return v
-    return "Cao"
+    return ""
 
 
 def cvss_level(score: float | None) -> str:
@@ -70,21 +70,25 @@ def cvss_level(score: float | None) -> str:
 
 
 def exposure_of(vector: str, zone: str) -> tuple[str, str]:
-    """Trả (exposure, lý do)."""
+    """Trả (exposure, lý do). Exposure rỗng khi chưa khai báo vùng mạng."""
     av = parse_av(vector)
     if av in ("L", "P"):
         return "Thấp", f"AV:{av} (khai thác cục bộ/vật lý)"
-    if not vector:
-        return zone_level(zone), f"Không có vector — theo vùng mạng ({zone or 'không rõ'})"
-    return zone_level(zone), f"AV:{av or '?'} — theo vùng mạng ({zone or 'không rõ'})"
+    lvl = zone_level(zone)
+    if not lvl:
+        return "", f"AV:{av or '?'} — chưa khai báo vùng mạng, cần nhập Exposure"
+    return lvl, f"AV:{av or '?'} — theo vùng mạng ({zone})"
 
 
 def risk_of(score: float | None, exposure: str) -> tuple[str, str]:
-    """Trả (rủi ro thực tế, mức độ báo cáo). Mức độ = rủi ro, trừ khi thiếu CVSS."""
+    """Trả (rủi ro thực tế, mức độ báo cáo). Rỗng khi thiếu CVSS hoặc thiếu Exposure."""
     if score is None:
         return "", "⚠ nhập tay"
+    if not exposure:
+        return "", ""
     lvl = cvss_level(score)
-    return RISK_MATRIX.get(lvl, {}).get(exposure, lvl), RISK_MATRIX.get(lvl, {}).get(exposure, lvl)
+    val = RISK_MATRIX.get(lvl, {}).get(exposure, lvl)
+    return val, val
 
 
 def annotate(row: dict, zone: str) -> dict:
@@ -96,10 +100,15 @@ def annotate(row: dict, zone: str) -> dict:
     row["cvss_level"] = cvss_level(score)
     row["exposure"] = exp
     row["exposure_reason"] = why
-    row["risk_actual"] = risk or "—"
+    row["risk_actual"] = risk
     row["report_level"] = report
     row["manual"] = report.startswith("⚠")
-    row["priority"] = PRIO.get(report, "P4") if not row["manual"] else "—"
+    if row["manual"]:
+        row["priority"] = "—"
+    elif not report:
+        row["priority"] = ""
+    else:
+        row["priority"] = PRIO.get(report, "P4")
     return row
 
 

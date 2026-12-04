@@ -51,7 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--master", default=str(DEFAULT_MASTER), metavar="XLSX",
                    help="Master template (mặc định Assets/Master.xlsx).")
     p.add_argument("--assets", metavar="XLSX", help="Excel/JSON phụ trợ điền thông tin tài sản.")
-    p.add_argument("--zones", metavar="JSON", help='{"10.0.0.1": "DMZ"} — vùng mạng theo IP.')
+    p.add_argument("--zones", metavar="JSON",
+                   help='{"10.0.0.1": "DMZ"} — vùng mạng theo IP (ưu tiên cao nhất).')
     p.add_argument("--template", default=str(DEFAULT_TEMPLATE), metavar="DOCX",
                    help="SAMPLE.docx dùng để sinh báo cáo.")
     p.add_argument("--out", default=str(DEFAULT_OUT), metavar="DIR", help="Thư mục xuất.")
@@ -82,28 +83,64 @@ def _pick_project(args) -> str:
     return "DuAn"
 
 
-def _load_zones(args, master: Path) -> dict[str, str]:
+def _zone_from_master(path: Path) -> dict[str, str]:
+    """Đọc cột K (Vùng mạng / VLAN) của sheet '2. Danh mục tài sản'."""
+    out: dict[str, str] = {}
+    if not path or not Path(path).exists():
+        return out
+    try:
+        from openpyxl import load_workbook
+        wb = load_workbook(str(path), data_only=True)
+        if "2. Danh mục tài sản" not in wb.sheetnames:
+            return out
+        ws = wb["2. Danh mục tài sản"]
+        for r in range(7, ws.max_row + 1):
+            ip = ws.cell(r, 3).value
+            vlan = ws.cell(r, 11).value
+            if ip and vlan and str(vlan).strip() not in ("—", "-", "N/A", ""):
+                out.setdefault(str(ip).strip(), str(vlan).strip())
+    except Exception as exc:
+        print(f"[WARN] đọc Master để lấy vùng mạng: {exc}")
+    return out
+
+
+def _zone_from_assets(assets: dict) -> dict[str, str]:
+    """Lấy 'vlan' / 'zone' từ --assets (JSON hoặc Excel)."""
+    out: dict[str, str] = {}
+    for ip, rec in (assets or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        z = rec.get("vlan") or rec.get("zone") or rec.get("vùng mạng")
+        if z:
+            out[str(ip).strip()] = str(z).strip()
+    return out
+
+
+def _load_zones(args, out_dir: Path | None = None, project: str = "") -> dict[str, str]:
+    """Ưu tiên: --zones > --assets (vlan/zone) > Master lần trước > Master template."""
     zones: dict[str, str] = {}
+
+    # 3. Master của lần chạy trước (nguồn thực tế nhất)
+    if out_dir:
+        prev = Path(out_dir) / f"{project}_Master.xlsx"
+        zones.update(_zone_from_master(prev))
+
+    # 2. --assets (vlan / zone theo IP)
+    for ip, z in _zone_from_assets(_load_assets_override(args.assets)).items():
+        zones.setdefault(ip, z)
+
+    # 4. Master template (nếu có điền sẵn)
+    for ip, z in _zone_from_master(Path(args.master)).items():
+        zones.setdefault(ip, z)
+
+    # 1. --zones ghi đè tất cả
     if args.zones and Path(args.zones).exists():
         try:
             data = json.loads(Path(args.zones).read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                zones.update({str(k): str(v) for k, v in data.items()})
+                zones.update({str(k).strip(): str(v).strip() for k, v in data.items()})
         except Exception as exc:
             print(f"[WARN] zones.json lỗi: {exc}")
-    if master and Path(master).exists():
-        try:
-            from openpyxl import load_workbook
-            wb = load_workbook(str(master), data_only=True)
-            if "2. Danh mục tài sản" in wb.sheetnames:
-                ws = wb["2. Danh mục tài sản"]
-                for r in range(7, ws.max_row + 1):
-                    ip = ws.cell(r, 3).value
-                    vlan = ws.cell(r, 11).value
-                    if ip and vlan and str(ip).strip() not in zones:
-                        zones[str(ip).strip()] = str(vlan).strip()
-        except Exception as exc:
-            print(f"[WARN] đọc Master để lấy vùng mạng: {exc}")
     return zones
 
 
@@ -141,7 +178,7 @@ def _load_assets_override(path: str | None) -> dict:
         return {}
 
 
-def _qa(counters: dict, groups: list[dict], hosts, checklist) -> dict:
+def _qa(counters: dict, groups: list[dict], hosts, checklist, rows=None) -> dict:
     fails, warns = [], []
     if counters.get("sum_crit") != counters.get("total_crit"):
         fails.append(f"Zero-Miss Crit: {counters.get('sum_crit')} != {counters.get('total_crit')}")
@@ -167,6 +204,11 @@ def _qa(counters: dict, groups: list[dict], hosts, checklist) -> dict:
             if absent:
                 warns.append(f"{h.ip}: {len(absent)} mã checklist không có trong .nessus "
                              f"({', '.join(absent[:4])}{'…' if len(absent) > 4 else ''})")
+    no_zone = [h.ip for h in hosts if not (h.zone or "").strip()]
+    if no_zone:
+        n_blank = sum(1 for r in (rows or []) if not r.get("exposure"))
+        warns.append(f"{len(no_zone)} host chưa khai báo vùng mạng → {n_blank} dòng Exposure/Rủi ro "
+                     f"để trống ({', '.join(no_zone[:4])}{'…' if len(no_zone) > 4 else ''})")
     return {"pass": 2 - len(fails) + 1 if fails else 3, "fail": fails, "warn": warns}
 
 
@@ -210,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"      {len(scan.files)} file · {len(scan.hosts)} host · "
           f"{scan.counters.get('items', 0)} ReportItem")
 
-    zones = _load_zones(args, Path(args.master))
+    zones = _load_zones(args, out_dir, project)
     for h in scan.hosts:
         h.zone = zones.get(h.ip, "")
 
@@ -232,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     _print_recon(counters, groups, scan.hosts, ck)
 
     if args.qa_only:
-        qa = _qa(counters, groups, scan.hosts, ck)
+        qa = _qa(counters, groups, scan.hosts, ck, rows)
         print(f"\nQA: {qa['pass']} PASS · {len(qa['fail'])} FAIL · {len(qa['warn'])} WARN")
         for w in qa["warn"][:20]:
             print(f"  WARN {w}")
@@ -291,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print("      [WARN] không xuất được PDF (thiếu Word COM?)")
 
-    qa = _qa(counters, groups, scan.hosts, ck)
+    qa = _qa(counters, groups, scan.hosts, ck, rows)
     print(f"\nQA: {qa['pass']} PASS · {len(qa['fail'])} FAIL · {len(qa['warn'])} WARN")
     for f in qa["fail"]:
         print(f"  FAIL {f}")
