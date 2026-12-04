@@ -23,7 +23,9 @@ from docx.shared import Pt, RGBColor
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-from .theme import RESULT_RANK, RESULT_VI, SEV_INT, SEV_ORDER
+from . import theme
+from .theme import (PRIO_FILL, PRIO_FONT, PRIO_LABEL, RESULT_RANK, RESULT_VI,
+                    SEV_INT, SEV_ORDER)
 
 # ---------------------------------------------------------------- helpers
 def _iter_body(doc):
@@ -216,11 +218,9 @@ SEV_STYLE = {"Nghiêm trọng": ("C00000", "FFFFFF", True),
              "Thấp": ("70AD47", "FFFFFF", True),
              "Thông tin": (None, None, None)}
 
-# SAMPLE.docx: P1..P4 tô nền, chữ để mặc định (đen) — không set màu chữ
-PRIO_STYLE = {"P1": ("C00000", None, None),
-              "P2": ("FFC000", None, None),
-              "P3": ("FFFF00", None, None),
-              "P4": ("92D050", None, None)}
+def _prio_style() -> dict:
+    """SAMPLE.docx: P1..P4 tô nền, chữ mặc định — màu đọc từ ncs_config.json."""
+    return {k: (v, None, None) for k, v in PRIO_FILL.items()}
 
 RESULT_STYLE = {"PASSED": ("E2EFDA", "375623", True),
                 "FAILED": ("FBE2D5", "C00000", True),
@@ -342,17 +342,30 @@ def clone_block(elements: list, after=None) -> list:
 
 
 # ---------------------------------------------------------------- dữ liệu phụ trợ
-def _host_stats(hosts, checklist):
+def _host_stats(hosts, checklist, groups=None):
+    """Thống kê theo host.
+
+    crit/high/med/low = số NHÓM nguyên nhân (MC-xx) ảnh hưởng host đó — khớp bảng
+    4.1 với 4.2 (mỗi nhóm là 1 dòng). raw_* = số plugin gốc (chỉ để đối soát).
+    """
+    by_host = defaultdict(lambda: Counter())
+    for g in (groups or []):
+        for ip in g.get("hosts") or []:
+            by_host[ip][g["severity"]] += 1
     out = {}
     for h in hosts:
         cnt = Counter(v.severity for v in h.vulns)
         res = Counter(a.result for a in h.audits)
+        gc = by_host[h.ip]
         n_pass = res.get("PASSED", 0)
         n_fail = res.get("FAILED", 0) + res.get("ERROR", 0)
         total = n_pass + n_fail
         out[h.ip] = {
-            "crit": cnt.get(4, 0), "high": cnt.get(3, 0), "med": cnt.get(2, 0),
-            "low": cnt.get(1, 0), "info": cnt.get(0, 0),
+            "crit": gc.get("Nghiêm trọng", 0), "high": gc.get("Cao", 0),
+            "med": gc.get("Trung bình", 0), "low": gc.get("Thấp", 0),
+            "info": gc.get("Thông tin", 0),
+            "raw_crit": cnt.get(4, 0), "raw_high": cnt.get(3, 0),
+            "raw_med": cnt.get(2, 0), "raw_low": cnt.get(1, 0), "raw_info": cnt.get(0, 0),
             "pass": n_pass, "fail": n_fail, "na": res.get("N/A", 0) + res.get("", 0),
             "warn": res.get("WARNING", 0),
             "rate": f"{n_pass / total * 100:.1f}%" if total else "—",
@@ -379,11 +392,17 @@ def build(ctx: dict, out_docx: Path, template: Path) -> dict:
     meta = ctx.get("meta", {})
 
     doc = Document(str(template))
-    stats = _host_stats(hosts, checklist)
+    stats = _host_stats(hosts, checklist, groups)
     tot = Counter()
     for s in stats.values():
-        for k in ("crit", "high", "med", "low", "pass", "fail", "na", "warn"):
+        for k in ("pass", "fail", "na", "warn"):
             tot[k] += s[k]
+    # VA đếm theo nhóm nguyên nhân (1 nhóm = 1 dòng ở Mục 4.2), không cộng dồn per-host
+    for g in groups:
+        key = {"Nghiêm trọng": "crit", "Cao": "high", "Trung bình": "med",
+               "Thấp": "low", "Thông tin": "info"}.get(g["severity"])
+        if key:
+            tot[key] += 1
 
     _fill_metadata(doc, meta, project, date, hosts)
     _fill_scope(doc, hosts)
@@ -395,7 +414,6 @@ def build(ctx: dict, out_docx: Path, template: Path) -> dict:
     _fill_group_stats(doc, hosts, checklist)
     _fill_per_host_blocks(doc, hosts, checklist, stats)
     _fill_roadmap(doc, groups)
-    _fill_conclusion(doc, hosts, groups, tot)
     _fill_appendix(doc, hosts, checklist)
 
     out_docx.parent.mkdir(parents=True, exist_ok=True)
@@ -558,9 +576,11 @@ def _fill_va_list(doc, groups):
     t = tbls[0]
     rows = ensure_rows(t, len(groups), keep=1, template_idx=1)
     for row, g in zip(rows, groups):
+        # SAMPLE dùng hostname ở cột "Đối tượng ảnh hưởng" (không phải IP)
+        names = g.get("host_names") or g["hosts"]
         vals = [g["code"], g["title"], g["severity"],
                 round(g["cvss_max"], 1) if g["cvss_max"] else "—",
-                "\n".join(g["hosts"][:6]) + (f"\n(+{len(g['hosts']) - 6})" if len(g["hosts"]) > 6 else "")]
+                "\n".join(names[:6]) + (f"\n(+{len(names) - 6})" if len(names) > 6 else "")]
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v,
@@ -570,7 +590,7 @@ def _fill_va_list(doc, groups):
 
 # ---------------------------------------------------------------- 6. finding cards
 def _fill_finding_cards(doc, groups):
-    """Nhân bản cụm MC-01 (Mini-title + bảng 4x4 + Mô tả + Khuyến nghị)."""
+    """Nhân bản cụm MC-01: Mini-title + bảng 3x4 + Mô tả + Ảnh hưởng + Khuyến nghị."""
     body = doc.element.body
     children = list(body)
     start = None
@@ -584,11 +604,12 @@ def _fill_finding_cards(doc, groups):
     if start is None:
         return
 
-    # cụm mẫu: 7 phần tử (Mini-title, tbl, p trống, 'Mô tả', desc, 'Khuyến nghị', rec)
-    proto = children[start:start + 7]
+    # cụm mẫu: 9 phần tử
+    # (Mini-title, tbl, p trống, 'Mô tả', desc, 'Ảnh hương', impact, 'Khuyến nghị', rec)
+    proto = children[start:start + 9]
     # xoá toàn bộ phần còn lại của §4.3 (từ phần tử thứ 8 tới trước Heading "5.")
     end = None
-    for i in range(start + 7, len(children)):
+    for i in range(start + 9, len(children)):
         ch = children[i]
         if ch.tag.split("}")[-1] == "p":
             txt = _p_text(ch).strip()
@@ -596,7 +617,7 @@ def _fill_finding_cards(doc, groups):
                 end = i
                 break
     if end is not None:
-        for ch in children[start + 7:end]:
+        for ch in children[start + 9:end]:
             delete_element(ch)
 
     # điền bản gốc
@@ -620,17 +641,14 @@ def _fill_one_card(doc, els, g):
 
     tbl = Table(els[1], doc)
     rows = tbl.rows
-    if len(rows) >= 4:
+    if len(rows) >= 3:
         set_cell(rows[0].cells[1], g["severity"], bold=True)
         style_cell(rows[0].cells[1], SEV_STYLE, g["severity"])
         set_cell(rows[0].cells[3], f"{g['cvss_max']:.1f}" if g["cvss_max"] else "—", bold=True)
         set_cell(rows[1].cells[1], ", ".join(g["hosts"][:4]))
         set_cell(rows[1].cells[3], _prio_label(g["severity"]), bold=True)
-        _text_color(rows[1].cells[3], "C00000")
+        _text_color(rows[1].cells[3], _prio_font(g["severity"]))
         set_cell(rows[2].cells[1], g["cves"][:300])
-        set_cell(rows[3].cells[1], _exposure_note(g))
-        set_cell(rows[3].cells[3], _risk_note(g), bold=True)   # Mức độ rủi ro thực tế
-        _text_color(rows[3].cells[3], "C00000")
 
     # Mô tả
     desc = (g.get("description") or g.get("synopsis") or "").strip()
@@ -640,16 +658,19 @@ def _fill_one_card(doc, els, g):
     extra = []
     if g["mskb"] and g["mskb"] != "—":
         extra.append(f"Bản vá/Advisory liên quan: {_kb_list(g['mskb'])}.")
-    extra.append(f"Nhóm gồm {g['n_vulns']} lỗ hổng trên {g['n_hosts']} máy chủ "
-                 f"({g['breakdown']}).")
+    extra.append(f"Phân bố mức độ: {g['breakdown']}; ảnh hưởng "
+                 f"{g['n_hosts']} máy chủ.")
     _set_para_text(Paragraph(els[4], doc), " ".join([desc] + extra))
     _keep_with_next(Paragraph(els[3], doc))
+
+    _set_para_text(Paragraph(els[6], doc), _impact_note(g))
+    _keep_with_next(Paragraph(els[5], doc))
 
     rec = _squash(g["solutions"]) or "Cập nhật bản vá và cấu hình theo khuyến nghị của nhà sản xuất."
     if g["n_solution"]:
         rec += f" (còn {g['n_solution']} khuyến nghị khác trong tệp đính kèm)."
-    _set_para_text(Paragraph(els[6], doc), rec)
-    _keep_with_next(Paragraph(els[5], doc))
+    _set_para_text(Paragraph(els[8], doc), rec)
+    _keep_with_next(Paragraph(els[7], doc))
 
 
 def _set_para_text(p: Paragraph, text: str):
@@ -703,11 +724,13 @@ def _kb_list(mskb: str) -> str:
 
 
 def _prio_label(sev: str) -> str:
-    return {"Nghiêm trọng": "P1 – Khẩn cấp (07 ngày)",
-            "Cao": "P2 – Cao (30 ngày)",
-            "Trung bình": "P3 – Trung bình (90 ngày)",
-            "Thấp": "P4 – Theo kế hoạch",
-            "Thông tin": "Theo dõi"}.get(sev, "P3")
+    """Nhãn ưu tiên KHÔNG kèm thời hạn (báo cáo không ghi ngày)."""
+    return PRIO_LABEL.get(sev, "P3 – Trung bình")
+
+
+def _prio_font(sev: str) -> str:
+    """Màu chữ nhãn ưu tiên theo mức độ (P1..P4)."""
+    return PRIO_FONT.get(_prio_key(sev), "C00000")
 
 
 def _prio_key(sev: str) -> str:
@@ -721,6 +744,25 @@ def _exposure_note(g) -> str:
     if not exps:
         return ""
     return ", ".join(f"{k}: {v}" for k, v in exps.most_common())
+
+
+def _impact_note(g) -> str:
+    """Ảnh hưởng suy ra từ metric CVSS (C/I/A) + KEV — dữ liệu thật, không bịa."""
+    from . import cvss
+    top = max(g["members"], key=lambda m: (m.get("cvss3") or m.get("cvss2") or 0))
+    parts = cvss.parse(top.get("cvss3_vector") or top.get("cvss2_vector") or "")
+    label = {"H": "Cao", "L": "Thấp", "N": "Không ảnh hưởng"}
+    bits = []
+    for key, name in (("C", "bí mật"), ("I", "toàn vẹn"), ("A", "sẵn sàng")):
+        val = parts.get(key, "")
+        if val in label and label[val] != "Không ảnh hưởng":
+            bits.append(f"{name} ({label[val]})")
+    txt = ("Ảnh hưởng tới " + ", ".join(bits) + ".") if bits else ""
+    if g.get("kev"):
+        txt += " Lỗ hổng đã được ghi nhận khai thác thực tế (CISA KEV)."
+    if g["n_hosts"] > 1:
+        txt += f" Phạm vi {g['n_hosts']} máy chủ."
+    return txt.strip() or "Chưa đủ dữ liệu để xác định ảnh hưởng — xem mô tả và khuyến nghị."
 
 
 def _risk_note(g) -> str:
@@ -912,41 +954,13 @@ def _fill_roadmap(doc, groups):
     for row, g in zip(rows, groups):
         vals = [_prio_label(g["severity"]), g["code"], g["title"],
                 ", ".join(g["hosts"][:5]) + (f" (+{len(g['hosts']) - 5})" if len(g["hosts"]) > 5 else ""),
-                "☐ Chưa thực hiện"]
+                theme.ROADMAP_STATUS]
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 1, 4) else None)
-        style_cell(row.cells[0], PRIO_STYLE, _prio_key(g["severity"]))
-
-
-# ---------------------------------------------------------------- 11. kết luận
-def _fill_conclusion(doc, hosts, groups, tot):
-    # thay 2 đoạn kết luận
-    paras = [p for p in doc.paragraphs if (p.text or "").strip()]
-    target = None
-    for p in paras:
-        if (p.text or "").startswith("Kết quả rà quét mã độc"):
-            target = p
-            break
-    if target is not None:
-        n_crit = sum(g["n_crit"] for g in groups)
-        n_high = sum(g["n_high"] for g in groups)
-        _set_para_text(target,
-                       f"Kết quả rà quét ghi nhận {len(hosts)} máy chủ trong phạm vi, "
-                       f"tổng hợp thành {len(groups)} nhóm nguyên nhân gốc với "
-                       f"{n_crit} phát hiện mức Nghiêm trọng và {n_high} phát hiện mức Cao. "
-                       f"Về cấu hình an toàn, có {tot['pass']} tiêu chí Đạt và "
-                       f"{tot['fail']} tiêu chí Không đạt trên toàn bộ máy chủ.")
-    for p in paras:
-        if (p.text or "").startswith("NCS khuyến nghị") and "ưu tiên khắc phục" in (p.text or ""):
-            top = [g for g in groups if g["severity"] in ("Nghiêm trọng", "Cao")][:3]
-            names = "; ".join(f"{g['code']} ({g['title']})" for g in top) or "—"
-            _set_para_text(p,
-                           f"NCS khuyến nghị ưu tiên khắc phục các nhóm lỗ hổng mức Nghiêm trọng "
-                           f"và Cao, trước hết là: {names}. Đồng thời triển khai lộ trình tại "
-                           f"Mục 6.1 và kiểm tra lại sau khi hoàn tất.")
-            break
+        style_cell(row.cells[0], _prio_style(), _prio_key(g["severity"]))
+        _text_color(row.cells[4], theme.ROADMAP_STATUS_FONT)
 
 
 # ---------------------------------------------------------------- 12. phụ lục

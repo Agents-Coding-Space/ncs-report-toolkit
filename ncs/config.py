@@ -1,0 +1,155 @@
+"""Cấu hình ngoài script — Assets/config/ncs_config.json.
+
+Người dùng chỉnh JSON thay vì sửa code. Thiếu file / thiếu khoá → dùng DEFAULTS,
+in [WARN] một lần, vẫn chạy bình thường (không hardcode trong code nữa).
+
+Cấu trúc:
+  risk   : fallback_zone · cvss_thresholds · zone_map · matrix · priority
+  labels : severity · priority · result · roadmap_status
+  style  : severity_fill · severity_font · priority_fill · result_fill · max_cell
+"""
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PATH = ROOT / "Assets" / "config" / "ncs_config.json"
+
+DEFAULTS: dict = {
+    "risk": {
+        "fallback_zone": "LAN",
+        "cvss_thresholds": {"critical": 9.0, "high": 7.0, "medium": 4.0},
+        "zone_map": {
+            "dmz": "Cao", "public": "Cao", "internet": "Cao", "external": "Cao",
+            "ngoài": "Cao", "công cộng": "Cao",
+            "lan": "Trung bình", "nội bộ": "Trung bình", "noi bo": "Trung bình",
+            "internal": "Trung bình", "intranet": "Trung bình", "server": "Trung bình",
+            "mgmt": "Thấp", "management": "Thấp", "quản trị": "Thấp",
+            "cô lập": "Thấp", "co lap": "Thấp", "isolated": "Thấp", "offline": "Thấp",
+        },
+        "matrix": {
+            "Nghiêm trọng": {"Cao": "Nghiêm trọng", "Trung bình": "Cao", "Thấp": "Cao"},
+            "Cao": {"Cao": "Cao", "Trung bình": "Cao", "Thấp": "Trung bình"},
+            "Trung bình": {"Cao": "Trung bình", "Trung bình": "Trung bình", "Thấp": "Thấp"},
+            "Thấp": {"Cao": "Thấp", "Trung bình": "Thấp", "Thấp": "Thấp"},
+            "Thông tin": {"Cao": "Thấp", "Trung bình": "Thấp", "Thấp": "Thấp"},
+        },
+        "priority": {"Nghiêm trọng": "P1", "Cao": "P2", "Trung bình": "P3",
+                     "Thấp": "P4", "Thông tin": "Theo dõi"},
+    },
+    "labels": {
+        "severity": {"4": "Nghiêm trọng", "3": "Cao", "2": "Trung bình",
+                     "1": "Thấp", "0": "Thông tin"},
+        "priority": {"Nghiêm trọng": "P1 – Khẩn cấp", "Cao": "P2 – Cao",
+                     "Trung bình": "P3 – Trung bình", "Thấp": "P4 – Thấp",
+                     "Thông tin": "Theo dõi"},
+        "result": {"FAILED": "Không đạt", "PASSED": "Đạt",
+                   "WARNING": "Cần kiểm tra thủ công", "ERROR": "Lỗi thực thi",
+                   "N/A": "Không áp dụng"},
+        "roadmap_status": "☐ Chưa làm",
+    },
+    "style": {
+        "severity_fill": {"Nghiêm trọng": "FFC00000", "Cao": "FFE26A0A",
+                          "Trung bình": "FFFFC000", "Thấp": "FF70AD47",
+                          "Thông tin": "FF4472C4"},
+        "severity_font": {"Nghiêm trọng": "FFFFFFFF", "Cao": "FFFFFFFF",
+                          "Trung bình": "FF000000", "Thấp": "FFFFFFFF",
+                          "Thông tin": "FFFFFFFF"},
+        "priority_fill": {"P1": "C00000", "P2": "FFC000", "P3": "FFFF00", "P4": "92D050"},
+        "priority_font": {"P1": "C00000", "P2": "E26A0A", "P3": "BF8F00", "P4": "548235"},
+        "roadmap_status_font": "7F7F7F",
+        "result_fill": {"FAILED": ["FFFFC7CE", "FF9C0006"],
+                        "WARNING": ["FFFFEB9C", "FF9C6500"],
+                        "ERROR": ["FFF8CBAD", "FF833C00"],
+                        "PASSED": ["FFC6EFCE", "FF006100"],
+                        "N/A": ["FFF2F2F2", "FF595959"]},
+        "max_cell": 32000,
+    },
+}
+
+CFG: dict = deepcopy(DEFAULTS)
+PATH: Path | None = None
+WARNED: list[str] = []
+
+
+def _merge(base: dict, over: dict, where: str = "") -> dict:
+    """Deep-merge `over` lên `base`, cảnh báo khoá lạ (giúp phát hiện typo)."""
+    for k, v in (over or {}).items():
+        if k not in base:
+            WARNED.append(f"{where}{k}: khoá không có trong cấu hình mặc định")
+            base[k] = v
+        elif isinstance(base[k], dict) and isinstance(v, dict):
+            _merge(base[k], v, f"{where}{k}.")
+        else:
+            base[k] = v
+    return base
+
+
+def load(path: str | Path | None = None) -> dict:
+    """Nạp + merge JSON vào DEFAULTS. Không có file → vẫn chạy với mặc định."""
+    global CFG, PATH
+    CFG = deepcopy(DEFAULTS)
+    WARNED.clear()
+    p = Path(path) if path else DEFAULT_PATH
+    PATH = p
+    if not p.exists():
+        WARNED.append(f"không thấy {p} — dùng cấu hình mặc định")
+        return CFG
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as exc:                      # JSON hỏng → không chặn chạy
+        WARNED.append(f"{p.name} lỗi JSON ({exc}) — dùng cấu hình mặc định")
+        return CFG
+    if not isinstance(data, dict):
+        WARNED.append(f"{p.name} phải là object JSON — dùng cấu hình mặc định")
+        return CFG
+    _merge(CFG, data)
+    return CFG
+
+
+def get(section: str, key: str, default=None):
+    return (CFG.get(section) or {}).get(key, default)
+
+
+def apply() -> None:
+    """Đẩy cấu hình vào các dict dùng chung (mutate in-place để giữ reference)."""
+    from . import risk, theme
+
+    r = CFG["risk"]
+    risk.ZONE_MAP.clear()
+    risk.ZONE_MAP.update(r["zone_map"])
+    risk.RISK_MATRIX.clear()
+    risk.RISK_MATRIX.update(r["matrix"])
+    risk.PRIO.clear()
+    risk.PRIO.update(r["priority"])
+    risk.CVSS_TH.clear()
+    risk.CVSS_TH.update(r["cvss_thresholds"])
+
+    lab = CFG["labels"]
+    theme.SEV_INT.clear()
+    theme.SEV_INT.update({int(k): v for k, v in lab["severity"].items()})
+    theme.SEV_ORDER.clear()
+    theme.SEV_ORDER.update({v: 4 - k for k, v in theme.SEV_INT.items()})
+    theme.SEV_RANK.clear()
+    theme.SEV_RANK.update({v: k for k, v in theme.SEV_INT.items()})
+    theme.PRIO_LABEL.clear()
+    theme.PRIO_LABEL.update(lab["priority"])
+    theme.RESULT_VI.clear()
+    theme.RESULT_VI.update(lab["result"])
+    theme.ROADMAP_STATUS = lab.get("roadmap_status") or "\u2610 Ch\u01b0a l\u00e0m"
+
+    st = CFG["style"]
+    theme.SEV_FILL.clear()
+    theme.SEV_FILL.update(st["severity_fill"])
+    theme.SEV_FONT.clear()
+    theme.SEV_FONT.update(st["severity_font"])
+    theme.PRIO_FILL.clear()
+    theme.PRIO_FILL.update(st["priority_fill"])
+    theme.PRIO_FONT.clear()
+    theme.PRIO_FONT.update(st.get("priority_font") or {})
+    theme.ROADMAP_STATUS_FONT = st.get("roadmap_status_font") or "7F7F7F"
+    theme.RESULT_FILL.clear()
+    theme.RESULT_FILL.update({k: tuple(v) for k, v in st["result_fill"].items()})
+    theme.MAX_CELL = int(st["max_cell"])

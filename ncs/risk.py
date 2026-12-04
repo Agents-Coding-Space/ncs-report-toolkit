@@ -7,9 +7,12 @@ Công thức (theo yêu cầu khách hàng):
            DMZ / Public / Internet → Cao
            LAN / Nội bộ / Internal → Trung bình
            MGMT / Cô lập / Isolated → Thấp
-       Chưa khai báo vùng → để trống (không tự đoán), ghi lý do ở cột Ghi chú
+       Chưa khai báo vùng → dùng fallback (config `risk.fallback_zone`) + ghi lý do
   2. Rủi ro thực tế = MATRIX[Mức CVSS][Exposure]
   3. Mức độ (báo cáo) = Rủi ro thực tế; thiếu CVSS → nhập tay.
+
+Toàn bộ ma trận / zone_map / ngưỡng CVSS / ánh xạ ưu tiên đọc từ
+Assets/config/ncs_config.json (xem ncs/config.py) — sửa JSON, không sửa code.
 """
 from __future__ import annotations
 
@@ -17,8 +20,8 @@ import re
 
 from .theme import SEV_CRIT, SEV_HIGH, SEV_LOW, SEV_MED
 
-# ma trận 4×3 — khớp settings.defaults.risk_matrix
-RISK_MATRIX = {
+# Các dict này bị `config.apply()` ghi đè in-place từ JSON.
+RISK_MATRIX: dict[str, dict[str, str]] = {
     SEV_CRIT:    {"Cao": SEV_CRIT, "Trung bình": SEV_HIGH, "Thấp": SEV_HIGH},
     SEV_HIGH:    {"Cao": SEV_HIGH, "Trung bình": SEV_HIGH, "Thấp": SEV_MED},
     SEV_MED:     {"Cao": SEV_MED,  "Trung bình": SEV_MED,  "Thấp": SEV_LOW},
@@ -26,7 +29,7 @@ RISK_MATRIX = {
     "Thông tin": {"Cao": SEV_LOW,  "Trung bình": SEV_LOW,  "Thấp": SEV_LOW},
 }
 
-ZONE_MAP = {
+ZONE_MAP: dict[str, str] = {
     "dmz": "Cao", "public": "Cao", "internet": "Cao", "external": "Cao",
     "ngoài": "Cao", "công cộng": "Cao",
     "lan": "Trung bình", "nội bộ": "Trung bình", "noi bo": "Trung bình",
@@ -35,7 +38,10 @@ ZONE_MAP = {
     "cô lập": "Thấp", "co lap": "Thấp", "isolated": "Thấp", "offline": "Thấp",
 }
 
-PRIO = {SEV_CRIT: "P1", SEV_HIGH: "P2", SEV_MED: "P3", SEV_LOW: "P3", "Thông tin": "P4"}
+PRIO: dict[str, str] = {SEV_CRIT: "P1", SEV_HIGH: "P2", SEV_MED: "P3",
+                        SEV_LOW: "P3", "Thông tin": "P4"}
+
+CVSS_TH: dict[str, float] = {"critical": 9.0, "high": 7.0, "medium": 4.0}
 
 
 def parse_av(vector: str) -> str:
@@ -58,11 +64,11 @@ def zone_level(zone: str) -> str:
 def cvss_level(score: float | None) -> str:
     if score is None:
         return ""
-    if score >= 9.0:
+    if score >= CVSS_TH["critical"]:
         return SEV_CRIT
-    if score >= 7.0:
+    if score >= CVSS_TH["high"]:
         return SEV_HIGH
-    if score >= 4.0:
+    if score >= CVSS_TH["medium"]:
         return SEV_MED
     if score > 0:
         return SEV_LOW
@@ -72,8 +78,8 @@ def cvss_level(score: float | None) -> str:
 def exposure_of(vector: str, zone: str, fallback: str = "LAN") -> tuple[str, str]:
     """Trả (exposure, lý do).
 
-    Chưa khai báo vùng mạng → dùng `fallback` (mặc định LAN = Trung bình) và ghi rõ
-    trong lý do là giá trị tạm tính, để cột Exposure/Rủi ro không bị rỗng.
+    Chưa khai báo vùng mạng → dùng `fallback` và ghi rõ trong lý do là giá trị
+    tạm tính, để cột Exposure/Rủi ro không bị rỗng.
     fallback="" → giữ nguyên hành vi cũ (để trống, không đoán).
     """
     av = parse_av(vector)
@@ -100,7 +106,11 @@ def risk_of(score: float | None, exposure: str) -> tuple[str, str]:
 
 
 def annotate(row: dict, zone: str, fallback: str = "LAN") -> dict:
-    """Gắn exposure/risk/report/priority vào 1 dòng vuln (dict của nessus.dedup_vulns)."""
+    """Gắn exposure/risk/report/priority vào 1 dòng vuln (dict của nessus.dedup_vulns).
+
+    Giữ nguyên điểm CVSS gốc của Nessus; nếu người dùng sửa vector trong Excel thì
+    `cvss_score` (điểm tính lại) được dùng để tính lại mức — xem ncs/build_va.py.
+    """
     score = row.get("cvss3") or row.get("cvss2")
     vector = row.get("cvss3_vector") or row.get("cvss2_vector") or ""
     exp, why = exposure_of(vector, zone, fallback)
@@ -117,6 +127,19 @@ def annotate(row: dict, zone: str, fallback: str = "LAN") -> dict:
         row["priority"] = ""
     else:
         row["priority"] = PRIO.get(report, "P4")
+    return row
+
+
+def re_risk(row: dict, score: float | None = None, exposure: str | None = None) -> dict:
+    """Tính lại risk/report/priority từ điểm hoặc Exposure đã đổi (dùng cho cột tính lại)."""
+    sc = row.get("cvss3") or row.get("cvss2") if score is None else score
+    exp = row.get("exposure", "") if exposure is None else exposure
+    level = cvss_level(sc)
+    risk, report = risk_of(sc, exp)
+    row["re_cvss_level"] = level
+    row["re_risk"] = risk
+    row["re_report"] = report
+    row["re_priority"] = PRIO.get(report, "") if report and not report.startswith("⚠") else ""
     return row
 
 

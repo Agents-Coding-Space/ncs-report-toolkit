@@ -28,13 +28,14 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from ncs import (build_audit, build_master, build_va, checklist as ck_mod, grouping,
-                 master_input, nessus, report, risk)  # noqa: E402
+from ncs import (build_audit, build_master, build_va, checklist as ck_mod, config,
+                 grouping, master_input, nessus, recalc, report, risk)  # noqa: E402
 
 DEFAULT_CHECKLIST = ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"
 DEFAULT_MASTER = ROOT / "Assets" / "Master.xlsx"
 DEFAULT_TEMPLATE = ROOT / "Assets" / "SAMPLE.docx"
 DEFAULT_OUT = ROOT / "Outputs"
+DEFAULT_CONFIG = ROOT / "Assets" / "config" / "ncs_config.json"
 
 
 # ---------------------------------------------------------------- CLI
@@ -59,6 +60,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "(DMZ | LAN | MGMT). Bỏ trống = không tự đoán.")
     p.add_argument("--template", default=str(DEFAULT_TEMPLATE), metavar="DOCX",
                    help="SAMPLE.docx dùng để sinh báo cáo.")
+    p.add_argument("--config", default=str(DEFAULT_CONFIG), metavar="JSON",
+                   help="Cấu hình ma trận rủi ro / nhãn / màu "
+                        "(mặc định Assets/config/ncs_config.json).")
     p.add_argument("--out", default=str(DEFAULT_OUT), metavar="DIR", help="Thư mục xuất.")
     p.add_argument("--project", metavar="NAME", help="Tên dự án (mặc định = tên thư mục .nessus).")
     p.add_argument("--date", metavar="DD/MM/YYYY", help="Ngày báo cáo (mặc định hôm nay).")
@@ -77,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--skip-report", action="store_true", help="Bỏ bước DOCX/PDF.")
     p.add_argument("--qa-only", action="store_true", help="Chỉ in đối soát, không ghi file.")
     p.add_argument("--force", action="store_true", help="Ghi đè kể cả khi file đang mở.")
+    p.add_argument("--recalc-va", metavar="XLSX",
+                   help="Tính lại điểm/mức trong file _VA.xlsx sau khi sửa dropdown vector "
+                        "(không cần chạy lại toàn bộ).")
     return p
 
 
@@ -290,9 +297,22 @@ def _print_recon(counters, groups, hosts, checklist):
 # ---------------------------------------------------------------- main
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.recalc_va:
+        config.load(args.config)
+        config.apply()
+        out = recalc.recalc(Path(args.recalc_va))
+        print(f"Đã tính lại {out['rows']} dòng → {out['path']}")
+        return 0
+
     if not args.nessus:
         print("[ERR] cần --nessus <file|dir>")
         return 2
+
+    config.load(args.config)
+    config.apply()
+    for w in config.WARNED:
+        print(f"[WARN] config: {w}")
 
     project = _pick_project(args)
     date = args.date or datetime.now().strftime("%d/%m/%Y")
@@ -324,7 +344,8 @@ def main(argv: list[str] | None = None) -> int:
               f"bỏ qua ghép Danh mục tài sản.")
 
     zones = _load_zones(args, out_dir, project)
-    default_zone = zones.pop("*", "") or "LAN"      # chưa khai báo → tạm tính LAN
+    fallback_zone = config.get("risk", "fallback_zone", "LAN")
+    default_zone = zones.pop("*", "") or fallback_zone
     for h in scan.hosts:
         h.zone = zones.get(h.ip, h.zone or default_zone)
     if not zones and not any(getattr(h, "zone", "") for h in scan.hosts):
@@ -372,6 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         "assets": _load_assets_override(args.assets),
         "declared": declared,
         "meta": _meta_from(args, info),
+        "fallback_zone": fallback_zone,
     }
 
     outputs = {}

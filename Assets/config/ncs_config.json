@@ -1,0 +1,142 @@
+{
+  "_comment": "Cấu hình đồng nhất cho ncs_report.py — sửa file này thay vì sửa code. Mọi khoá đều tuỳ chọn; thiếu thì dùng mặc định trong ncs/config.py.",
+  "risk": {
+    "fallback_zone": "LAN",
+    "cvss_thresholds": {
+      "critical": 9.0,
+      "high": 7.0,
+      "medium": 4.0
+    },
+    "zone_map": {
+      "dmz": "Cao",
+      "public": "Cao",
+      "internet": "Cao",
+      "external": "Cao",
+      "ngoài": "Cao",
+      "công cộng": "Cao",
+      "lan": "Trung bình",
+      "nội bộ": "Trung bình",
+      "noi bo": "Trung bình",
+      "internal": "Trung bình",
+      "intranet": "Trung bình",
+      "server": "Trung bình",
+      "mgmt": "Thấp",
+      "management": "Thấp",
+      "quản trị": "Thấp",
+      "cô lập": "Thấp",
+      "co lap": "Thấp",
+      "isolated": "Thấp",
+      "offline": "Thấp"
+    },
+    "matrix": {
+      "Nghiêm trọng": {
+        "Cao": "Nghiêm trọng",
+        "Trung bình": "Cao",
+        "Thấp": "Cao"
+      },
+      "Cao": {
+        "Cao": "Cao",
+        "Trung bình": "Cao",
+        "Thấp": "Trung bình"
+      },
+      "Trung bình": {
+        "Cao": "Trung bình",
+        "Trung bình": "Trung bình",
+        "Thấp": "Thấp"
+      },
+      "Thấp": {
+        "Cao": "Thấp",
+        "Trung bình": "Thấp",
+        "Thấp": "Thấp"
+      },
+      "Thông tin": {
+        "Cao": "Thấp",
+        "Trung bình": "Thấp",
+        "Thấp": "Thấp"
+      }
+    },
+    "priority": {
+      "Nghiêm trọng": "P1",
+      "Cao": "P2",
+      "Trung bình": "P3",
+      "Thấp": "P4",
+      "Thông tin": "Theo dõi"
+    }
+  },
+  "labels": {
+    "severity": {
+      "4": "Nghiêm trọng",
+      "3": "Cao",
+      "2": "Trung bình",
+      "1": "Thấp",
+      "0": "Thông tin"
+    },
+    "priority": {
+      "Nghiêm trọng": "P1 – Khẩn cấp",
+      "Cao": "P2 – Cao",
+      "Trung bình": "P3 – Trung bình",
+      "Thấp": "P4 – Thấp",
+      "Thông tin": "Theo dõi"
+    },
+    "result": {
+      "FAILED": "Không đạt",
+      "PASSED": "Đạt",
+      "WARNING": "Cần kiểm tra thủ công",
+      "ERROR": "Lỗi thực thi",
+      "N/A": "Không áp dụng"
+    },
+    "roadmap_status": "☐ Chưa làm"
+  },
+  "style": {
+    "severity_fill": {
+      "Nghiêm trọng": "FFC00000",
+      "Cao": "FFE26A0A",
+      "Trung bình": "FFFFC000",
+      "Thấp": "FF70AD47",
+      "Thông tin": "FF4472C4"
+    },
+    "severity_font": {
+      "Nghiêm trọng": "FFFFFFFF",
+      "Cao": "FFFFFFFF",
+      "Trung bình": "FF000000",
+      "Thấp": "FFFFFFFF",
+      "Thông tin": "FFFFFFFF"
+    },
+    "priority_fill": {
+      "P1": "C00000",
+      "P2": "FFC000",
+      "P3": "FFFF00",
+      "P4": "92D050"
+    },
+    "result_fill": {
+      "FAILED": [
+        "FFFFC7CE",
+        "FF9C0006"
+      ],
+      "WARNING": [
+        "FFFFEB9C",
+        "FF9C6500"
+      ],
+      "ERROR": [
+        "FFF8CBAD",
+        "FF833C00"
+      ],
+      "PASSED": [
+        "FFC6EFCE",
+        "FF006100"
+      ],
+      "N/A": [
+        "FFF2F2F2",
+        "FF595959"
+      ]
+    },
+    "max_cell": 32000,
+    "priority_font": {
+      "P1": "C00000",
+      "P2": "E26A0A",
+      "P3": "BF8F00",
+      "P4": "548235"
+    },
+    "roadmap_status_font": "7F7F7F"
+  }
+}

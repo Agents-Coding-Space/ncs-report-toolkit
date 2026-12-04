@@ -1,4 +1,9 @@
-"""Hằng số dùng chung: bảng màu, font, ngưỡng cắt ô Excel."""
+"""Hằng số dùng chung: bảng màu, nhãn, ngưỡng cắt ô Excel.
+
+Các dict dưới đây là GIÁ TRỊ MẶC ĐỊNH và được `ncs.config.apply()` cập nhật
+tại chỗ (in-place) từ Assets/config/ncs_config.json → mọi module import cùng
+một object, không cần reload.
+"""
 from __future__ import annotations
 
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -44,6 +49,20 @@ RESULT_FILL = {"FAILED": ("FFFFC7CE", "FF9C0006"),
                "PASSED": ("FFC6EFCE", "FF006100"),
                "N/A": ("FFF2F2F2", "FF595959")}
 
+# ---------------------------------------------------------------- ưu tiên
+PRIO_LABEL = {SEV_CRIT: "P1 – Khẩn cấp", SEV_HIGH: "P2 – Cao",
+              SEV_MED: "P3 – Trung bình", SEV_LOW: "P4 – Thấp",
+              SEV_INFO: "Theo dõi"}
+PRIO_FILL = {"P1": "C00000", "P2": "FFC000", "P3": "FFFF00", "P4": "92D050"}
+# Màu chữ nhãn ưu tiên trên nền trắng (card MC-xx): đậm hơn màu nền để đọc được
+PRIO_FONT = {"P1": "C00000", "P2": "E26A0A", "P3": "BF8F00", "P4": "548235"}
+ROADMAP_STATUS = "☐ Chưa làm"
+ROADMAP_STATUS_FONT = "7F7F7F"
+
+# Nhãn gốc Nessus (KHÔNG dịch) — dùng cho cột raw, để lần sau script tự detect/fill
+SEV_EN = {4: "Critical", 3: "High", 2: "Medium", 1: "Low", 0: "Info"}
+SEV_EN_REV = {v.upper(): k for k, v in SEV_EN.items()}
+
 # ---------------------------------------------------------------- giới hạn Excel
 MAX_CELL = 32000          # ngưỡng an toàn dưới 32.767
 MAX_ROWS_ASSET = 103      # Master template: dữ liệu tài sản bắt đầu dòng 7 → 103
@@ -65,10 +84,11 @@ def AL(h="left", v="center", wrap=True):
     return Alignment(horizontal=h, vertical=v, wrap_text=wrap, text_rotation=0)
 
 
-def clip(text, limit: int = MAX_CELL):
+def clip(text, limit: int | None = None):
     """Giữ nguyên kiểu số/bool; chuỗi dài cắt kèm marker."""
     if text is None or isinstance(text, (int, float, bool)):
         return text
+    limit = MAX_CELL if limit is None else limit
     s = text if isinstance(text, str) else str(text)
     if len(s) <= limit:
         return s
