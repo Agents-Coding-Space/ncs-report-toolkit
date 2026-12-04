@@ -72,6 +72,14 @@ def main() -> int:
         if "_CVSS" in wb.sheetnames and wb["_CVSS"].sheet_state != "veryHidden":
             fails.append("_CVSS phải veryHidden")
 
+        # dòng nhóm cuối thật — Sheet1 chỉ được quét tới đây (không quét thừa)
+        grp_last = 6
+        if "Tổng hợp theo nhóm" in wb.sheetnames:
+            wsg = wb["Tổng hợp theo nhóm"]
+            for r in range(7, wsg.max_row + 1):
+                if wsg.cell(r, 2).value:
+                    grp_last = r
+
         if "Thông tin chung" in wb.sheetnames:
             ws = wb["Thông tin chung"]
             f7 = str(ws.cell(7, 7).value or "")
@@ -81,6 +89,8 @@ def main() -> int:
                 fails.append("Sheet1 phải đếm theo nguyên token IP (SUMPRODUCT+SEARCH)")
             if "'Tổng hợp theo nhóm'!$W$" not in f7:
                 fails.append("Sheet1 phải đếm theo cột W (Mức độ tính lại)")
+            if f"$G${grp_last}" not in f7:
+                fails.append(f"Sheet1 phải dừng đúng dòng nhóm cuối ({grp_last}), không quét thừa")
 
         if "Tổng hợp theo nhóm" in wb.sheetnames:
             ws = wb["Tổng hợp theo nhóm"]
@@ -120,6 +130,8 @@ def main() -> int:
             f_impact = str(ws.cell(7, 41).value or "")
             if "0.9731" not in f_impact:
                 fails.append("công thức Impact chưa theo CVSS v3.1 (thiếu 0.9731)")
+            if 'SEARCH("CVSS:3.0"' not in f_impact:
+                fails.append("Impact phải rẽ nhánh theo CVSS:3.0 trước (khớp version_of)")
 
     # 5. Master
     mp = x / f"{PROJ}_Master.xlsx"

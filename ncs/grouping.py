@@ -6,7 +6,7 @@ Loại xử lý chỉ có 3: Patch/Upgrade · Config · Specific.
 Nhận diện dùng METADATA CÓ CẤU TRÚC của Nessus (không đoán bằng tên phần mềm):
   1. Sản phẩm  ← CPE, ưu tiên `cpe:/a:` (Application) trước `cpe:/o:` (OS).
                  Ngoài bảng thương hiệu → tự ghép `vendor + product`.
-  2. Loại xử lý← patch_publication / fixed_pkg / installed_pkg / seol /
+  2. Loại xử lý← patch_publication / fixed_pkg / seol /
                  unsupported / mskb / usn / xref advisory / family
                  "… Local Security Checks"  → Patch;
                  solution mở đầu "Configure/Disable/Enable/…" → Config;
@@ -39,7 +39,7 @@ PLUGIN_OVERRIDE: dict[str, dict] = {}       # plugin_id → {"product","action"}
 SVC_ALIAS_DEFAULT = {
     "www": "HTTP", "http": "HTTP", "https": "HTTP", "http-alt": "HTTP",
     "cifs": "SMB", "microsoft-ds": "SMB", "netbios-ssn": "SMB", "netbios-ns": "SMB",
-    "ssl": "TLS/SSL", "tls": "TLS/SSL", "https?": "TLS/SSL",
+    "ssl": "TLS/SSL", "tls": "TLS/SSL",
     "ssh": "SSH", "rdp": "RDP", "ms-wbt-server": "RDP",
     "snmp": "SNMP", "domain": "DNS", "dns": "DNS", "ntp": "NTP",
     "ftp": "FTP", "smtp": "SMTP", "ldap": "LDAP", "ldaps": "LDAP",
@@ -290,7 +290,7 @@ def action_of(row: dict) -> str:
         return ov["action"]
 
     # 1) Tín hiệu Patch (đúng cho mọi phần mềm)
-    if row.get("patch_publication") or row.get("fixed_pkg") or row.get("installed_pkg"):
+    if row.get("patch_publication") or row.get("fixed_pkg"):
         return "Patch"
     if row.get("seol") or row.get("unsupported"):
         return "Patch"

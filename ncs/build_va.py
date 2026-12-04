@@ -142,11 +142,12 @@ def build(ctx: dict, out_path: Path) -> dict:
 
     # dòng cuối thật của sheet chi tiết — dùng cho mọi công thức tham chiếu chéo
     last_detail = 6 + len(rows)
+    last_group = 6 + len(groups)
 
     wb = Workbook()
     ws1 = wb.active
     ws1.title = "Thông tin chung"
-    _sheet_info(ws1, project, date, hosts, note, rows, last_detail)
+    _sheet_info(ws1, project, date, hosts, note, rows, last_group)
 
     ws2 = wb.create_sheet("Tổng hợp theo nhóm")
     _sheet_groups(ws2, project, date, groups, note, last_detail)

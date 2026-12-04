@@ -107,12 +107,14 @@ def _key_range() -> str:
 def _impact_expr(isc: str, r: int) -> str:
     """Công thức Impact cho CẢ 2 phiên bản — chọn theo tiền tố vector ở cột M.
 
-    Nhờ vậy: vector `CVSS:3.1/...` dùng công thức v3.1; vector `CVSS:3.0/...`
-    (Nessus xuất mặc định) vẫn khớp tuyệt đối điểm Base Score gốc.
+    Khớp đúng `cvss.version_of()`: có `CVSS:3.0` → v3.0; có `CVSS:3.1` → v3.1;
+    còn lại (kể cả cột M trống/không có vector) → `cvss.VERSION` đang cấu hình.
     """
     v30 = f"7.52*({isc}-0.029)-3.25*({isc}-0.02)^15"
     v31 = f"7.52*({isc}-0.029)-3.25*({isc}*0.9731-0.02)^13"
-    return f'IF(ISNUMBER(SEARCH("CVSS:3.1",$M{r})),{v31},{v30})'
+    default = v30 if cvss.VERSION == "3.0" else v31
+    return (f'IF(ISNUMBER(SEARCH("CVSS:3.0",$M{r})),{v30},'
+            f'IF(ISNUMBER(SEARCH("CVSS:3.1",$M{r})),{v31},{default}))')
 
 
 def detail_formulas(row: int) -> dict[int, str]:
