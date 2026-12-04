@@ -1055,6 +1055,7 @@ def export_pdf(docx_path: Path, pdf_path: Path | None = None) -> str:
             pass
         doc.SaveAs(str(pdf_path), FileFormat=17)
         doc.Close(SaveChanges=-1)
+        _cleanup_word_temp(docx_path.parent)
         return str(pdf_path)
     except Exception:
         return ""
@@ -1063,4 +1064,14 @@ def export_pdf(docx_path: Path, pdf_path: Path | None = None) -> str:
             try:
                 word.Quit()
             except Exception:
+                pass
+
+
+def _cleanup_word_temp(folder: Path) -> None:
+    """Xoá file tạm Word để lại (~WRD*.tmp, ~$*.docx)."""
+    for pat in ("~WRD*.tmp", "~$*.docx", "~$*.doc"):
+        for f in folder.glob(pat):
+            try:
+                f.unlink()
+            except OSError:
                 pass
