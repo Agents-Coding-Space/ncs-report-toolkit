@@ -1,0 +1,429 @@
+"""Lõi dùng chung cho 2 CLI: parse_nessus.py và generate_report.py.
+
+    .nessus ──parse──► ctx (hosts, rows, groups, checklist)
+                        ├─► <name>_VA.xlsx / _Audit.xlsx / _Master.xlsx
+                        └─► (sau khi review Excel) ──► _Report.docx / .pdf
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from . import (build_audit, build_master, build_va, checklist as ck_mod,
+               config, grouping, master_input, nessus, report, risk, va_read)
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CHECKLIST = ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"
+DEFAULT_MASTER = ROOT / "Assets" / "Master.xlsx"
+DEFAULT_TEMPLATE = ROOT / "Assets" / "SAMPLE.docx"
+DEFAULT_CONFIG = ROOT / "Assets" / "config" / "ncs_config.json"
+INPUTS = ROOT / "inputs"
+INPUTS_LEGACY = ROOT / "Evidence" / ".nessus"
+OUTPUTS = ROOT / "outputs"
+OUTPUTS_LEGACY = ROOT / "Outputs"
+
+
+@dataclass
+class Options:
+    checklist: Path = DEFAULT_CHECKLIST
+    master: Path = DEFAULT_MASTER
+    template: Path = DEFAULT_TEMPLATE
+    config_path: Path = DEFAULT_CONFIG
+    zones: str | None = None
+    assets: str | None = None
+    zone_default: str = ""
+    customer: str = ""
+    system: str = ""
+    period: str = ""
+    staff: str = ""
+    date: str = ""
+    verbose: bool = True
+
+
+@dataclass
+class System:
+    name: str
+    paths: list[Path] = field(default_factory=list)
+
+
+def say(opts: Options, msg: str = "") -> None:
+    if opts.verbose:
+        print(msg)
+
+
+# ---------------------------------------------------------------- khám phá input
+def discover(root: Path | None = None, legacy: Path | None = None) -> list[System]:
+    """Tìm hệ thống trong `inputs/` (fallback `Evidence/.nessus/`).
+
+    Mỗi thư mục con chứa *.nessus = 1 hệ thống; file .nessus lẻ = 1 hệ thống riêng.
+    """
+    out: list[System] = []
+    seen: set[str] = set()
+    for base in (root or INPUTS, legacy or INPUTS_LEGACY):
+        if not base.exists():
+            continue
+        for d in sorted(p for p in base.iterdir() if p.is_dir()):
+            files = sorted(d.rglob("*.nessus"))
+            if files and d.name not in seen:
+                seen.add(d.name)
+                out.append(System(d.name, files))
+        for f in sorted(base.glob("*.nessus")):
+            if f.stem not in seen:
+                seen.add(f.stem)
+                out.append(System(f.stem, [f]))
+    return out
+
+
+def next_output_dir(base: Path, name: str) -> Path:
+    """outputs/<name>; nếu đã tồn tại → _v2, _v3, …"""
+    p = base / name
+    if not p.exists():
+        return p
+    i = 2
+    while (base / f"{name}_v{i}").exists():
+        i += 1
+    return base / f"{name}_v{i}"
+
+
+# ---------------------------------------------------------------- nạp dữ liệu
+def _zone_from_master(path: Path) -> dict[str, str]:
+    return {rec["ip"]: rec["vlan"] for rec in master_input.read_assets(path)
+            if rec.get("vlan")}
+
+
+def _zone_from_assets(assets: dict) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for ip, rec in (assets or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        z = rec.get("vlan") or rec.get("zone") or rec.get("vùng mạng")
+        if z:
+            out[str(ip).strip()] = str(z).strip()
+    return out
+
+
+def _load_assets_override(path: str | None) -> dict:
+    if not path:
+        return {}
+    p = Path(path)
+    if not p.exists():
+        return {}
+    if p.suffix.lower() == ".json":
+        try:
+            import json
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    try:
+        from openpyxl import load_workbook
+        wb = load_workbook(str(p), data_only=True)
+        try:
+            ws = wb.active
+            hdr = [str(ws.cell(1, c).value or "").strip().lower()
+                   for c in range(1, ws.max_column + 1)]
+            if "ip" not in hdr:
+                return {}
+            ip_col = hdr.index("ip") + 1
+            out = {}
+            for r in range(2, ws.max_row + 1):
+                ip = ws.cell(r, ip_col).value
+                if not ip:
+                    continue
+                rec = {}
+                for c, name in enumerate(hdr, 1):
+                    if name and name != "ip":
+                        rec[name] = ws.cell(r, c).value
+                out[str(ip).strip()] = rec
+            return out
+        finally:
+            wb.close()
+    except Exception:
+        return {}
+
+
+def load_zones(opts: Options, out_dir: Path | None = None,
+               project: str = "") -> dict[str, str]:
+    """Ưu tiên (thấp → cao): Master template < Master lần trước < --assets < --zones."""
+    import json
+    layers: list[dict[str, str]] = [_zone_from_master(Path(opts.master))]
+    if out_dir:
+        prev = Path(out_dir) / f"{project}_Master.xlsx"
+        if prev.exists():
+            layers.append(_zone_from_master(prev))
+    layers.append(_zone_from_assets(_load_assets_override(opts.assets)))
+    if opts.zones and Path(opts.zones).exists():
+        try:
+            data = json.loads(Path(opts.zones).read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                layers.append({str(k).strip(): str(v).strip() for k, v in data.items()})
+        except Exception as exc:
+            print(f"[WARN] zones.json lỗi: {exc}")
+
+    zones: dict[str, str] = {}
+    for layer in layers:
+        zones.update({k: v for k, v in (layer or {}).items() if v})
+    if opts.zone_default:
+        zones["*"] = opts.zone_default
+    return zones
+
+
+def period_of(info: dict) -> str:
+    start, end = info.get("start", ""), info.get("end", "")
+    if start and end:
+        return f"{start} – {end}"
+    return start or end or ""
+
+
+def meta_from(opts: Options, info: dict) -> dict:
+    """CLI ghi đè Master; Master ghi đè mặc định."""
+    return {
+        "customer": opts.customer or info.get("customer", ""),
+        "system": opts.system or info.get("system", ""),
+        "staff": opts.staff or info.get("staff", ""),
+        "period": opts.period or period_of(info),
+        "contract_no": info.get("contract_no", ""),
+        "contract_date": info.get("contract_date", ""),
+        "contract": info.get("contract", "") or info.get("basis", ""),
+        "approval_doc": info.get("agreement", "") or info.get("basis", ""),
+        "approval_date": info.get("contract_date", ""),
+        "author": info.get("author", ""),
+        "reviewer": info.get("reviewer", ""),
+        "approver": info.get("approver", ""),
+        "classification": info.get("classification", ""),
+        "benchmark": info.get("benchmark", "") or info.get("standard", ""),
+        "va_tool": info.get("va_tool", ""),
+        "doc_name": info.get("doc_name", ""),
+        "version": info.get("version", ""),
+        "issued": info.get("issued", ""),
+    }
+
+
+def warn_inputs(info: dict, hosts, rows) -> list[str]:
+    out: list[str] = []
+    need = {"customer": "Tên khách hàng", "system": "Hệ thống thông tin",
+            "staff": "Nhân sự thực hiện", "start": "Ngày bắt đầu đánh giá"}
+    miss = [lab for key, lab in need.items() if not info.get(key)]
+    if miss:
+        out.append("Thiếu input bắt buộc trong Master «1. Thông tin khách hàng»: "
+                   + ", ".join(miss) + " — vẫn chạy, các ô này để trống.")
+    soft = [lab for key, lab in (("contract_no", "Số hợp đồng"),
+                                 ("contract_date", "Ngày ký hợp đồng"),
+                                 ("end", "Ngày kết thúc đánh giá"),
+                                 ("author", "Người lập"),
+                                 ("approver", "Người phê duyệt")) if not info.get(key)]
+    if soft:
+        out.append("Thiếu input tuỳ chọn trong Master: " + ", ".join(soft) + ".")
+
+    no_role = [h.ip for h in hosts if not h.role]
+    no_owner = [h.ip for h in hosts if not h.owner]
+    no_asset = [h.ip for h in hosts if not h.asset_id]
+    if no_role or no_owner:
+        out.append(f"{len(no_role)} host chưa có Vai trò, {len(no_owner)} host chưa có Owner "
+                   f"trong «2. Danh mục tài sản» — báo cáo dùng giá trị suy diễn.")
+    if no_asset:
+        sample = ", ".join(no_asset[:3]) + ("…" if len(no_asset) > 3 else "")
+        out.append(f"{len(no_asset)} host chưa có dòng trong «2. Danh mục tài sản» ({sample}) — "
+                   f"cần bổ sung để có Asset_ID / Vai trò / Vùng mạng.")
+    n_manual = sum(1 for r in rows if r.get("manual"))
+    if n_manual:
+        out.append(f"{n_manual} dòng VA thiếu CVSS → phải nhập tay 'Mức độ (báo cáo)'.")
+    return out
+
+
+def load_system(sysobj: System, opts: Options, out_dir: Path | None = None) -> dict:
+    """Đọc .nessus + Master + checklist → ctx dùng cho build_va / build_audit / report."""
+    project = sysobj.name
+    date = opts.date or datetime.now().strftime("%d/%m/%Y")
+
+    say(opts, "[1/3] Đọc .nessus …")
+    scan = nessus.parse_paths([str(p) for p in sysobj.paths])
+    if not scan.hosts:
+        raise RuntimeError(f"không có ReportHost nào trong {len(scan.files)} file .nessus")
+    say(opts, f"      {len(scan.files)} file · {len(scan.hosts)} host · "
+              f"{scan.counters.get('items', 0)} ReportItem")
+
+    master_path = Path(opts.master)
+    info = master_input.read_info(master_path)
+    declared = master_input.read_assets(master_path)
+    match_res = master_input.apply_assets(scan.hosts, declared)
+    if declared:
+        say(opts, f"      Master: {len(declared)} tài sản khai báo · Matched "
+                  f"{len(match_res['matched'])} · Unmatched {len(match_res['unmatched'])} · "
+                  f"Missing {len(match_res['missing'])}")
+    else:
+        say(opts, f"      [WARN] {master_path.name}: chưa có dòng tài sản nào (IP) — "
+                  f"bỏ qua ghép Danh mục tài sản.")
+
+    zones = load_zones(opts, out_dir, project)
+    fallback_zone = config.get("risk", "fallback_zone", "LAN")
+    default_zone = zones.pop("*", "") or fallback_zone
+    for h in scan.hosts:
+        h.zone = zones.get(h.ip, h.zone or default_zone)
+    if not zones and not any(getattr(h, "zone", "") for h in scan.hosts):
+        say(opts, f"      [WARN] Chưa khai báo «Vùng mạng / VLAN» (Master cột K) — "
+                  f"Exposure tạm tính theo {fallback_zone}.")
+
+    say(opts, "[2/3] Gộp (host, plugin) + gom nhóm …")
+    rows, dedup_c = nessus.dedup_vulns(scan.hosts)
+    for r in rows:
+        risk.annotate(r, r["host"].zone or default_zone, default_zone)
+    groups, zm = grouping.build_groups(rows)
+    counters = {**scan.counters, **zm}
+    counters["pairs"] = dedup_c.get("pairs", 0)
+    counters["multi_output"] = dedup_c.get("multi_output", 0)
+    say(opts, f"      {len(rows)} dòng · {len(groups)} nhóm · "
+              f"Crit {zm['sum_crit']}/{zm['total_crit']} · High {zm['sum_high']}/{zm['total_high']}")
+
+    input_warns = warn_inputs(info, scan.hosts, rows)
+    for w in input_warns:
+        say(opts, f"      [WARN] {w}")
+
+    say(opts, "[3/3] Đọc checklist …")
+    ck = ck_mod.load(str(opts.checklist))
+    say(opts, f"      WIN {len(ck.criteria('WIN'))} · LNX {len(ck.criteria('LNX'))} tiêu chí")
+
+    note = (f"Dự án: {project}  •  Đối soát VA: {counters.get('items', 0)} ReportItem → "
+            f"{counters.get('pairs', 0)} cặp (host, plugin) → {len(groups)} dòng gộp.  "
+            f"Đối soát Audit: {counters.get('compliance', 0)} item → "
+            f"{len({(h.ip, a.code) for h in scan.hosts for a in h.audits})} cặp (host, mã).")
+
+    return {
+        "project": project, "date": date, "hosts": scan.hosts, "groups": groups,
+        "rows": rows, "counters": counters, "checklist": ck, "note": note,
+        "assets": _load_assets_override(opts.assets),
+        "declared": declared,
+        "meta": meta_from(opts, info),
+        "fallback_zone": fallback_zone,
+        "info": info, "input_warns": input_warns,
+    }
+
+
+def print_recon(ctx: dict, opts: Options) -> None:
+    if not opts.verbose:
+        return
+    counters, groups, hosts = ctx["counters"], ctx["groups"], ctx["hosts"]
+    checklist = ctx["checklist"]
+    print("\n=== ĐỐI SOÁT ===")
+    print(f"  ReportItem đọc được        : {counters.get('items', 0)}")
+    print(f"  → item compliance (Audit)  : {counters.get('compliance', 0)}")
+    print(f"  → item lỗ hổng severity≥1  : {counters.get('vuln_ge1', 0)}")
+    print(f"  → cặp (host, plugin)       : {counters.get('pairs', 0)}")
+    print(f"  → nhóm nguyên nhân         : {len(groups)}")
+    print(f"  Zero-Miss Crit             : {counters.get('sum_crit')}/{counters.get('total_crit')}")
+    print(f"  Zero-Miss High             : {counters.get('sum_high')}/{counters.get('total_high')}")
+    print("\n  Mã kiểm tra:")
+    for h in hosts:
+        idx = checklist.index(h.os_family)
+        n_codes = len({a.code for a in h.audits})
+        print(f"    {h.ip:<18} {h.os_family or '?':<4} "
+              f"{n_codes}/{len(idx)} mã  credentialed={h.credentialed}")
+
+
+def qa(ctx: dict) -> dict:
+    counters, groups, hosts = ctx["counters"], ctx["groups"], ctx["hosts"]
+    checklist, rows = ctx["checklist"], ctx["rows"]
+    fails, warns = [], []
+    if counters.get("sum_crit") != counters.get("total_crit"):
+        fails.append(f"Zero-Miss Crit: {counters.get('sum_crit')} != {counters.get('total_crit')}")
+    if counters.get("sum_high") != counters.get("total_high"):
+        fails.append(f"Zero-Miss High: {counters.get('sum_high')} != {counters.get('total_high')}")
+    if not groups:
+        fails.append("Không có nhóm lỗ hổng nào được tạo")
+    for h in hosts:
+        if not h.os_family:
+            warns.append(f"{h.ip}: không nhận diện được hệ điều hành")
+        if not h.credentialed:
+            warns.append(f"{h.ip}: quét KHÔNG xác thực (kết quả audit có thể thiếu)")
+        idx = checklist.index(h.os_family)
+        if h.os_family and not idx:
+            warns.append(f"{h.ip}: không có checklist cho {h.os_family}")
+            continue
+        if idx:
+            missing = [a.code for a in h.audits if a.code not in idx]
+            if missing:
+                warns.append(f"{h.ip}: {len(missing)} mã Nessus không có trong checklist")
+            absent = [c.code for c in checklist.criteria(h.os_family)
+                      if not any(a.code == c.code for a in h.audits)]
+            if absent:
+                warns.append(f"{h.ip}: {len(absent)} mã checklist không có trong .nessus "
+                             f"({', '.join(absent[:4])}{'…' if len(absent) > 4 else ''})")
+    no_zone = [h.ip for h in hosts if not (h.zone or "").strip()]
+    if no_zone:
+        n_blank = sum(1 for r in (rows or []) if not r.get("exposure"))
+        warns.append(f"{len(no_zone)} host chưa khai báo vùng mạng → {n_blank} dòng Exposure/Rủi ro "
+                     f"để trống ({', '.join(no_zone[:4])}{'…' if len(no_zone) > 4 else ''})")
+    return {"fail": fails, "warn": list(ctx.get("input_warns") or []) + warns}
+
+
+def print_qa(ctx: dict, opts: Options) -> int:
+    q = qa(ctx)
+    print(f"\nQA: {3 - len(q['fail'])} PASS · {len(q['fail'])} FAIL · {len(q['warn'])} WARN")
+    for f in q["fail"]:
+        print(f"  FAIL {f}")
+    for w in q["warn"][:10]:
+        print(f"  WARN {w}")
+    if len(q["warn"]) > 10:
+        print(f"  … (+{len(q['warn']) - 10} cảnh báo khác)")
+    return 1 if q["fail"] else 0
+
+
+# ---------------------------------------------------------------- xuất file
+def write_workbooks(ctx: dict, out_dir: Path, opts: Options) -> dict:
+    project = ctx["project"]
+    outputs = {}
+    print("[1/3] Xuất VA …")
+    outputs["va"] = build_va.build(ctx, out_dir / f"{project}_VA.xlsx")
+    print(f"      {outputs['va']['path']}")
+
+    print("[2/3] Xuất Audit …")
+    outputs["audit"] = build_audit.build(ctx, out_dir / f"{project}_Audit.xlsx")
+    print(f"      {outputs['audit']['path']}")
+
+    print("[3/3] Xuất Master …")
+    outputs["master"] = build_master.build(ctx, out_dir / f"{project}_Master.xlsx",
+                                           template=Path(opts.master))
+    rec = outputs["master"]["matched"]
+    print(f"      {outputs['master']['path']}")
+    print(f"      Matched {len(rec['matched'])} · Missing {len(rec['missing'])} · "
+          f"Unmatched {len(rec['unmatched'])}")
+    if outputs["master"].get("backup"):
+        print(f"      Backup: {outputs['master']['backup']}")
+    return outputs
+
+
+def apply_va_edits(ctx: dict, va_path: Path) -> list[str]:
+    """Áp giá trị người dùng đã sửa trong _VA.xlsx (Ảnh hưởng + mức/ưu tiên tính lại)."""
+    data = va_read.read(va_path)
+    edits = data.get("groups") or {}
+    warn = list(data.get("warn") or [])
+    for g in ctx["groups"]:
+        e = edits.get(g["code"])
+        if not e:
+            continue
+        if e.get("impact"):
+            g["impact"] = e["impact"]
+        if e.get("score") is not None:
+            g["cvss_max"] = e["score"]
+    missing = [g["code"] for g in ctx["groups"] if not (g.get("impact") or "").strip()]
+    if missing:
+        warn.append(f"{len(missing)} nhóm chưa nhập 'Ảnh hưởng' — dùng nội dung mặc định "
+                    f"theo cấu hình (impact.fallback).")
+    return warn
+
+
+def write_report(ctx: dict, out_dir: Path, opts: Options, no_pdf: bool = False) -> dict:
+    project = ctx["project"]
+    print("[1/2] Sinh DOCX …")
+    docx_path = out_dir / f"{project}_Report.docx"
+    outputs = {"report": report.build(ctx, docx_path, Path(opts.template))}
+    print(f"      {outputs['report']['path']}")
+    if not no_pdf:
+        print("[2/2] Xuất PDF …")
+        pdf = report.export_pdf(docx_path)
+        if pdf:
+            outputs["pdf"] = pdf
+            print(f"      {pdf}")
+        else:
+            print("      [WARN] không xuất được PDF (thiếu Word COM?)")
+    return outputs

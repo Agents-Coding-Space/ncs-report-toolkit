@@ -1,39 +1,49 @@
-"""Xuất file <project>_VA.xlsx.
+"""Xuất file <project>_VA.xlsx — 4 sheet, công thức CVSS v3.1 thuần (không VBA).
 
-Sheet 1  Thông tin chung            — 12 cột, khớp Assets/VA_Audit/WEB-01-192.0.2.10/WEB-01-192.0.2.10_VA.xlsx
-Sheet 2  Tổng hợp theo nguyên nhân  — 17 cột, mỗi dòng = 1 nhóm (Group_Key)
-Sheet 3  Chi tiết lỗ hổng           — 1 dòng / (host, plugin) + Exposure/Rủi ro/Mức độ báo cáo
-Sheet 4  Dữ liệu gốc Nessus         — 41 cột raw, 1 dòng / plugin, gộp toàn bộ host
-Sheet 5  Đối soát dữ liệu           — ReportItem → cặp (host,plugin) → nhóm; Zero-Miss
+Sheet 1  Thông tin chung            — trạng thái quét từng máy
+Sheet 2  Tổng hợp theo nhóm         — 1 dòng / nhóm (MC-xx); cột cuối = Ảnh hưởng (nhập tay)
+Sheet 3  Chi tiết lỗ hổng           — 1 dòng / (host, plugin) + 9 dropdown + công thức
+Sheet 4  _CVSS (veryHidden)         — bảng tra hệ số / ngưỡng / ma trận / ưu tiên
+
+Tuỳ chọn (config `va.extra_sheets = true`): thêm "Dữ liệu gốc Nessus" + "Đối soát dữ liệu".
+
+Mọi cột công thức đều khoá khi bật `va.protect`; chỉ 9 cột dropdown (V..AF) và cột
+"Ảnh hưởng" của sheet nhóm được mở khoá để người dùng sửa.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 from openpyxl import Workbook
+from openpyxl.styles import Protection
+from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from . import cvss, risk
-from .theme import (BAND, BORDER, F, GRAY_TXT, NAVY, P, PRIO_LABEL, SEV_EN, SEV_FILL,
+from . import config, cvss, cvss_excel, risk, theme
+from .theme import (BORDER, F, GRAY_TXT, NAVY, P, SEV_EN, SEV_FILL,
                     SEV_FONT, SEV_INT, SEV_ORDER, WHITE, YELLOW, AL, clip)
-from .xlsx_util import autoheight, header_row, page, set_widths, title_block, zebra
+from .xlsx_util import (autoheight, autoheight_all, header_row, page, set_widths,
+                        title_block, zebra)
 
 INFO_HDR = ["STT", "Tên máy", "Địa chỉ IP", "Hệ điều hành", "Trạng thái xác thực",
             "Mức độ cao nhất", "Nghiêm trọng", "Cao", "Trung bình", "Thấp",
-            "Tổng lỗ hổng (C-H-M-L)", "Ghi chú"]
-INFO_W = {"A": 5, "B": 30, "C": 16, "D": 40, "E": 22, "F": 18,
-          "G": 11, "H": 9, "I": 11, "J": 8, "K": 15, "L": 40}
+            "Tổng nhóm lỗ hổng", "Ghi chú"]
+INFO_W = {"A": 5, "B": 32, "C": 16, "D": 46, "E": 20, "F": 18,
+          "G": 11, "H": 9, "I": 11, "J": 8, "K": 15, "L": 44}
 
-GROUP_HDR = ["STT", "Mức độ", "Mức độ (báo cáo)", "Nguyên nhân gốc", "Số host ảnh hưởng",
-             "Host ảnh hưởng (IP)", "Số lỗ hổng", "Số điểm phát hiện", "CVSS cao nhất",
-             "CVE", "KB / Advisory", "Hệ điều hành / Thiết bị", "Tên lỗ hổng tiêu biểu",
-             "Cổng / Dịch vụ ảnh hưởng", "Khuyến nghị khắc phục", "Plugin tiêu biểu",
-             "Scan nguồn", "Ngày quét",
-             "Điểm CVSS TB (tính lại)", "Exposure (tổng hợp)", "Rủi ro thực tế (tính lại)",
-             "Mức độ (tính lại)", "Ưu tiên (tính lại)"]
-GROUP_W = {"A": 5, "B": 12, "C": 13, "D": 34, "E": 9, "F": 30, "G": 8, "H": 10,
-           "I": 8, "J": 34, "K": 22, "L": 30, "M": 34, "N": 22, "O": 56,
-           "P": 34, "Q": 20, "R": 12, "S": 11, "T": 16, "U": 13, "V": 13, "W": 9}
+GROUP_HDR = ["STT", "Mã nhóm", "Mức độ", "Mức độ (báo cáo)", "Nguyên nhân gốc",
+             "Số host ảnh hưởng", "Host ảnh hưởng (IP)", "Số lỗ hổng",
+             "Số điểm phát hiện", "CVSS cao nhất", "CVE", "KB / Advisory",
+             "Hệ điều hành / Thiết bị", "Tên lỗ hổng tiêu biểu",
+             "Cổng / Dịch vụ ảnh hưởng", "Khuyến nghị khắc phục",
+             "Plugin tiêu biểu", "Scan nguồn", "Ngày quét",
+             "Điểm CVSS TB (tính lại)", "Exposure (tổng hợp)",
+             "Rủi ro thực tế (tính lại)", "Mức độ (tính lại)",
+             "Ưu tiên (tính lại)", "Ảnh hưởng"]
+GROUP_W = {"A": 5, "B": 10, "C": 12, "D": 13, "E": 34, "F": 9, "G": 30, "H": 8,
+           "I": 10, "J": 8, "K": 34, "L": 22, "M": 30, "N": 34, "O": 22, "P": 56,
+           "Q": 34, "R": 20, "S": 12, "T": 11, "U": 15, "V": 13, "W": 13,
+           "X": 9, "Y": 48}
 
 DETAIL_HDR = ["STT", "Mã nhóm", "Nguyên nhân gốc", "Loại xử lý", "Hostname", "IP",
               "Plugin ID", "Tên plugin", "Family", "Cổng/Dịch vụ", "Mức CVSS",
@@ -47,12 +57,22 @@ DETAIL_W = {"A": 5, "B": 9, "C": 30, "D": 16, "E": 22, "F": 15, "G": 9, "H": 46,
             "I": 22, "J": 18, "K": 12, "L": 7, "M": 34, "N": 11, "O": 13, "P": 14,
             "Q": 7, "R": 30, "S": 20, "T": 50, "U": 26,
             "V": 6, "W": 6, "X": 6, "Y": 6, "Z": 6, "AA": 6, "AB": 6, "AC": 6,
-            "AD": 11, "AE": 12, "AF": 12, "AG": 13, "AH": 14, "AI": 9}
+            "AD": 11, "AE": 12, "AF": 13, "AG": 13, "AH": 14, "AI": 9}
+HELPER_HDR = ["wAV", "wAC", "wPR", "wUI", "ISC", "Impact", "Exploitability",
+              "Base", "Score", "ExpRank", "LvlRank"]
 
-# 8 cột vector (V..AC) — dropdown giới hạn giá trị hợp lệ, đúng chỉ số CVSS v3.0
 VEC_COLS = {22: "AV", 23: "AC", 24: "PR", 25: "UI", 26: "S", 27: "C", 28: "I", 29: "A"}
+EXP_ORDER = {"Cao": 0, "Trung bình": 1, "Thấp": 2, "": 9}
+_LVL_ORDER = {theme.SEV_CRIT: 0, theme.SEV_HIGH: 1, theme.SEV_MED: 2,
+              theme.SEV_LOW: 3, theme.SEV_INFO: 4}
+_EXP_ORDER = EXP_ORDER
+HELPER_FIRST = 36
+DETAIL_LAST_COL = HELPER_FIRST + len(HELPER_HDR) - 1      # 45
 
-# 41 trường gốc Nessus (theo danh sách trường dữ liệu .nessus của NCS)
+# Vùng người dùng được sửa (mở khoá khi protect)
+EDIT_DETAIL = "V7:AF{R}"          # 8 metric + Exposure
+EDIT_GROUP = "Y7:Y{R}"            # Ảnh hưởng
+
 RAW_HDR = ["Plugin Name", "Plugin ID", "Severity", "Risk Factor", "Family", "Type",
            "Version", "Published Date", "Modified Date", "VPR", "EPSS",
            "CVSS v3.0 Base Score", "CVSS v3.0 Vector",
@@ -101,17 +121,18 @@ def _recalc(m: dict, zone: str, fallback: str) -> dict:
 
 
 def build(ctx: dict, out_path: Path) -> dict:
-    """ctx: project, date, hosts, groups, rows, counters, zones, notes."""
+    """ctx: project, date, hosts, groups, rows, counters, note, fallback_zone."""
     project = ctx["project"]
     date = ctx["date"]
     hosts = ctx["hosts"]
     groups = ctx["groups"]
     rows = ctx["rows"]
-    counters = ctx["counters"]
+    counters = ctx.get("counters", {})
     note = ctx.get("note", "")
     fallback = ctx.get("fallback_zone", "LAN")
+    extra = bool(config.get("va", "extra_sheets", False))
 
-    # tính lại 1 lần cho mọi dòng (vector đã tự fill từ .nessus)
+    # tính lại 1 lần cho mọi dòng (vector đã tự fill từ .nessus) — dùng để seed
     for m in rows:
         m["re"] = _recalc(m, (m.get("host").zone if m.get("host") else "") or fallback, fallback)
     for g in groups:
@@ -120,60 +141,120 @@ def build(ctx: dict, out_path: Path) -> dict:
     wb = Workbook()
     ws1 = wb.active
     ws1.title = "Thông tin chung"
-    _sheet_info(ws1, project, date, hosts, note)
-    _sheet_groups(wb.create_sheet("Tổng hợp theo nguyên nhân"), project, date, groups, note)
-    _sheet_detail(wb.create_sheet("Chi tiết lỗ hổng"), project, date, rows, groups)
-    _sheet_raw(wb.create_sheet("Dữ liệu gốc Nessus"), project, date, hosts, note)
-    _sheet_recon(wb.create_sheet("Đối soát dữ liệu"), project, date, counters, groups, rows)
+    _sheet_info(ws1, project, date, hosts, note, rows)
+
+    ws2 = wb.create_sheet("Tổng hợp theo nhóm")
+    _sheet_groups(ws2, project, date, groups, note)
+
+    ws3 = wb.create_sheet("Chi tiết lỗ hổng")
+    last_detail = _sheet_detail(ws3, project, date, rows, groups)
+
+    ws4 = wb.create_sheet(cvss_excel.SHEET)
+    cvss_excel.write_sheet(ws4)
+    ws4.sheet_state = "veryHidden"
+
+    if extra:
+        _sheet_raw(wb.create_sheet("Dữ liệu gốc Nessus"), project, date, hosts, note)
+        _sheet_recon(wb.create_sheet("Đối soát dữ liệu"), project, date,
+                     counters, groups, rows)
+
+    if config.get("va", "protect", True):
+        _protect(ws3, last_detail, EDIT_DETAIL)
+        _protect(ws2, 6 + len(groups), EDIT_GROUP)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.calculation.fullCalcOnLoad = True    # Excel tính lại toàn bộ khi mở (file chưa có cached)
     wb.save(out_path)
     return {"path": str(out_path),
             "hosts": len(hosts), "groups": len(groups), "rows": len(rows)}
 
 
+def _protect(ws, last_row: int, editable: str) -> None:
+    """Khoá sheet nhưng mở đúng vùng người dùng cần sửa (không đặt mật khẩu)."""
+    if last_row >= 7:
+        for row in ws[editable.format(R=last_row)]:
+            for cell in row:
+                cell.protection = Protection(locked=False)
+    p = ws.protection
+    p.sheet = True
+    p.selectLockedCells = False
+    p.selectUnlockedCells = False
+    p.formatCells = False
+    p.formatColumns = False
+    p.formatRows = False
+    p.sort = False
+    p.autoFilter = False
+
+
 def _group_recalc(g: dict) -> dict:
-    """Điểm tính lại của nhóm = MAX điểm tính lại của các dòng thành viên."""
+    """Điểm + mức của nhóm = mức XẤU NHẤT trong các dòng thành viên (khớp công thức Excel)."""
     best = max((m["re"]["score"] for m in g["members"] if m["re"]["score"] is not None),
                default=None)
-    exp_order = {"Cao": 0, "Trung bình": 1, "Thấp": 2, "": 9}
     exps = [m["re"]["exposure"] for m in g["members"] if m["re"]["exposure"]]
-    exp = min(exps, key=lambda e: exp_order.get(e, 9)) if exps else ""
-    rk, rep = risk.risk_of(best, exp)
+    exp = min(exps, key=lambda e: _EXP_ORDER.get(e, 9)) if exps else ""
+    reports = [m["re"]["report"] for m in g["members"] if m["re"]["report"]]
+    rep = min(reports, key=lambda x: _LVL_ORDER.get(x, 9)) if reports else ""
     return {"score": best, "exposure": exp, "level": risk.cvss_level(best),
-            "risk": rk, "report": rep,
+            "risk": rep, "report": rep,
             "priority": risk.PRIO.get(rep, "") if rep and not rep.startswith("⚠") else ""}
 
 
 # ---------------------------------------------------------------- sheet 1
-def _sheet_info(ws, project, date, hosts, note):
+DET_SHEET = "Chi tiết lỗ hổng"
+GRP_SHEET = "Tổng hợp theo nhóm"
+
+
+def _sheet_info(ws, project, date, hosts, note, rows=()):
+    """Toàn bộ số liệu là công thức COUNTIFS trỏ sang sheet chi tiết → tự nhảy."""
     set_widths(ws, INFO_W)
+    widths = {i: INFO_W[k] for i, k in enumerate(INFO_W, 1)}
     title_block(ws, "L", "BẢNG TỔNG HỢP TRẠNG THÁI QUÉT AN TOÀN THÔNG TIN",
                 project, date, note)
-    header_row(ws, 6, INFO_HDR, height=44)
+    header_row(ws, 6, INFO_HDR, widths=widths)
+
+    det = f"'{GRP_SHEET}'"
+    rng_host = f"{det}!$G$7:$G${cvss_excel.R_MAX}"      # Host ảnh hưởng (IP, …)
+    rng_lvl = f"{det}!$C$7:$C${cvss_excel.R_MAX}"       # Mức độ nhóm (khớp mục 4.1)
+    grades = [theme.SEV_CRIT, theme.SEV_HIGH, theme.SEV_MED, theme.SEV_LOW]
 
     r = 7
     for i, h in enumerate(hosts, 1):
-        sev_counts = {4: 0, 3: 0, 2: 0, 1: 0}
-        for v in h.vulns:
-            if v.severity in sev_counts:
-                sev_counts[v.severity] += 1
-        top = next((SEV_INT[s] for s in (4, 3, 2, 1) if sev_counts[s]), "—")
-        total = sum(sev_counts.values())
         errs = sum(1 for a in h.audits if a.result == "ERROR")
-        note_txt = f"Audit completed with {errs} ERROR control(s)" if errs else "—"
-
+        manual = sum(1 for m in rows if m.get("host") is h and m.get("manual"))
+        parts = []
+        if errs:
+            parts.append(f"Audit: {errs} lỗi thực thi")
+        if manual:
+            parts.append(f"{manual} dòng cần kiểm tra thủ công")
+        note_txt = "; ".join(parts) or "—"
         vals = [i, h.label, h.ip, h.os or "—",
                 "CREDENTIALED" if h.credentialed else "UNCREDENTIALED",
-                top, sev_counts[4], sev_counts[3], sev_counts[2], sev_counts[1],
-                total, note_txt]
+                None, None, None, None, None, None, note_txt]
         for c, v in enumerate(vals, 1):
+            if v is None:
+                continue
             cell = ws.cell(r, c, v)
             cell.font = F(10)
             cell.border = BORDER
             cell.alignment = AL("left" if c in (2, 4, 12) else "center", "center")
+        for k, grade in enumerate(grades):
+            cell = ws.cell(r, 7 + k,
+                           f'=COUNTIFS({rng_host},"*"&$C{r}&"*",{rng_lvl},"{grade}")')
+            cell.font = F(10, True)
+            cell.border = BORDER
+            cell.alignment = AL("center", "center")
+        top = (f'=IF(G{r}>0,"{grades[0]}",IF(H{r}>0,"{grades[1]}",'
+               f'IF(I{r}>0,"{grades[2]}",IF(J{r}>0,"{grades[3]}","—"))))')
+        cell = ws.cell(r, 6, top)
+        cell.font = F(10, True)
+        cell.border = BORDER
+        cell.alignment = AL("center", "center")
+        cell = ws.cell(r, 11, f'=COUNTIFS({rng_host},"*"&$C{r}&"*")')
+        cell.font = F(10, True)
+        cell.border = BORDER
+        cell.alignment = AL("center", "center")
+
         zebra(ws, r, len(INFO_HDR))
-        _sev_fill(ws.cell(r, 6), top)
         ac = ws.cell(r, 5)
         if h.credentialed:
             ac.font = F(10, True, "FF375623")
@@ -181,63 +262,91 @@ def _sheet_info(ws, project, date, hosts, note):
         else:
             ac.font = F(10, True, "FFC00000")
             ac.fill = P("FFFCE4D6")
-        ws.row_dimensions[r].height = 30
+        autoheight_all(ws, r, widths, len(INFO_HDR), cap=120)
         r += 1
 
-    page(ws, "L", r - 1, 6, "A7")
+    last = r - 1
+    if last >= 7:
+        _cf_level(ws, f"F7:F{last}")
+    page(ws, "L", last, 6, "A7")
+
+
+def _cf_level(ws, rng: str) -> None:
+    """Tô màu 'Mức độ cao nhất' bằng conditional formatting → đúng cả khi số liệu đổi."""
+    from openpyxl.formatting.rule import FormulaRule
+    first = rng.split(":")[0]
+    for sev, fill in SEV_FILL.items():
+        ws.conditional_formatting.add(rng, FormulaRule(
+            formula=[f'{first}="{sev}"'], fill=P(fill),
+            font=F(10, True, SEV_FONT[sev]), stopIfTrue=True))
 
 
 # ---------------------------------------------------------------- sheet 2
 def _sheet_groups(ws, project, date, groups, note):
     set_widths(ws, GROUP_W)
-    title_block(ws, "W", "BÁO CÁO TỔNG HỢP LỖ HỔNG BẢO MẬT (VA)", project, date, note)
-    header_row(ws, 6, GROUP_HDR, height=58)
-
     widths = {i: GROUP_W[k] for i, k in enumerate(GROUP_W, 1)}
+    title_block(ws, "Y", "BÁO CÁO TỔNG HỢP LỖ HỔNG BẢO MẬT (VA)", project, date, note)
+    header_row(ws, 6, GROUP_HDR, widths=widths)
+
     r = 7
     for i, g in enumerate(groups, 1):
-        re = g.get("re") or {}
-        vals = [i, g["severity"], g.get("report_level", g["severity"]), g["title"],
-                g["n_hosts"], ", ".join(g["hosts"]),
+        vals = [i, g["code"], g["severity"], g.get("report_level", g["severity"]),
+                g["title"], g["n_hosts"], ", ".join(g["hosts"]),
                 g["n_vulns"], g["n_instances"],
                 round(g["cvss_max"], 1) if g["cvss_max"] else "—",
                 g["cves"], g["mskb"], g["os_list"], g["plugin_names"],
                 f"{g['ports']}\n{g['svcs']}", g["solutions"], g["plugin_names"],
-                g["scans"], g["dates"],
-                round(re["score"], 1) if re.get("score") is not None else "—",
-                re.get("exposure") or "—", re.get("risk") or "—",
-                re.get("report") or "—", re.get("priority") or "—"]
+                g["scans"], g["dates"]]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, clip(v))
             cell.font = F(10)
             cell.border = BORDER
-            cell.alignment = AL("left" if c in (4, 6, 10, 11, 12, 13, 14, 15, 16, 17) else "center",
-                                "center")
+            cell.alignment = AL("left" if c in (5, 7, 11, 12, 13, 14, 15, 16, 17, 18)
+                                else "center", "center")
+        # cột 20..24: công thức Excel thuần (tự nhảy khi đổi dropdown ở sheet chi tiết)
+        for col, formula in cvss_excel.group_formulas(r).items():
+            cell = ws.cell(r, col, formula)
+            cell.font = F(10, True)
+            cell.border = BORDER
+            cell.alignment = AL("center", "center")
+        # cột 25: Ảnh hưởng — người dùng nhập, script KHÔNG tự điền
+        cell = ws.cell(r, 25, None)
+        cell.font = F(10)
+        cell.border = BORDER
+        cell.alignment = AL("left", "center")
+
         zebra(ws, r, len(GROUP_HDR))
-        _sev_fill(ws.cell(r, 2), g["severity"])
-        _sev_fill(ws.cell(r, 3), g.get("report_level", ""))
-        _sev_fill(ws.cell(r, 22), re.get("report") or "")
-        autoheight(ws, r, (4, 6, 10, 12, 13, 14, 15, 16, 17), widths, cap=340)
+        _sev_fill(ws.cell(r, 3), g["severity"])
+        _sev_fill(ws.cell(r, 4), g.get("report_level", ""))
+        ws.cell(r, 25).fill = P(YELLOW)
+        autoheight(ws, r, (5, 7, 11, 12, 13, 14, 15, 16, 17, 18, 25), widths, cap=340)
         r += 1
 
-    page(ws, "W", r - 1, 6, "A7")
+    page(ws, "Y", r - 1, 6, "A7")
 
 
 # ---------------------------------------------------------------- sheet 3
-def _sheet_detail(ws, project, date, rows, groups):
+def _sheet_detail(ws, project, date, rows, groups) -> int:
     set_widths(ws, DETAIL_W)
+    widths = {i: DETAIL_W[k] for i, k in enumerate(DETAIL_W, 1)}
     code_of = {}
     for g in groups:
         for m in g["members"]:
             code_of[id(m)] = (g["code"], g["title"], g["action"])
 
-    title_block(ws, "AE", "CHI TIẾT LỖ HỔNG THEO TỪNG MÁY CHỦ (VA)", project, date,
-                "Mỗi dòng = 1 cặp (máy chủ, plugin). Cột V..AC là 8 metric CVSS v3.0 — chọn "
-                "từ dropdown để tính lại điểm/mức ở các cột AD..AI; cột 'Mức độ (báo cáo)' "
-                "có dấu ⚠ là cần nhập tay.")
-    header_row(ws, 6, DETAIL_HDR, height=46)
+    title_block(ws, "AI", "CHI TIẾT LỖ HỔNG THEO TỪNG MÁY CHỦ (VA)", project, date,
+                "1 dòng = 1 cặp (máy chủ, plugin). 8 cột V..AC là metric CVSS v3.1 "
+                "(dropdown); cột AF là Exposure (dropdown) — đổi giá trị, các cột "
+                "AD..AI tự tính lại bằng công thức Excel, không cần chạy script.")
+    header_row(ws, 6, DETAIL_HDR, widths=widths)
+    for i, h in enumerate(HELPER_HDR, HELPER_FIRST):
+        c = ws.cell(6, i, h)
+        c.font = F(9, True, WHITE)
+        c.fill = P("FF7F7F7F")
+        c.alignment = AL("center", "center")
+        ws.column_dimensions[get_column_letter(i)].width = 10
+        ws.column_dimensions[get_column_letter(i)].hidden = True
 
-    widths = {i: DETAIL_W[k] for i, k in enumerate(DETAIL_W, 1)}
     ordered = sorted(rows, key=lambda x: (SEV_ORDER.get(SEV_INT.get(int(x.get("severity") or 0), "Thông tin"), 9),
                                           -(x.get("cvss3") or x.get("cvss2") or 0)))
     r = 7
@@ -263,38 +372,39 @@ def _sheet_detail(ws, project, date, rows, groups):
                 parts.get("AV", ""), parts.get("AC", ""), parts.get("PR", ""),
                 parts.get("UI", ""), parts.get("S", ""), parts.get("C", ""),
                 parts.get("I", ""), parts.get("A", ""),
-                round(re["score"], 1) if re.get("score") is not None else "—",
-                re.get("level") or "—", re.get("exposure") or "—",
-                re.get("risk") or "—", re.get("report") or "—",
-                re.get("priority") or "—"]
+                # AD/AE để trống (công thức ghi đè); AF (32): Exposure khởi tạo
+                None, None, re.get("exposure") or ""]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, clip(v))
             cell.font = F(9)
             cell.border = BORDER
-            cell.alignment = AL("left" if c in (3, 5, 8, 9, 10, 13, 18, 19, 20, 21) else "center",
-                                "center")
+            cell.alignment = AL("left" if c in (3, 5, 8, 9, 10, 13, 18, 19, 20, 21)
+                                else "center", "center")
+        for col, formula in cvss_excel.detail_formulas(r).items():
+            cell = ws.cell(r, col, formula)
+            cell.font = F(9, True if col <= 35 else False)
+            cell.border = BORDER
+            cell.alignment = AL("center", "center")
         zebra(ws, r, len(DETAIL_HDR))
         _sev_fill(ws.cell(r, 11), sev)
         _sev_fill(ws.cell(r, 15), m.get("risk_actual", ""))
         _sev_fill(ws.cell(r, 16), m.get("report_level", ""))
-        _sev_fill(ws.cell(r, 31), re.get("level") or "")
-        _sev_fill(ws.cell(r, 33), re.get("risk") or "")
-        _sev_fill(ws.cell(r, 34), re.get("report") or "")
         if m.get("manual"):
             ws.cell(r, 16).fill = P(YELLOW)
             ws.cell(r, 16).font = F(9, True, "FF9C0006")
-        autoheight(ws, r, (3, 8, 13, 20), widths, cap=200)
+        autoheight(ws, r, (3, 8, 13, 20, 21), widths, cap=200)
         r += 1
 
-    _add_vector_dropdowns(ws, r - 1)
-    page(ws, "AE", r - 1, 6, "A7")
+    last = r - 1
+    _add_dropdowns(ws, last)
+    page(ws, "AI", last, 6, "A7")
+    return last
 
 
-def _add_vector_dropdowns(ws, last_row: int) -> None:
-    """Dropdown cho 8 cột metric (V..AC) — chỉ cho phép giá trị CVSS hợp lệ."""
+def _add_dropdowns(ws, last_row: int) -> None:
+    """8 dropdown metric (V..AC) + dropdown Exposure (AF)."""
     if last_row < 7:
         return
-    from openpyxl.utils import get_column_letter
     for col, key in VEC_COLS.items():
         letter = get_column_letter(col)
         vals = ",".join(cvss.VALUES[key])
@@ -305,15 +415,17 @@ def _add_vector_dropdowns(ws, last_row: int) -> None:
         dv.add(f"{letter}7:{letter}{last_row}")
         ws.add_data_validation(dv)
 
+    rng = f"{cvss_excel.SHEET}!$D${cvss_excel.EXP_FIRST}:$D${cvss_excel.EXP_LAST}"
+    dv = DataValidation(type="list", formula1=rng, allow_blank=True,
+                        showDropDown=False, errorTitle="Exposure không hợp lệ",
+                        error="Chọn: " + ", ".join(cvss_excel.EXPOSURES))
+    dv.add(f"AF7:AF{last_row}")
+    ws.add_data_validation(dv)
 
-# ---------------------------------------------------------------- sheet 4
 
+# ---------------------------------------------------------------- sheet phụ (tuỳ chọn)
 def _raw_records(hosts) -> list[dict]:
-    """Gộp mọi ReportItem theo plugin_id, giữ nguyên giá trị gốc của .nessus.
-
-    Khác với sheet 'Chi tiết lỗ hổng' (1 dòng / host / plugin), sheet này là góc nhìn
-    theo plugin: 1 dòng / plugin, cột `Hosts` liệt kê mọi IP phát hiện.
-    """
+    """Gộp mọi ReportItem theo plugin_id, giữ nguyên giá trị gốc của .nessus."""
     recs: dict[str, dict] = {}
     order: list[str] = []
     for h in hosts:
@@ -341,7 +453,6 @@ def _raw_records(hosts) -> list[dict]:
                 }
                 recs[key] = rec
                 order.append(key)
-            # gộp: mức độ / CVSS lấy giá trị cao nhất, mô tả lấy bản dài nhất
             rec["sev"] = max(rec["sev"], v.severity)
             for fld, val in (("cvss3", v.cvss3), ("cvss2", v.cvss2),
                              ("cvss3_t", v.cvss3_temporal), ("cvss2_t", v.cvss2_temporal),
@@ -369,7 +480,6 @@ def _raw_records(hosts) -> list[dict]:
     out = []
     for key in order:
         rec = recs[key]
-        # Output: 1 host → nguyên văn; nhiều host/output → gắn nhãn [IP] từng khối
         if len(rec["outputs"]) == 1:
             output = rec["outputs"][0][1]
         else:
@@ -410,12 +520,12 @@ def _raw_records(hosts) -> list[dict]:
 
 def _sheet_raw(ws, project, date, hosts, note):
     set_widths(ws, RAW_W)
+    widths = {i: w for i, w in enumerate(RAW_W.values(), 1)}
     title_block(ws, "AO", "DỮ LIỆU GỐC NESSUS (RAW DATA)", project, date,
                 "1 dòng / plugin, gộp toàn bộ host phát hiện. Giữ nguyên giá trị gốc đọc từ "
                 ".nessus để đối chiếu; cột Hosts liệt kê mọi IP xuất hiện.")
-    header_row(ws, 6, RAW_HDR, height=54)
+    header_row(ws, 6, RAW_HDR, widths=widths)
 
-    widths = {i: w for i, w in enumerate(RAW_W.values(), 1)}
     recs = _raw_records(hosts)
     r = 7
     for rec in recs:
@@ -438,12 +548,11 @@ def _sheet_raw(ws, project, date, hosts, note):
     page(ws, "AO", r - 1, 6, "A7")
 
 
-# ---------------------------------------------------------------- sheet 5
 def _sheet_recon(ws, project, date, counters, groups, rows):
     set_widths(ws, {"A": 6, "B": 46, "C": 22, "D": 22, "E": 40})
     title_block(ws, "E", "ĐỐI SOÁT DỮ LIỆU VA", project, date,
                 "Bảng kiểm tra Zero-Miss: mọi dòng Critical/High phải nằm trong một nhóm.")
-    header_row(ws, 6, ["STT", "Chỉ số", "Giá trị", "Kỳ vọng", "Ghi chú"], height=32)
+    header_row(ws, 6, ["STT", "Chỉ số", "Giá trị", "Kỳ vọng", "Ghi chú"])
 
     items = [
         ("ReportItem đọc được (đã bỏ Policy)", counters.get("items", 0), "", "Toàn bộ item trong Report"),

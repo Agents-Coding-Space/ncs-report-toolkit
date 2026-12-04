@@ -59,6 +59,11 @@ PRIO_FONT = {"P1": "C00000", "P2": "E26A0A", "P3": "BF8F00", "P4": "548235"}
 ROADMAP_STATUS = "☐ Chưa làm"
 ROADMAP_STATUS_FONT = "7F7F7F"
 
+# Mục "Ảnh hưởng" trong card MC-xx: người dùng nhập trong Excel.
+# Chưa nhập → "placeholder" (in câu mẫu) hoặc "blank" (để trống hoàn toàn).
+IMPACT_PLACEHOLDER = "[Ảnh hưởng tới máy chủ....]"
+IMPACT_FALLBACK = "placeholder"
+
 # Nhãn gốc Nessus (KHÔNG dịch) — dùng cho cột raw, để lần sau script tự detect/fill
 SEV_EN = {4: "Critical", 3: "High", 2: "Medium", 1: "Low", 0: "Info"}
 SEV_EN_REV = {v.upper(): k for k, v in SEV_EN.items()}

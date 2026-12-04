@@ -663,7 +663,7 @@ def _fill_one_card(doc, els, g):
     _set_para_text(Paragraph(els[4], doc), " ".join([desc] + extra))
     _keep_with_next(Paragraph(els[3], doc))
 
-    _set_para_text(Paragraph(els[6], doc), _impact_note(g))
+    _set_para_text(Paragraph(els[6], doc), _impact_text(g))
     _keep_with_next(Paragraph(els[5], doc))
 
     rec = _squash(g["solutions"]) or "Cập nhật bản vá và cấu hình theo khuyến nghị của nhà sản xuất."
@@ -746,23 +746,19 @@ def _exposure_note(g) -> str:
     return ", ".join(f"{k}: {v}" for k, v in exps.most_common())
 
 
-def _impact_note(g) -> str:
-    """Ảnh hưởng suy ra từ metric CVSS (C/I/A) + KEV — dữ liệu thật, không bịa."""
-    from . import cvss
-    top = max(g["members"], key=lambda m: (m.get("cvss3") or m.get("cvss2") or 0))
-    parts = cvss.parse(top.get("cvss3_vector") or top.get("cvss2_vector") or "")
-    label = {"H": "Cao", "L": "Thấp", "N": "Không ảnh hưởng"}
-    bits = []
-    for key, name in (("C", "bí mật"), ("I", "toàn vẹn"), ("A", "sẵn sàng")):
-        val = parts.get(key, "")
-        if val in label and label[val] != "Không ảnh hưởng":
-            bits.append(f"{name} ({label[val]})")
-    txt = ("Ảnh hưởng tới " + ", ".join(bits) + ".") if bits else ""
-    if g.get("kev"):
-        txt += " Lỗ hổng đã được ghi nhận khai thác thực tế (CISA KEV)."
-    if g["n_hosts"] > 1:
-        txt += f" Phạm vi {g['n_hosts']} máy chủ."
-    return txt.strip() or "Chưa đủ dữ liệu để xác định ảnh hưởng — xem mô tả và khuyến nghị."
+def _impact_text(g) -> str:
+    """Mục "Ảnh hưởng" — lấy nguyên văn người dùng nhập ở cột cuối _VA.xlsx.
+
+    Chưa nhập → theo `impact.fallback` trong Assets/config/ncs_config.json:
+      "placeholder" (in câu mẫu) hoặc "blank" (để trống).
+    Script KHÔNG tự suy diễn ảnh hưởng từ metric CVSS.
+    """
+    txt = (g.get("impact") or "").strip()
+    if txt:
+        return txt
+    if theme.IMPACT_FALLBACK == "blank":
+        return ""
+    return theme.IMPACT_PLACEHOLDER
 
 
 def _risk_note(g) -> str:

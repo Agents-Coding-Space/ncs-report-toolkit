@@ -67,6 +67,18 @@ DEFAULTS: dict = {
                         "N/A": ["FFF2F2F2", "FF595959"]},
         "max_cell": 32000,
     },
+    # Mục "Ảnh hưởng" của card MC-xx — người dùng điền trong Excel (cột cuối
+    # sheet "Tổng hợp theo nhóm"). Không điền → theo `fallback`.
+    "impact": {
+        "placeholder": "[Ảnh hưởng tới máy chủ....]",
+        "fallback": "placeholder",
+    },
+    "va": {
+        # 4 sheet theo chuẩn mới; bật True để giữ thêm "Dữ liệu gốc Nessus"
+        # và "Đối soát dữ liệu" (5–6 sheet).
+        "extra_sheets": False,
+        "protect": True,
+    },
 }
 
 CFG: dict = deepcopy(DEFAULTS)
@@ -77,6 +89,8 @@ WARNED: list[str] = []
 def _merge(base: dict, over: dict, where: str = "") -> dict:
     """Deep-merge `over` lên `base`, cảnh báo khoá lạ (giúp phát hiện typo)."""
     for k, v in (over or {}).items():
+        if k.startswith("_"):          # khoá ghi chú (_comment, _doc…) → bỏ qua
+            continue
         if k not in base:
             WARNED.append(f"{where}{k}: khoá không có trong cấu hình mặc định")
             base[k] = v
@@ -139,6 +153,10 @@ def apply() -> None:
     theme.RESULT_VI.clear()
     theme.RESULT_VI.update(lab["result"])
     theme.ROADMAP_STATUS = lab.get("roadmap_status") or "\u2610 Ch\u01b0a l\u00e0m"
+    imp = CFG.get("impact") or {}
+    theme.IMPACT_PLACEHOLDER = (imp.get("placeholder")
+                                or "[\u1ea2nh h\u01b0\u1edfng t\u1edbi m\u00e1y ch\u1ee7....]")
+    theme.IMPACT_FALLBACK = (imp.get("fallback") or "placeholder").strip().lower()
 
     st = CFG["style"]
     theme.SEV_FILL.clear()

@@ -17,9 +17,10 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from .theme import (BAND, BORDER, F, GRAY_TXT, NAVY, P, RESULT_FILL, RESULT_RANK,
+from .theme import (BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
                     RESULT_VI, WHITE, YELLOW, AL, clip)
-from .xlsx_util import autoheight, header_row, page, set_widths, title_block, zebra
+from .xlsx_util import (autoheight_all, header_row, page, set_widths,
+                        title_block, zebra)
 
 SUMMARY_LABELS = ["STT", "Tên thiết bị / Hostname", "Địa chỉ IP", "MAC", "Loại thiết bị",
                   "Hệ điều hành", "Tiêu chuẩn đánh giá", "Ngày đánh giá",
@@ -158,6 +159,10 @@ def _sheet_summary(ws, project, date, hosts, checklist, note):
         from openpyxl.utils import get_column_letter as _gcl
         ws.column_dimensions[_gcl(col)].width = 34
 
+    # nới chiều cao theo nội dung dài nhất (OS 2 dòng, tổng hợp Pass/Failed…)
+    for k in range(len(SUMMARY_LABELS)):
+        autoheight_all(ws, r + k, None, 11, cap=200)
+
     # --- khối B: thống kê theo danh mục
     cat_start_row = 6
     ws.merge_cells(start_row=cat_start_row, start_column=6, end_row=cat_start_row, end_column=11)
@@ -194,7 +199,7 @@ def _sheet_summary(ws, project, date, hosts, checklist, note):
             cell.border = BORDER
             cell.alignment = AL("left" if j == 1 else "center", "center")
         zebra(ws, rr, 11)
-        ws.row_dimensions[rr].height = 20
+        autoheight_all(ws, rr, {6: 16, 7: 26, 8: 11, 9: 11, 10: 16, 11: 18}, 11, cap=120)
         rr += 1
 
     ws.sheet_view.showGridLines = False
@@ -238,7 +243,7 @@ def _sheet_checklist(ws, project, date, hosts, checklist, stats):
             rc = ws.cell(r, 10)
             rc.fill = P(fill)
             rc.font = F(9, True, font)
-            autoheight(ws, r, (6, 8, 9, 11, 13), widths, cap=260)
+            autoheight_all(ws, r, widths, len(CHECK_HDR), cap=300)
             r += 1
 
     page(ws, "O", r - 1, 6, "D7")
@@ -277,7 +282,8 @@ def _sheet_groups(ws, project, date, hosts, checklist, stats):
             cell.border = BORDER
             cell.alignment = AL("left" if c == 2 else "center", "center")
         zebra(ws, r, len(GROUP_HDR))
-        ws.row_dimensions[r].height = 30
+        autoheight_all(ws, r, {1: 5, 2: 56, 3: 11, 4: 10, 5: 10, 6: 10, 7: 14, 8: 12},
+                       len(GROUP_HDR), cap=120)
         r += 1
 
     page(ws, "H", r - 1, 6, "A7", landscape=False)
@@ -316,7 +322,8 @@ def _sheet_coverage(ws, project, date, hosts, checklist, stats):
             if not n_items:
                 ws.cell(r, 4).fill = P("FFFFC7CE")
                 ws.cell(r, 4).font = F(10, True, "FF9C0006")
-            ws.row_dimensions[r].height = 22
+            autoheight_all(ws, r, {1: 5, 2: 16, 3: 56, 4: 16, 5: 14, 6: 16, 7: 46},
+                           len(COVER_HDR), cap=160)
             r += 1
 
     page(ws, "G", r - 1, 6, "A7", landscape=False)
