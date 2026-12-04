@@ -1285,7 +1285,9 @@ def _fix_toc_os_text(doc, os_groups):
         if "[Hệ điều hành áp dụng]" not in txt:
             continue
         label = txt.strip().split(".")
-        label = f"{label[0]}.{re.sub(r'\D', '', label[1])}" if len(label) > 1 else ""
+        # KHÔNG đặt dấu \ trong f-string: chỉ hợp lệ từ Python 3.12 (3.10/3.11 SyntaxError)
+        sub = re.sub(r"\D", "", label[1]) if len(label) > 1 else ""
+        label = f"{label[0]}.{sub}" if sub else ""
         key = plan.get(label)
         os_text = key[1] if key else ""
         if os_text:

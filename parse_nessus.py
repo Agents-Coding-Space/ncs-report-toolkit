@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """BƯỚC 1 — Đọc .nessus → xuất Excel (VA / Audit / Master) để review.
 
 Chạy không tham số để chọn hệ thống bằng menu:

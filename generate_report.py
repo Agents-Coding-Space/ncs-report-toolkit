@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """BƯỚC 2 — Đọc Excel đã review → đồng bộ Master → xuất báo cáo DOCX/PDF.
 
 Chạy không tham số để chọn hệ thống bằng menu:

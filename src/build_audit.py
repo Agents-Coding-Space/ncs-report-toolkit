@@ -185,7 +185,8 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row):
     ws.row_dimensions[sub].height = 22
 
     benchmark = (meta.get("benchmark") or "").strip()
-    n = max(last_row, CHECK_FIRST)
+    # dùng span dự phòng như sheet Checklist / Tổng hợp nhóm → thêm dòng mới vẫn tự nhảy
+    n = max(last_row + 100, 300)
     r = sub + 1
     for i, h in enumerate(hosts, 1):
         bench = benchmark or (h.benchmark_name or "").strip()
@@ -378,11 +379,15 @@ def _sheet_groups(ws, project, date, last_row, stats):
         cell = ws.cell(r, c)
         cell.border = BORDER
         cell.fill = P("FFDEEAF6")
-        if c >= 3:
+        if 3 <= c <= 7:                       # C..G: cộng số lượng
             cell.value = f"=SUM({get_column_letter(c)}7:{get_column_letter(c)}{last})"
             cell.font = F(10, True)
             cell.alignment = AL("center", "center")
-    ws.cell(r, 8).number_format = "0.0%"
+    # H = Tỉ lệ Pass của TOÀN BỘ (không cộng dồn % của từng nhóm)
+    cell = ws.cell(r, 8, f'=IF(($D{r}+$E{r})=0,"—",$D{r}/($D{r}+$E{r}))')
+    cell.font = F(10, True)
+    cell.alignment = AL("center", "center")
+    cell.number_format = "0.0%"
 
     # Conditional formatting: ≥80% xanh, 50–79% vàng, <50% đỏ
     rng = f"H7:H{last}"

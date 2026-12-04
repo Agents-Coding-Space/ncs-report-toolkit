@@ -1,4 +1,4 @@
-﻿"""Smoke test 2 bước — chạy OFFLINE bằng fixture nhỏ trong tests/fixtures/.
+"""Smoke test 2 bước — chạy OFFLINE bằng fixture nhỏ trong tests/fixtures/.
 
     python tests/test_smoke.py
 
@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
 FIXTURE = ROOT / "tests" / "fixtures" / "fixture_small.nessus"
 PROJ = "fixture_small"
+CHECK_SPAN = 300          # Summary/Tổng hợp nhóm phải phủ tới dòng dự phòng này
 
 HARDCODE = ["TCVN 11930:2017", "Nessus Professional",
             "Hợp đồng giữa Khách hàng và NCS", "Không có ngoại lệ"]
@@ -180,6 +181,9 @@ def main() -> int:
             f = str(ws.cell(8, 7).value or "")
             if "COUNTIFS" not in f.upper() or "Checklist!" not in f:
                 fails.append("Summary phải đếm bằng COUNTIFS trên sheet Checklist")
+            if f"$C${CHECK_SPAN}" not in f:
+                fails.append(f"Summary phải dùng span dự phòng tới dòng {CHECK_SPAN} "
+                             f"(thêm tiêu chí mới vẫn tự nhảy): {f[:90]}")
         if "Checklist" in wb.sheetnames:
             ws = wb["Checklist"]
             if str(ws.cell(6, 18).value or "") != "GroupIdx":
@@ -209,6 +213,20 @@ def main() -> int:
             d7 = str(ws.cell(7, 4).value or "")
             if "COUNTIFS(" not in d7:
                 fails.append("Tổng hợp nhóm phải đếm Pass bằng COUNTIFS")
+            # dòng Tổng cộng: C..G = SUM, H = tỉ lệ toàn bộ (không cộng dồn %)
+            tot = next((r for r in range(7, ws.max_row + 1)
+                        if str(ws.cell(r, 2).value or "").strip() == "Tổng cộng"), 0)
+            if not tot:
+                fails.append("Tổng hợp nhóm thiếu dòng 'Tổng cộng'")
+            else:
+                for c in range(3, 8):
+                    if "SUM(" not in str(ws.cell(tot, c).value or ""):
+                        fails.append(f"Tổng hợp nhóm cột {c} phải là SUM")
+                h = str(ws.cell(tot, 8).value or "")
+                if "SUM(" in h.upper():
+                    fails.append(f"cột H 'Tỉ lệ Pass' không được cộng dồn %: {h[:90]}")
+                if f"$D{tot}/($D{tot}+$E{tot})" not in h:
+                    fails.append(f"cột H phải = D/(D+E) toàn bộ: {h[:90]}")
 
     # 6. Master
     mp = x / f"{PROJ}_Master.xlsx"
