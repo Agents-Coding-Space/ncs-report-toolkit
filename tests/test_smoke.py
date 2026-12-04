@@ -54,6 +54,17 @@ def main() -> int:
 
     # 4. Đối soát Master
     import openpyxl
+    vp = d / f"{proj}_VA.xlsx"
+    if vp.exists():
+        wbv = openpyxl.load_workbook(str(vp))
+        raw = "Dữ liệu gốc Nessus"
+        if raw not in wbv.sheetnames:
+            fails.append("VA thiếu sheet 'Dữ liệu gốc Nessus'")
+        else:
+            hdr = [c.value for c in wbv[raw][6]]
+            hdr = [h for h in hdr if h]
+            if len(hdr) != 41:
+                fails.append(f"sheet raw có {len(hdr)} cột, cần 41")
     mp = d / f"{proj}_Master.xlsx"
     if mp.exists():
         wb = openpyxl.load_workbook(str(mp))

@@ -21,16 +21,15 @@ from openpyxl.utils import get_column_letter
 
 from .theme import (BAND, BORDER, F, GRAY_TXT, NAVY, P, RESULT_FILL, RESULT_RANK,
                     RESULT_VI, SEV_FILL, SEV_FONT, SEV_INT, WHITE, YELLOW, AL, clip)
+from . import master_input
 
 SURVEY_SHEETS = ["0. Mô tả", "1. Thông tin khách hàng", "2. Danh mục tài sản",
                  "3. Compromise Assessment", "4. VA & Security Audit", "5. Pentest ứng dụng"]
 
-ASSET_HDR_ROW = 5
-ASSET_FIRST = 7
-ASSET_COL = {"stt": 1, "hostname": 2, "ip": 3, "device": 4, "os": 5, "role": 6,
-             "mac": 7, "env": 8, "critical": 9, "virt": 10, "vlan": 11,
-             "owner": 12, "kind": 13, "std": 14, "note": 15}
-ASSET_ID_COL = 16
+ASSET_HDR_ROW = master_input.ASSET_HDR_ROW
+ASSET_FIRST = master_input.ASSET_FIRST
+ASSET_COL = master_input.ASSET_COL
+ASSET_ID_COL = master_input.ASSET_ID_COL
 
 
 def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
@@ -57,8 +56,17 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
             del wb[name]
 
     ws_asset = wb["2. Danh mục tài sản"]
-    _fill_assets(ws_asset, hosts, assets_override)
-    matched = _reconcile(ws_asset, hosts)
+    declared = ctx.get("declared")
+    if declared is None:
+        declared = master_input.read_assets(src)
+    if assets_override:
+        for rec in declared:
+            ov = assets_override.get(rec["ip"]) or {}
+            for k, v in ov.items():
+                if v not in (None, ""):
+                    rec[k] = str(v)
+    matched = _reconcile(ws_asset, hosts, declared)
+    _write_asset_ids(ws_asset, declared)
 
     _build_va_sheet(wb.create_sheet("VA"), hosts, rows)
     _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist)
@@ -72,81 +80,35 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
 
 
 # ---------------------------------------------------------------- assets
-def _fill_assets(ws, hosts, override: dict) -> None:
-    hdr = ws.cell(ASSET_HDR_ROW, ASSET_ID_COL, "Asset_ID")
+
+def _write_asset_ids(ws, declared: list[dict]) -> None:
+    """Chỉ thêm/điền cột P `Asset_ID` — KHÔNG sửa dữ liệu khảo sát A:O."""
+    hdr = ws.cell(ASSET_HDR_ROW, ASSET_ID_COL)
+    if not str(hdr.value or "").strip():
+        hdr.value = "Asset_ID"
     hdr.font = F(12, True, WHITE)
     hdr.fill = P("FF2E5496")
     hdr.alignment = AL("center", "center")
     hdr.border = BORDER
     ws.column_dimensions[get_column_letter(ASSET_ID_COL)].width = 12
 
-    # xoá dữ liệu cũ từ dòng 7 (chỉ vùng A:O, giữ style hàng)
-    for r in range(ASSET_FIRST, ws.max_row + 1):
-        for c in range(1, ASSET_ID_COL + 1):
-            ws.cell(r, c).value = None
-
-    for i, h in enumerate(hosts):
-        r = ASSET_FIRST + i
-        ov = override.get(h.ip, {})
-        aid = ov.get("asset_id") or f"M{i + 1:02d}"
-        vals = {
-            "stt": f'=IF(B{r}="","",ROW()-6)',
-            "hostname": ov.get("hostname") or h.label,
-            "ip": h.ip,
-            "device": ov.get("device") or ("Máy chủ" if h.os_family in ("WIN", "LNX") else "Thiết bị"),
-            "os": ov.get("os") or h.os or "—",
-            "role": ov.get("role") or "—",
-            "mac": ov.get("mac") or h.mac or "—",
-            "env": ov.get("env") or "Production",
-            "critical": ov.get("critical") or "Quan trọng",
-            "virt": ov.get("virt") or "—",
-            "vlan": ov.get("vlan") or h.zone or "",
-            "owner": ov.get("owner") or "—",
-            "kind": ov.get("kind") or "VA & Security Audit",
-            "std": ov.get("std") or "TCVN 11930:2017",
-            "note": ov.get("note") or "",
-        }
-        for key, col in ASSET_COL.items():
-            cell = ws.cell(r, col, vals[key])
-            cell.font = F(12)
-            cell.alignment = AL("left" if col not in (1, 3) else "center", "top")
-            cell.fill = P(YELLOW if col in (2, 3) else WHITE)
-        cid = ws.cell(r, ASSET_ID_COL, aid)
-        cid.font = F(12, True, NAVY)
-        cid.alignment = AL("center", "center")
-        cid.fill = P("FFD9E2F3")
-        ws.row_dimensions[r].height = 18
+    for rec in declared:
+        r = rec["row"]
+        cell = ws.cell(r, ASSET_ID_COL)
+        if not str(cell.value or "").strip():
+            cell.value = rec.get("asset_id") or f"M{r - ASSET_FIRST + 1:02d}"
+        cell.font = F(12, True, NAVY)
+        cell.alignment = AL("center", "center")
+        cell.fill = P("FFD9E2F3")
 
 
 def _norm(s: str) -> str:
-    s = (s or "").strip().lower()
-    s = re.sub(r"\.(local|corp|lan|internal)$", "", s)
-    return re.sub(r"\s+", "", s)
+    return master_input.norm_name(s)
 
 
-def _reconcile(ws, hosts) -> dict:
-    """Đối soát 2. Danh mục tài sản ↔ host thực tế trong .nessus."""
-    declared = {}
-    for r in range(ASSET_FIRST, ws.max_row + 1):
-        ip = ws.cell(r, ASSET_COL["ip"]).value
-        hn = ws.cell(r, ASSET_COL["hostname"]).value
-        if not ip and not hn:
-            continue
-        declared[str(ip or "").strip()] = str(hn or "").strip()
-    found = {h.ip: h.label for h in hosts}
-
-    matched = [ip for ip in found if ip in declared]
-    missing = [ip for ip in declared if ip and ip not in found]
-    unmatched = [ip for ip in found if ip not in declared]
-    # fallback theo hostname
-    by_name = {_norm(v): k for k, v in declared.items() if v}
-    for ip in list(missing):
-        hn = _norm(declared[ip])
-        if hn and hn in {_norm(v) for v in found.values()}:
-            missing.remove(ip)
-            matched.append(ip)
-    return {"matched": matched, "missing": missing, "unmatched": unmatched,
-            "declared": len(declared), "found": len(found)}
+def _reconcile(ws, hosts, declared: list[dict]) -> dict:
+    """Đối soát Danh mục tài sản ↔ host thực tế trong .nessus (IP → Hostname)."""
+    return master_input.match(hosts, declared)
 
 
 # ---------------------------------------------------------------- sheet VA

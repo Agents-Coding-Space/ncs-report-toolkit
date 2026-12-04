@@ -46,16 +46,29 @@ python ncs_report.py --nessus DIR --zones zones.json --customer "Công ty ABC" -
 | `--template DOCX` | Mẫu báo cáo (mặc định `Assets/SAMPLE.docx`) |
 | `--assets XLSX` | Bổ sung thông tin tài sản (hostname, vai trò, vùng mạng…) |
 | `--zones JSON` | `{"10.0.0.1": "DMZ"}` — vùng mạng theo IP |
-| `--customer / --system / --period / --staff / --date` | Metadata báo cáo |
+| `--customer / --system / --period / --staff` | Metadata báo cáo — **mặc định đọc từ Master** (sheet `1. Thông tin khách hàng`), CLI chỉ để ghi đè |
+| `--date DD/MM/YYYY` | Ngày báo cáo (mặc định hôm nay) |
 | `--no-pdf` | Chỉ xuất DOCX |
 | `--qa-only` | Chỉ in đối soát + QA, không ghi file |
 | `--force` | Ghi đè kể cả khi file đang mở |
+
+## Nhập tay ở đâu
+
+Toàn bộ input khảo sát nằm trong `Assets/Master.xlsx` — script **chỉ đọc**, không sửa:
+
+| Sheet | Cột / dòng | Dùng cho |
+|---|---|---|
+| `1. Thông tin khách hàng` | Cột B từ dòng 4 | Khách hàng, hệ thống, hợp đồng, thời gian, nhân sự, người lập/soát xét/phê duyệt… |
+| `2. Danh mục tài sản` | Dòng 7+, cột A–O | IP, hostname, vai trò, vùng mạng (cột K), owner… |
+| `2. Danh mục tài sản` | Cột P `Asset_ID` | Để trống → script tự sinh `M01`, `M02`… |
+
+Thiếu input → script in `[WARN]` và **vẫn chạy**; ô tương ứng trong báo cáo để trống.
 
 ## Sản phẩm
 
 ```
 Outputs/<project>/
-├── <project>_VA.xlsx       # Thông tin chung · Tổng hợp theo nguyên nhân · Chi tiết · Đối soát
+├── <project>_VA.xlsx       # Thông tin chung · Tổng hợp theo nguyên nhân · Chi tiết · Dữ liệu gốc Nessus · Đối soát
 ├── <project>_Audit.xlsx    # Summary · Checklist · Tổng hợp nhóm · Đối soát mã
 ├── <project>_Master.xlsx   # Master tổng hợp (VA + Audit + Audit_Failed_Detail + VA_Grouped)
 ├── <project>_BaoCao.docx
@@ -83,9 +96,13 @@ Bóc sản phẩm theo thứ tự: CPE → giao thức (nếu là lỗi cấu h�
 
 **Nguồn vùng mạng** (ưu tiên giảm dần): `--zones` → `--assets` (`vlan`/`zone`) → cột K `2. Danh mục tài sản` của `<project>_Master.xlsx` lần trước → `Assets/Master.xlsx`.
 
+**Dữ liệu gốc Nessus** — sheet thứ 4 của file VA, 41 trường gốc (`Plugin Name/ID`, `Severity`, `VPR`, `EPSS`, `CVSS v3/v2 base + temporal + vector`, `Exploit *`, `Threat *`, `CISA-KNOWN-EXPLOITED`, `USN`, `Installed/Fixed package`, `Hosts`...). 1 dòng / plugin, gộp mọi host; `Output` nhiều host → gắn nhãn `[IP]`.
+
 **Audit** — map `Mã kiểm tra` (WIN-*/LNX-*) ↔ `compliance-check-name` trong `.nessus`; nhiều sub-control cùng mã → roll-up theo mức xấu nhất (`ERROR > FAILED > WARNING > PASSED`), bằng chứng gắn tiền tố `[tên check]`. Mã không có trong kết quả quét → **để trống** (không ghi "Không áp dụng"), chỉ báo ở sheet `Đối soát mã` và cảnh báo QA.
 
-**Master** — `2. Danh mục tài sản` là nguồn chuẩn, khóa chính `Asset_ID`; đối soát `Asset_ID → IP → Hostname`; chỉ ghi vùng kết quả, không sửa sheet khảo sát 0–5; tự backup `Master_backup_<timestamp>.xlsx`.
+**Master = nguồn chuẩn (chỉ đọc)** — `1. Thông tin khách hàng` cung cấp metadata báo cáo; `2. Danh mục tài sản` cung cấp IP / hostname / vai trò / vùng mạng / owner / Asset_ID. Input tay còn thiếu → in `[WARN]` và **vẫn chạy**, ô tương ứng để trống.
+
+**Master (file xuất)** — `2. Danh mục tài sản` là nguồn chuẩn, khóa chính `Asset_ID`; đối soát `Asset_ID → IP → Hostname`; chỉ ghi vùng kết quả, không sửa sheet khảo sát 0–5; tự backup `Master_backup_<timestamp>.xlsx`.
 
 ## Cấu trúc
 
@@ -97,6 +114,7 @@ scripts/
 │   ├── grouping.py          # Gom nhóm + Zero-Miss
 │   ├── risk.py              # Exposure / Rủi ro / Ưu tiên
 │   ├── checklist.py         # Đọc checklist gốc
+│   ├── master_input.py      # Đọc metadata + danh mục tài sản từ Master
 │   ├── build_va.py          # Xuất <project>_VA.xlsx
 │   ├── build_audit.py       # Xuất <project>_Audit.xlsx
 │   ├── build_master.py      # Xuất <project>_Master.xlsx

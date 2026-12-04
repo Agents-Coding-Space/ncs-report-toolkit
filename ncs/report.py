@@ -247,10 +247,10 @@ def _fill_metadata(doc, meta, project, date, hosts):
             "Khách hàng / đơn vị sử dụng": meta.get("customer") or "[Khách hàng]",
             "Thời gian đánh giá thực tế": meta.get("period") or date,
             "Nhân sự thực hiện": meta.get("staff") or "NCS",
-            "Phiên bản": f"1.0 / {date}",
+            "Phiên bản": f"{meta.get('version') or '1.0'} / {meta.get('issued') or date}",
             "Đối tượng đánh giá": f"{len(hosts)} máy chủ trong phạm vi (xem Mục 1.4)",
             "Căn cứ thực hiện": meta.get("contract") or "Hợp đồng giữa Khách hàng và NCS",
-            "Độ mật / phạm vi lưu hành": "Hạn chế truy cập – chỉ lưu hành nội bộ",
+            "Độ mật / phạm vi lưu hành": meta.get("classification") or "Hạn chế truy cập – chỉ lưu hành nội bộ",
         }
         for row in t.rows:
             key = (row.cells[0].text or "").strip()
@@ -286,7 +286,14 @@ def _fill_metadata(doc, meta, project, date, hosts):
         "[tháng/năm]": _month_year(date),
         "[Từ ngày … đến ngày …] (theo Biên bản làm việc)": meta.get("period") or date,
         "[Danh sách nhân sự thực hiện từng nội dung]": meta.get("staff") or "NCS",
-        "[Phiên bản] / [ngày phát hành]": f"1.0 / {date}",
+        "[Phiên bản] / [ngày phát hành]": f"{meta.get('version') or '1.0'} / {meta.get('issued') or date}",
+        "[Người lập]": meta.get("author") or "…",
+        "[Người soát xét]": meta.get("reviewer") or "…",
+        "[Người phê duyệt]": meta.get("approver") or "…",
+        "[Tên tài liệu]": meta.get("doc_name") or "Báo cáo đánh giá an toàn thông tin",
+        "[Phiên bản]": meta.get("version") or "1.0",
+        "[Ngày phát hành]": meta.get("issued") or date,
+        "[Công cụ rà quét lỗ hổng]": meta.get("va_tool") or "Nessus Professional",
         "[Hệ điều hành máy chủ]": ", ".join(sorted({h.os or "—" for h in hosts}))[:200],
     })
 
@@ -308,7 +315,8 @@ def _fill_scope(doc, hosts):
             set_cell(row.cells[0], i, size=10, align=WD_ALIGN_PARAGRAPH.CENTER)
             set_cell(row.cells[1], h.label, size=10)
             set_cell(row.cells[2], h.ip, size=10, align=WD_ALIGN_PARAGRAPH.CENTER)
-            set_cell(row.cells[3], "Máy chủ" if h.os_family else "Thiết bị", size=10)
+            set_cell(row.cells[3], h.role or h.device or
+                     ("Máy chủ" if h.os_family else "Thiết bị"), size=10)
     # bảng ngoại lệ: để 1 dòng "Không có"
     if len(tbls) >= 2:
         t = tbls[1]

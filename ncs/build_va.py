@@ -3,7 +3,8 @@
 Sheet 1  Thông tin chung            — 12 cột, khớp Assets/VA_Audit/WEB-01-192.0.2.10/WEB-01-192.0.2.10_VA.xlsx
 Sheet 2  Tổng hợp theo nguyên nhân  — 17 cột, mỗi dòng = 1 nhóm (Group_Key)
 Sheet 3  Chi tiết lỗ hổng           — 1 dòng / (host, plugin) + Exposure/Rủi ro/Mức độ báo cáo
-Sheet 4  Đối soát dữ liệu           — ReportItem → cặp (host,plugin) → nhóm; Zero-Miss
+Sheet 4  Dữ liệu gốc Nessus         — 41 cột raw, 1 dòng / plugin, gộp toàn bộ host
+Sheet 5  Đối soát dữ liệu           — ReportItem → cặp (host,plugin) → nhóm; Zero-Miss
 """
 from __future__ import annotations
 
@@ -38,6 +39,26 @@ DETAIL_W = {"A": 5, "B": 9, "C": 30, "D": 16, "E": 22, "F": 15, "G": 9, "H": 46,
             "I": 22, "J": 18, "K": 12, "L": 7, "M": 34, "N": 11, "O": 13, "P": 14,
             "Q": 7, "R": 30, "S": 20, "T": 50, "U": 26}
 
+# 41 trường gốc Nessus (theo danh sách trường dữ liệu .nessus của NCS)
+RAW_HDR = ["Plugin Name", "Plugin ID", "Severity", "Risk Factor", "Family", "Type",
+           "Version", "Published Date", "Modified Date", "VPR", "EPSS",
+           "CVSS v3.0 Base Score", "CVSS v3.0 Vector",
+           "CVSS v3.0 Temporal Score", "CVSS v3.0 Temporal Vector",
+           "CVSS v2.0 Base Score", "CVSS v2.0 Vector",
+           "CVSS v2.0 Temporal Score", "CVSS v2.0 Temporal Vector",
+           "Exploit Available", "Exploit Ease", "Exploit Code Maturity",
+           "Threat Recency", "Threat Intensity", "Age of Vuln", "Product Coverage",
+           "CVSSV3 Impact Score", "Threat Sources", "CPE",
+           "Vulnerability Pub Date", "Patch Pub Date", "CVE", "CISA-KNOWN-EXPLOITED",
+           "USN", "See Also", "Description", "Solution", "Output",
+           "Installed package", "Fixed package", "Hosts"]
+RAW_W = {"A": 44, "B": 10, "C": 11, "D": 11, "E": 22, "F": 12, "G": 9,
+         "H": 13, "I": 13, "J": 7, "K": 8, "L": 8, "M": 42, "N": 8, "O": 42,
+         "P": 8, "Q": 42, "R": 8, "S": 42, "T": 10, "U": 12, "V": 14, "W": 11,
+         "X": 11, "Y": 13, "Z": 13, "AA": 8, "AB": 26, "AC": 40, "AD": 13,
+         "AE": 13, "AF": 32, "AG": 12, "AH": 26, "AI": 40, "AJ": 60, "AK": 50,
+         "AL": 60, "AM": 26, "AN": 26, "AO": 20}
+
 
 def _sev_fill(cell, sev: str) -> None:
     if sev in SEV_FILL:
@@ -61,6 +82,7 @@ def build(ctx: dict, out_path: Path) -> dict:
     _sheet_info(ws1, project, date, hosts, note)
     _sheet_groups(wb.create_sheet("Tổng hợp theo nguyên nhân"), project, date, groups, note)
     _sheet_detail(wb.create_sheet("Chi tiết lỗ hổng"), project, date, rows, groups)
+    _sheet_raw(wb.create_sheet("Dữ liệu gốc Nessus"), project, date, hosts, note)
     _sheet_recon(wb.create_sheet("Đối soát dữ liệu"), project, date, counters, groups, rows)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -196,6 +218,138 @@ def _sheet_detail(ws, project, date, rows, groups):
 
 
 # ---------------------------------------------------------------- sheet 4
+
+def _raw_records(hosts) -> list[dict]:
+    """Gộp mọi ReportItem theo plugin_id, giữ nguyên giá trị gốc của .nessus.
+
+    Khác với sheet 'Chi tiết lỗ hổng' (1 dòng / host / plugin), sheet này là góc nhìn
+    theo plugin: 1 dòng / plugin, cột `Hosts` liệt kê mọi IP phát hiện.
+    """
+    recs: dict[str, dict] = {}
+    order: list[str] = []
+    for h in hosts:
+        for v in h.vulns:
+            key = v.plugin_id or v.plugin_name
+            rec = recs.get(key)
+            if rec is None:
+                rec = {
+                    "name": v.plugin_name, "id": v.plugin_id, "sev": v.severity,
+                    "risk": v.risk_factor, "family": v.plugin_family, "type": v.plugin_type,
+                    "version": v.script_version, "published": v.publication,
+                    "modified": v.modified, "vpr": v.vpr, "epss": v.epss,
+                    "cvss3": v.cvss3, "cvss3_vec": v.cvss3_vector,
+                    "cvss3_t": v.cvss3_temporal, "cvss3_tvec": v.cvss3_temporal_vector,
+                    "cvss2": v.cvss2, "cvss2_vec": v.cvss2_vector,
+                    "cvss2_t": v.cvss2_temporal, "cvss2_tvec": v.cvss2_temporal_vector,
+                    "exploit_avail": v.exploit_available, "exploit_ease": v.exploit_ease,
+                    "exploit_maturity": v.exploit_maturity, "threat_recency": v.threat_recency,
+                    "threat_intensity": v.threat_intensity, "age": v.age_of_vuln,
+                    "coverage": v.product_coverage, "impact": v.cvss3_impact,
+                    "threat_sources": v.threat_sources, "cpe": [], "vuln_pub": v.vuln_publication,
+                    "patch_pub": v.patch_publication, "cve": [], "kev": False, "usn": [],
+                    "see_also": [], "desc": v.description, "solution": v.solution,
+                    "outputs": [], "installed": [], "fixed": [], "hosts": [],
+                }
+                recs[key] = rec
+                order.append(key)
+            # gộp: mức độ / CVSS lấy giá trị cao nhất, mô tả lấy bản dài nhất
+            rec["sev"] = max(rec["sev"], v.severity)
+            for fld, val in (("cvss3", v.cvss3), ("cvss2", v.cvss2),
+                             ("cvss3_t", v.cvss3_temporal), ("cvss2_t", v.cvss2_temporal),
+                             ("vpr", v.vpr), ("epss", v.epss), ("impact", v.cvss3_impact)):
+                if val is not None and (rec[fld] is None or val > rec[fld]):
+                    rec[fld] = val
+            if len(v.description or "") > len(rec["desc"] or ""):
+                rec["desc"] = v.description
+            if len(v.solution or "") > len(rec["solution"] or ""):
+                rec["solution"] = v.solution
+            for fld, values in (("cpe", v.cpes), ("cve", v.cves), ("usn", v.usn),
+                                ("see_also", v.see_also), ("installed", v.installed_pkg),
+                                ("fixed", v.fixed_pkg)):
+                for item in values:
+                    if item not in rec[fld]:
+                        rec[fld].append(item)
+            rec["kev"] = rec["kev"] or v.kev
+            if h.ip not in rec["hosts"]:
+                rec["hosts"].append(h.ip)
+            if v.plugin_output:
+                tag = (h.ip, v.plugin_output)
+                if tag not in rec["outputs"]:
+                    rec["outputs"].append(tag)
+
+    out = []
+    for key in order:
+        rec = recs[key]
+        # Output: 1 host → nguyên văn; nhiều host/output → gắn nhãn [IP] từng khối
+        if len(rec["outputs"]) == 1:
+            output = rec["outputs"][0][1]
+        else:
+            output = "\n\n".join(f"[{ip}]\n{txt}" for ip, txt in rec["outputs"])
+        out.append({
+            "Plugin Name": rec["name"], "Plugin ID": rec["id"],
+            "Severity": SEV_INT.get(rec["sev"], "Thông tin"),
+            "Risk Factor": rec["risk"], "Family": rec["family"], "Type": rec["type"],
+            "Version": rec["version"], "Published Date": rec["published"],
+            "Modified Date": rec["modified"], "VPR": rec["vpr"], "EPSS": rec["epss"],
+            "CVSS v3.0 Base Score": rec["cvss3"], "CVSS v3.0 Vector": rec["cvss3_vec"],
+            "CVSS v3.0 Temporal Score": rec["cvss3_t"],
+            "CVSS v3.0 Temporal Vector": rec["cvss3_tvec"],
+            "CVSS v2.0 Base Score": rec["cvss2"], "CVSS v2.0 Vector": rec["cvss2_vec"],
+            "CVSS v2.0 Temporal Score": rec["cvss2_t"],
+            "CVSS v2.0 Temporal Vector": rec["cvss2_tvec"],
+            "Exploit Available": rec["exploit_avail"], "Exploit Ease": rec["exploit_ease"],
+            "Exploit Code Maturity": rec["exploit_maturity"],
+            "Threat Recency": rec["threat_recency"],
+            "Threat Intensity": rec["threat_intensity"], "Age of Vuln": rec["age"],
+            "Product Coverage": rec["coverage"],
+            "CVSSV3 Impact Score": rec["impact"],
+            "Threat Sources": rec["threat_sources"], "CPE": "\n".join(rec["cpe"]),
+            "Vulnerability Pub Date": rec["vuln_pub"],
+            "Patch Pub Date": rec["patch_pub"], "CVE": "\n".join(rec["cve"]),
+            "CISA-KNOWN-EXPLOITED": "YES" if rec["kev"] else "",
+            "USN": "\n".join(rec["usn"]), "See Also": "\n".join(rec["see_also"]),
+            "Description": rec["desc"], "Solution": rec["solution"],
+            "Output": output, "Installed package": "\n".join(rec["installed"]),
+            "Fixed package": "\n".join(rec["fixed"]),
+            "Hosts": "\n".join(rec["hosts"]),
+            "_sev": rec["sev"], "_cvss": rec["cvss3"] or rec["cvss2"] or 0,
+            "_id": rec["id"],
+        })
+    out.sort(key=lambda r: (-r["_sev"], -r["_cvss"], str(r["_id"])))
+    return out
+
+
+def _sheet_raw(ws, project, date, hosts, note):
+    set_widths(ws, RAW_W)
+    title_block(ws, "AO", "DỮ LIỆU GỐC NESSUS (RAW DATA)", project, date,
+                "1 dòng / plugin, gộp toàn bộ host phát hiện. Giữ nguyên giá trị gốc đọc từ "
+                ".nessus để đối chiếu; cột Hosts liệt kê mọi IP xuất hiện.")
+    header_row(ws, 6, RAW_HDR, height=54)
+
+    widths = {i: w for i, w in enumerate(RAW_W.values(), 1)}
+    recs = _raw_records(hosts)
+    r = 7
+    for rec in recs:
+        for c, h in enumerate(RAW_HDR, 1):
+            cell = ws.cell(r, c, clip(rec.get(h)))
+            cell.font = F(9)
+            cell.border = BORDER
+            cell.alignment = AL("left" if c in (1, 5, 13, 15, 17, 19, 29, 32, 34, 35,
+                                                36, 37, 38, 39, 40, 41) else "center",
+                                "center")
+        zebra(ws, r, len(RAW_HDR))
+        _sev_fill(ws.cell(r, 3), rec["Severity"])
+        if rec.get("CISA-KNOWN-EXPLOITED"):
+            ws.cell(r, 33).font = F(9, True, "FFC00000")
+        autoheight(ws, r, (1, 36, 37, 38), widths, cap=240)
+        r += 1
+
+    if not recs:
+        ws.cell(7, 1, "Không có dữ liệu lỗ hổng trong .nessus.").font = F(10, True, GRAY_TXT)
+    page(ws, "AO", r - 1, 6, "A7")
+
+
+# ---------------------------------------------------------------- sheet 5
 def _sheet_recon(ws, project, date, counters, groups, rows):
     set_widths(ws, {"A": 6, "B": 46, "C": 22, "D": 22, "E": 40})
     title_block(ws, "E", "ĐỐI SOÁT DỮ LIỆU VA", project, date,

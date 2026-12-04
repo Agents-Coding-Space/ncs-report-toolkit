@@ -28,7 +28,8 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from ncs import build_audit, build_master, build_va, checklist as ck_mod, grouping, nessus, report, risk  # noqa: E402
+from ncs import (build_audit, build_master, build_va, checklist as ck_mod, grouping,
+                 master_input, nessus, report, risk)  # noqa: E402
 
 DEFAULT_CHECKLIST = ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"
 DEFAULT_MASTER = ROOT / "Assets" / "Master.xlsx"
@@ -58,10 +59,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=str(DEFAULT_OUT), metavar="DIR", help="Thư mục xuất.")
     p.add_argument("--project", metavar="NAME", help="Tên dự án (mặc định = tên thư mục .nessus).")
     p.add_argument("--date", metavar="DD/MM/YYYY", help="Ngày báo cáo (mặc định hôm nay).")
-    p.add_argument("--customer", metavar="TEXT", help="Tên khách hàng.")
-    p.add_argument("--system", metavar="TEXT", help="Tên hệ thống thông tin.")
-    p.add_argument("--period", metavar="TEXT", help="Thời gian đánh giá.")
-    p.add_argument("--staff", metavar="TEXT", help="Nhân sự thực hiện.")
+    p.add_argument("--customer", metavar="TEXT",
+                   help="Tên khách hàng (mặc định đọc từ sheet '1. Thông tin khách hàng').")
+    p.add_argument("--system", metavar="TEXT",
+                   help="Tên hệ thống (mặc định đọc từ Master).")
+    p.add_argument("--period", metavar="TEXT",
+                   help="Thời gian đánh giá (mặc định = Ngày bắt đầu – Ngày kết thúc trong Master).")
+    p.add_argument("--staff", metavar="TEXT",
+                   help="Nhân sự thực hiện (mặc định đọc từ Master).")
     p.add_argument("--stage", default="all",
                    choices=["all", "va", "audit", "master", "report"],
                    help="Dừng sau bước chỉ định (mặc định all).")
@@ -85,23 +90,8 @@ def _pick_project(args) -> str:
 
 def _zone_from_master(path: Path) -> dict[str, str]:
     """Đọc cột K (Vùng mạng / VLAN) của sheet '2. Danh mục tài sản'."""
-    out: dict[str, str] = {}
-    if not path or not Path(path).exists():
-        return out
-    try:
-        from openpyxl import load_workbook
-        wb = load_workbook(str(path), data_only=True)
-        if "2. Danh mục tài sản" not in wb.sheetnames:
-            return out
-        ws = wb["2. Danh mục tài sản"]
-        for r in range(7, ws.max_row + 1):
-            ip = ws.cell(r, 3).value
-            vlan = ws.cell(r, 11).value
-            if ip and vlan and str(vlan).strip() not in ("—", "-", "N/A", ""):
-                out.setdefault(str(ip).strip(), str(vlan).strip())
-    except Exception as exc:
-        print(f"[WARN] đọc Master để lấy vùng mạng: {exc}")
-    return out
+    return {rec["ip"]: rec["vlan"] for rec in master_input.read_assets(path)
+            if rec.get("vlan")}
 
 
 def _zone_from_assets(assets: dict) -> dict[str, str]:
@@ -117,30 +107,22 @@ def _zone_from_assets(assets: dict) -> dict[str, str]:
 
 
 def _load_zones(args, out_dir: Path | None = None, project: str = "") -> dict[str, str]:
-    """Ưu tiên: --zones > --assets (vlan/zone) > Master lần trước > Master template."""
-    zones: dict[str, str] = {}
-
-    # 3. Master của lần chạy trước (nguồn thực tế nhất)
+    """Ưu tiên (thấp → cao): Master template < Master lần trước < --assets < --zones."""
+    layers: list[dict[str, str]] = [_zone_from_master(Path(args.master))]
     if out_dir:
-        prev = Path(out_dir) / f"{project}_Master.xlsx"
-        zones.update(_zone_from_master(prev))
-
-    # 2. --assets (vlan / zone theo IP)
-    for ip, z in _zone_from_assets(_load_assets_override(args.assets)).items():
-        zones.setdefault(ip, z)
-
-    # 4. Master template (nếu có điền sẵn)
-    for ip, z in _zone_from_master(Path(args.master)).items():
-        zones.setdefault(ip, z)
-
-    # 1. --zones ghi đè tất cả
+        layers.append(_zone_from_master(Path(out_dir) / f"{project}_Master.xlsx"))
+    layers.append(_zone_from_assets(_load_assets_override(args.assets)))
     if args.zones and Path(args.zones).exists():
         try:
             data = json.loads(Path(args.zones).read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                zones.update({str(k).strip(): str(v).strip() for k, v in data.items()})
+                layers.append({str(k).strip(): str(v).strip() for k, v in data.items()})
         except Exception as exc:
             print(f"[WARN] zones.json lỗi: {exc}")
+
+    zones: dict[str, str] = {}
+    for layer in layers:
+        zones.update({k: v for k, v in (layer or {}).items() if v})
     return zones
 
 
@@ -158,27 +140,97 @@ def _load_assets_override(path: str | None) -> dict:
     try:
         from openpyxl import load_workbook
         wb = load_workbook(str(p), data_only=True)
-        ws = wb.active
-        hdr = [str(ws.cell(1, c).value or "").strip().lower() for c in range(1, ws.max_column + 1)]
-        if "ip" not in hdr:
-            return {}
-        ip_col = hdr.index("ip") + 1
-        out = {}
-        for r in range(2, ws.max_row + 1):
-            ip = ws.cell(r, ip_col).value
-            if not ip:
-                continue
-            rec = {}
-            for c, name in enumerate(hdr, 1):
-                if name and name != "ip":
-                    rec[name] = ws.cell(r, c).value
-            out[str(ip).strip()] = rec
-        return out
+        try:
+            ws = wb.active
+            hdr = [str(ws.cell(1, c).value or "").strip().lower()
+                   for c in range(1, ws.max_column + 1)]
+            if "ip" not in hdr:
+                return {}
+            ip_col = hdr.index("ip") + 1
+            out = {}
+            for r in range(2, ws.max_row + 1):
+                ip = ws.cell(r, ip_col).value
+                if not ip:
+                    continue
+                rec = {}
+                for c, name in enumerate(hdr, 1):
+                    if name and name != "ip":
+                        rec[name] = ws.cell(r, c).value
+                out[str(ip).strip()] = rec
+            return out
+        finally:
+            wb.close()
     except Exception:
         return {}
 
 
-def _qa(counters: dict, groups: list[dict], hosts, checklist, rows=None) -> dict:
+def _period(info: dict) -> str:
+    """Nối 'Ngày bắt đầu' – 'Ngày kết thúc' trong Master."""
+    start, end = info.get("start", ""), info.get("end", "")
+    if start and end:
+        return f"{start} – {end}"
+    return start or end or ""
+
+
+def _meta_from(args, info: dict) -> dict:
+    """CLI ghi đè Master; Master ghi đè mặc định."""
+    return {
+        "customer": args.customer or info.get("customer", ""),
+        "system": args.system or info.get("system", ""),
+        "staff": args.staff or info.get("staff", ""),
+        "period": args.period or _period(info),
+        "contract_no": info.get("contract_no", ""),
+        "contract_date": info.get("contract_date", ""),
+        "contract": info.get("contract", "") or info.get("basis", ""),
+        "approval_doc": info.get("agreement", "") or info.get("basis", ""),
+        "approval_date": info.get("contract_date", ""),
+        "author": info.get("author", ""),
+        "reviewer": info.get("reviewer", ""),
+        "approver": info.get("approver", ""),
+        "classification": info.get("classification", ""),
+        "benchmark": info.get("benchmark", "") or info.get("standard", ""),
+        "va_tool": info.get("va_tool", ""),
+        "doc_name": info.get("doc_name", ""),
+        "version": info.get("version", ""),
+        "issued": info.get("issued", ""),
+    }
+
+
+def _warn_inputs(info: dict, hosts, rows) -> list[str]:
+    """Input tay còn thiếu → WARNING nhưng KHÔNG dừng chạy."""
+    out: list[str] = []
+    need = {"customer": "Tên khách hàng", "system": "Hệ thống thông tin",
+            "staff": "Nhân sự thực hiện", "start": "Ngày bắt đầu đánh giá"}
+    miss = [lab for key, lab in need.items() if not info.get(key)]
+    if miss:
+        out.append("Thiếu input bắt buộc trong Master «1. Thông tin khách hàng»: "
+                   + ", ".join(miss) + " — vẫn chạy, các ô này để trống.")
+    soft = [lab for key, lab in (("contract_no", "Số hợp đồng"),
+                                 ("contract_date", "Ngày ký hợp đồng"),
+                                 ("end", "Ngày kết thúc đánh giá"),
+                                 ("author", "Người lập"),
+                                 ("approver", "Người phê duyệt")) if not info.get(key)]
+    if soft:
+        out.append("Thiếu input tuỳ chọn trong Master: " + ", ".join(soft) + ".")
+
+    no_role = [h.ip for h in hosts if not h.role]
+    no_owner = [h.ip for h in hosts if not h.owner]
+    no_asset = [h.ip for h in hosts if not h.asset_id]
+    if no_role or no_owner:
+        out.append(f"{len(no_role)} host chưa có Vai trò, {len(no_owner)} host chưa có Owner "
+                   f"trong «2. Danh mục tài sản» — báo cáo dùng giá trị suy diễn.")
+    if no_asset:
+        sample = ", ".join(no_asset[:3]) + ("…" if len(no_asset) > 3 else "")
+        out.append(f"{len(no_asset)} host chưa có dòng trong «2. Danh mục tài sản» ({sample}) — "
+                   f"cần bổ sung để có Asset_ID / Vai trò / Vùng mạng.")
+    n_manual = sum(1 for r in rows if r.get("manual"))
+    if n_manual:
+        out.append(f"{n_manual} dòng VA thiếu CVSS → phải nhập tay 'Mức độ (báo cáo)'.")
+    return out
+
+
+def _qa(counters: dict, groups: list[dict], hosts, checklist, rows=None,
+        input_warns: list[str] | None = None) -> dict:
     fails, warns = [], []
     if counters.get("sum_crit") != counters.get("total_crit"):
         fails.append(f"Zero-Miss Crit: {counters.get('sum_crit')} != {counters.get('total_crit')}")
@@ -209,7 +261,8 @@ def _qa(counters: dict, groups: list[dict], hosts, checklist, rows=None) -> dict
         n_blank = sum(1 for r in (rows or []) if not r.get("exposure"))
         warns.append(f"{len(no_zone)} host chưa khai báo vùng mạng → {n_blank} dòng Exposure/Rủi ro "
                      f"để trống ({', '.join(no_zone[:4])}{'…' if len(no_zone) > 4 else ''})")
-    return {"pass": 2 - len(fails) + 1 if fails else 3, "fail": fails, "warn": warns}
+    return {"pass": 2 - len(fails) + 1 if fails else 3, "fail": fails,
+            "warn": list(input_warns or []) + warns}
 
 
 def _print_recon(counters, groups, hosts, checklist):
@@ -252,9 +305,22 @@ def main(argv: list[str] | None = None) -> int:
     print(f"      {len(scan.files)} file · {len(scan.hosts)} host · "
           f"{scan.counters.get('items', 0)} ReportItem")
 
+    # ---- Master = nguồn chuẩn: metadata + danh mục tài sản (chỉ đọc)
+    master_path = Path(args.master)
+    info = master_input.read_info(master_path)
+    declared = master_input.read_assets(master_path)
+    match_res = master_input.apply_assets(scan.hosts, declared)
+    if declared:
+        print(f"      Master: {len(declared)} tài sản khai báo · Matched "
+              f"{len(match_res['matched'])} · Unmatched {len(match_res['unmatched'])} · "
+              f"Missing {len(match_res['missing'])}")
+    else:
+        print(f"      [WARN] {master_path.name}: chưa có dòng tài sản nào (IP) — "
+              f"bỏ qua ghép Danh mục tài sản.")
+
     zones = _load_zones(args, out_dir, project)
     for h in scan.hosts:
-        h.zone = zones.get(h.ip, "")
+        h.zone = zones.get(h.ip, h.zone)
 
     print(f"[2/5] Gộp (host, plugin) + gom nhóm …")
     rows, dedup_c = nessus.dedup_vulns(scan.hosts)
@@ -267,6 +333,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"      {len(rows)} dòng · {len(groups)} nhóm · "
           f"Crit {zm['sum_crit']}/{zm['total_crit']} · High {zm['sum_high']}/{zm['total_high']}")
 
+    input_warns = _warn_inputs(info, scan.hosts, rows)
+    for w in input_warns:
+        print(f"      [WARN] {w}")
+
     print(f"[3/5] Đọc checklist …")
     ck = ck_mod.load(args.checklist)
     print(f"      WIN {len(ck.criteria('WIN'))} · LNX {len(ck.criteria('LNX'))} tiêu chí")
@@ -274,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     _print_recon(counters, groups, scan.hosts, ck)
 
     if args.qa_only:
-        qa = _qa(counters, groups, scan.hosts, ck, rows)
+        qa = _qa(counters, groups, scan.hosts, ck, rows, input_warns)
         print(f"\nQA: {qa['pass']} PASS · {len(qa['fail'])} FAIL · {len(qa['warn'])} WARN")
         for w in qa["warn"][:20]:
             print(f"  WARN {w}")
@@ -291,10 +361,8 @@ def main(argv: list[str] | None = None) -> int:
         "project": project, "date": date, "hosts": scan.hosts, "groups": groups,
         "rows": rows, "counters": counters, "checklist": ck, "note": note,
         "assets": _load_assets_override(args.assets),
-        "meta": {
-            "customer": args.customer or "", "system": args.system or project,
-            "period": args.period or date, "staff": args.staff or "NCS",
-        },
+        "declared": declared,
+        "meta": _meta_from(args, info),
     }
 
     outputs = {}
@@ -333,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print("      [WARN] không xuất được PDF (thiếu Word COM?)")
 
-    qa = _qa(counters, groups, scan.hosts, ck, rows)
+    qa = _qa(counters, groups, scan.hosts, ck, rows, input_warns)
     print(f"\nQA: {qa['pass']} PASS · {len(qa['fail'])} FAIL · {len(qa['warn'])} WARN")
     for f in qa["fail"]:
         print(f"  FAIL {f}")

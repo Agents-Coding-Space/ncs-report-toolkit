@@ -1,0 +1,209 @@
+"""Đọc dữ liệu khảo sát từ Master (nguồn chuẩn duy nhất).
+
+  · Sheet `1. Thông tin khách hàng`  → metadata báo cáo (khách hàng, hệ thống,
+    thời gian, nhân sự, hợp đồng, người lập/soát xét/phê duyệt...).
+  · Sheet `2. Danh mục tài sản`      → danh sách tài sản (IP, hostname, vai trò,
+    vùng mạng, owner, Asset_ID...) dùng để map sang host trong `.nessus`.
+
+Không bao giờ ghi vào 2 sheet này — chỉ đọc.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from openpyxl import load_workbook
+
+INFO_SHEET = "1. Thông tin khách hàng"
+ASSET_SHEET = "2. Danh mục tài sản"
+
+INFO_LABEL_COL = 1
+INFO_VALUE_COL = 2
+INFO_FIRST = 4
+
+ASSET_HDR_ROW = 5
+ASSET_FIRST = 7
+ASSET_COL = {"stt": 1, "hostname": 2, "ip": 3, "device": 4, "os": 5, "role": 6,
+             "mac": 7, "env": 8, "critical": 9, "virt": 10, "vlan": 11,
+             "owner": 12, "kind": 13, "std": 14, "note": 15}
+ASSET_ID_COL = 16
+
+# nhãn trong sheet 1 → khóa trong meta
+INFO_KEYS = {
+    "tên khách hàng": "customer",
+    "đơn vị sử dụng hệ thống": "unit",
+    "hệ thống thông tin": "system",
+    "hạng mục thực hiện": "scope",
+    "đối tượng đánh giá": "target",
+    "đơn vị thực hiện": "vendor",
+    "hình thức đánh giá": "method",
+    "số hợp đồng": "contract_no",
+    "ngày ký hợp đồng": "contract_date",
+    "ngày bắt đầu đánh giá": "start",
+    "ngày kết thúc đánh giá": "end",
+    "nhân sự thực hiện": "staff",
+    "đầu mối phía khách hàng": "contact",
+    "căn cứ": "basis",
+    "hợp đồng": "contract",
+    "tiêu chuẩn chất lượng dịch vụ": "quality",
+    "văn bản pháp lý": "legal",
+    "kịch bản, thống nhất": "agreement",
+    "tài liệu": "doc",
+    "tên tài liệu": "doc_name",
+    "phiên bản": "version",
+    "ngày phát hành": "issued",
+    "người lập": "author",
+    "người soát xét": "reviewer",
+    "người phê duyệt": "approver",
+    "độ mật / phạm vi lưu hành": "classification",
+    "công cụ": "tools",
+    "rà quét lỗ hổng": "va_tool",
+    "kiểm tra cấu hình": "audit_tool",
+    "tiêu chuẩn": "standard",
+    "benchmark áp dụng": "benchmark",
+    "thang điểm": "score_scale",
+    "kỹ thuật tham chiếu": "technique",
+}
+
+# khóa nào bắt buộc phải có để báo cáo không bị rỗng
+REQUIRED = ["customer", "system", "staff", "start"]
+
+
+def _clean(v) -> str:
+    if v is None:
+        return ""
+    if hasattr(v, "strftime"):          # datetime / date trong Excel
+        try:
+            return v.strftime("%d/%m/%Y")
+        except Exception:
+            pass
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    s = str(v).strip().replace("\n", " ")
+    return "" if s in ("—", "-", "…", "") else s
+
+
+def read_info(master_path: str | Path) -> dict[str, str]:
+    """Đọc sheet `1. Thông tin khách hàng` → dict meta (khóa tiếng Anh)."""
+    p = Path(master_path)
+    if not p.exists():
+        return {}
+    out: dict[str, str] = {}
+    try:
+        wb = load_workbook(str(p), data_only=True, read_only=True)
+    except Exception:
+        return {}
+    if INFO_SHEET not in wb.sheetnames:
+        wb.close()
+        return {}
+    ws = wb[INFO_SHEET]
+    for row in ws.iter_rows(min_row=INFO_FIRST, max_col=INFO_VALUE_COL, values_only=True):
+        label = (str(row[0]).strip().lower() if row and row[0] else "")
+        if not label:
+            continue
+        key = INFO_KEYS.get(label)
+        if not key:
+            continue
+        val = _clean(row[1] if len(row) > 1 else "")
+        if val:
+            out[key] = val
+    wb.close()
+    return out
+
+
+def read_assets(master_path: str | Path) -> list[dict]:
+    """Đọc sheet `2. Danh mục tài sản` → list dòng tài sản (bỏ dòng VD / không có IP)."""
+    p = Path(master_path)
+    if not p.exists():
+        return []
+    try:
+        wb = load_workbook(str(p), data_only=True, read_only=True)
+    except Exception:
+        return []
+    if ASSET_SHEET not in wb.sheetnames:
+        wb.close()
+        return []
+    ws = wb[ASSET_SHEET]
+    out: list[dict] = []
+    for idx, row in enumerate(ws.iter_rows(min_row=ASSET_FIRST, max_col=ASSET_ID_COL,
+                                          values_only=True), start=ASSET_FIRST):
+        vals = list(row) + [None] * (ASSET_ID_COL - len(row))
+        stt = _clean(vals[0])
+        ip = _clean(vals[2])
+        hostname = _clean(vals[1])
+        if not ip:
+            continue
+        if stt.lower() in ("vd", "ví dụ", "vi du"):
+            continue
+        rec = {"row": idx, "stt": stt, "asset_id": _clean(vals[15])}
+        for key, col in ASSET_COL.items():
+            if key == "stt":
+                continue
+            rec[key] = _clean(vals[col - 1])
+        rec["ip"] = ip
+        rec["hostname"] = hostname
+        out.append(rec)
+    wb.close()
+    return out
+
+
+# ---------------------------------------------------------------- matching
+DOMAIN_RE = None
+
+
+def norm_name(s: str) -> str:
+    import re
+    s = (s or "").strip().lower()
+    s = re.sub(r"\.(local|corp|lan|internal|vn|com)$", "", s)
+    return re.sub(r"\s+", "", s)
+
+
+def match(hosts, assets: list[dict]) -> dict:
+    """Ghép host .nessus ↔ dòng trong Danh mục tài sản.
+
+    Chuỗi ưu tiên: Asset_ID (nếu host đã gắn) → IP → Hostname (đã chuẩn hóa).
+    Trả về {"by_ip": {ip: rec}, "matched": [...], "missing": [...],
+            "unmatched": [...], "by_name": {...}}
+    """
+    by_ip = {a["ip"]: a for a in assets if a.get("ip")}
+    by_name = {norm_name(a.get("hostname", "")): a for a in assets if a.get("hostname")}
+
+    found_ips = [h.ip for h in hosts]
+    matched, unmatched = [], []
+    used_rows = set()
+    for h in hosts:
+        rec = by_ip.get(h.ip)
+        if rec is None:
+            rec = by_name.get(norm_name(h.label))
+        if rec is not None:
+            matched.append(h.ip)
+            used_rows.add(rec["row"])
+        else:
+            unmatched.append(h.ip)
+
+    missing = [a["ip"] for a in assets if a.get("ip") and a["row"] not in used_rows]
+    return {"by_ip": by_ip, "by_name": by_name, "matched": matched,
+            "missing": missing, "unmatched": unmatched,
+            "declared": len(assets), "found": len(found_ips)}
+
+
+def apply_assets(hosts, assets: list[dict]) -> dict:
+    """Gắn thông tin khảo sát (vai trò, owner, vùng mạng, Asset_ID) vào host."""
+    res = match(hosts, assets)
+    by_ip, by_name = res["by_ip"], res["by_name"]
+    for h in hosts:
+        rec = by_ip.get(h.ip) or by_name.get(norm_name(h.label))
+        if not rec:
+            continue
+        h.asset_id = (rec.get("asset_id")
+                      or f"M{rec['row'] - ASSET_FIRST + 1:02d}")
+        h.role = rec.get("role", "")
+        h.owner = rec.get("owner", "")
+        h.vlan = rec.get("vlan", "")
+        h.device = rec.get("device", "")
+        h.critical = rec.get("critical", "")
+        h.env = rec.get("env", "")
+        h.virt = rec.get("virt", "")
+        h.note = rec.get("note", "")
+        if h.vlan and not h.zone:
+            h.zone = h.vlan
+    return res

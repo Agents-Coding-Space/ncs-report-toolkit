@@ -55,6 +55,29 @@ class Vuln:
     unsupported: bool = False
     publication: str = ""
     host_ip: str = ""
+    # --- trường bổ sung cho sheet "Dữ liệu gốc Nessus" ---
+    plugin_type: str = ""
+    script_version: str = ""
+    modified: str = ""
+    cvss3_temporal: float | None = None
+    cvss3_temporal_vector: str = ""
+    cvss2_temporal: float | None = None
+    cvss2_temporal_vector: str = ""
+    cvss3_impact: float | None = None
+    epss: float | None = None
+    exploit_available: str = ""
+    exploit_ease: str = ""
+    exploit_maturity: str = ""
+    threat_recency: str = ""
+    threat_intensity: str = ""
+    threat_sources: str = ""
+    age_of_vuln: str = ""
+    product_coverage: str = ""
+    vuln_publication: str = ""
+    patch_publication: str = ""
+    usn: list[str] = field(default_factory=list)
+    installed_pkg: list[str] = field(default_factory=list)
+    fixed_pkg: list[str] = field(default_factory=list)
 
     @property
     def port_label(self) -> str:
@@ -95,6 +118,17 @@ class Host:
     scan_name: str = ""
     vulns: list[Vuln] = field(default_factory=list)
     audits: list[Audit] = field(default_factory=list)
+    # --- gắn từ `2. Danh mục tài sản` ---
+    asset_id: str = ""
+    role: str = ""
+    owner: str = ""
+    vlan: str = ""
+    zone: str = ""
+    device: str = ""
+    critical: str = ""
+    env: str = ""
+    virt: str = ""
+    note: str = ""
 
     @property
     def label(self) -> str:
@@ -133,6 +167,17 @@ def _fnum(v) -> float | None:
         return f if f > 0 else None
     except (TypeError, ValueError):
         return None
+
+
+_PKG_RE = {
+    "installed": re.compile(r"^\s*-?\s*Installed package\s*:\s*(.+?)\s*$", re.I | re.M),
+    "fixed": re.compile(r"^\s*-?\s*Fixed package\s*:\s*(.+?)\s*$", re.I | re.M),
+}
+
+
+def _pkgs(output: str, kind: str) -> list[str]:
+    """Bóc 'Installed package : x' / 'Fixed package : y' khỏi plugin_output."""
+    return [m.strip() for m in _PKG_RE[kind].findall(output or "") if m.strip()]
 
 
 def _is_compliance(el) -> bool:
@@ -311,6 +356,28 @@ def parse_file(path: str | Path, counters: dict | None = None) -> list[Host]:
                     unsupported=_txt(el, "unsupported_by_vendor").lower() == "true",
                     publication=_txt(el, "plugin_publication_date"),
                     host_ip=cur.ip,
+                    plugin_type=_txt(el, "plugin_type"),
+                    script_version=_txt(el, "script_version"),
+                    modified=_txt(el, "plugin_modification_date"),
+                    cvss3_temporal=_fnum(_txt(el, "cvss3_temporal_score")),
+                    cvss3_temporal_vector=_txt(el, "cvss3_temporal_vector"),
+                    cvss2_temporal=_fnum(_txt(el, "cvss_temporal_score")),
+                    cvss2_temporal_vector=_txt(el, "cvss_temporal_vector"),
+                    cvss3_impact=_fnum(_txt(el, "cvssV3_impactScore")),
+                    epss=_fnum(_txt(el, "epss_score")),
+                    exploit_available=_txt(el, "exploit_available"),
+                    exploit_ease=_txt(el, "exploitability_ease"),
+                    exploit_maturity=_txt(el, "exploit_code_maturity"),
+                    threat_recency=_txt(el, "threat_recency"),
+                    threat_intensity=_txt(el, "threat_intensity_last_28"),
+                    threat_sources=_txt(el, "threat_sources_last_28"),
+                    age_of_vuln=_txt(el, "age_of_vuln"),
+                    product_coverage=_txt(el, "product_coverage"),
+                    vuln_publication=_txt(el, "vuln_publication_date"),
+                    patch_publication=_txt(el, "patch_publication_date"),
+                    usn=_all(el, "usn"),
+                    installed_pkg=_pkgs(_txt(el, "plugin_output"), "installed"),
+                    fixed_pkg=_pkgs(_txt(el, "plugin_output"), "fixed"),
                 )
                 if v.severity >= 1:
                     cur.vulns.append(v)
