@@ -106,7 +106,7 @@ scripts/
 │   ├── Master.xlsx
 │   ├── SAMPLE.docx
 │   └── _Reference/          # Mẫu tham chiếu định dạng (không dùng khi chạy)
-├── Docs/                    # Đặc tả nghiệp vụ
+├── Docs/                    # Đặc tả nghiệp vụ (VA_Grouped.txt, Master_guide.txt)
 ├── Evidence/.nessus/        # Dữ liệu quét đầu vào
 └── Outputs/                 # Sản phẩm
 ```
