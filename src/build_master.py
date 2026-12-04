@@ -17,8 +17,10 @@ from pathlib import Path
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
-from .theme import (BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
-                    RESULT_VI, SEV_FILL, SEV_FONT, WHITE, AL, clip, need, YELLOW)
+from .theme import (AUTOFILL, BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
+                    RESULT_VI, SEV_FILL, SEV_FONT, WHITE, AL, clip, is_missing, need,
+                    YELLOW)
+from .xlsx_util import fit_header_block, fit_height
 from . import master_input
 
 SURVEY_SHEETS = ["0. Mô tả", "1. Thông tin khách hàng", "2. Danh mục tài sản",
@@ -64,6 +66,9 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
                     rec[k] = str(v)
     matched = _reconcile(ws_asset, hosts, declared)
     _write_asset_ids(ws_asset, declared)
+    _autofill_assets(ws_asset, hosts, declared)
+    _fit_header(ws_asset, _sheet_widths(ws_asset), ASSET_HDR_ROW, ASSET_HDR_ROW, size=11)
+    _autofill_info(wb["1. Thông tin khách hàng"], hosts)
 
     _build_va_sheet(wb.create_sheet("VA"), hosts, rows, groups, benchmark)
     _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist, benchmark)
@@ -77,6 +82,118 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
 
 
 # ---------------------------------------------------------------- assets
+
+AUTO_FIELDS = (("hostname", 2), ("ip", 3), ("device", 4), ("os", 5), ("mac", 7),
+               ("virt", 10), ("std", 14))
+
+
+def _as_date(value: str) -> str:
+    """Chuẩn hoá mọi định dạng ngày Nessus (vd 'Mon Nov 16 11:13:31 2026') → dd/mm/yyyy."""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    for fmt in ("%a %b %d %H:%M:%S %Y", "%a %b %d %H:%M:%S %Z %Y",
+                "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%d/%m/%Y")
+        except ValueError:
+            continue
+    return s
+
+
+def _host_device(h) -> str:
+    """Loại thiết bị suy ra từ system-type / họ HĐH — không bịa tên sản phẩm."""
+    fam = (h.os_family or "").upper()
+    st = (h.system_type or "").lower()
+    if fam == "NET":
+        return "Thiết bị mạng"
+    if fam == "ESXI":
+        return "Máy chủ ảo hoá (ESXi)"
+    if fam in ("WIN", "LNX", "UNIX"):
+        if "domain controller" in st:
+            return "Máy chủ (Domain Controller)"
+        if "hypervisor" in st:
+            return "Máy chủ ảo hoá"
+        return "Máy chủ"
+    return ""
+
+
+def _autofill_assets(ws, hosts, declared: list[dict]) -> int:
+    """Chỉ điền ô TRỐNG trong «2. Danh mục tài sản» + thêm dòng cho host chưa khai báo.
+
+    Ô do script tự phát hiện → fill xanh nhạt (AUTOFILL); ô nghiệp vụ thiếu → vàng.
+    """
+    by_ip = {r["ip"]: r for r in declared if r.get("ip")}
+    by_name = {_norm(r.get("hostname", "")): r for r in declared if r.get("hostname")}
+    next_row = max((r["row"] for r in declared), default=ASSET_FIRST - 1) + 1
+    filled = 0
+    for h in hosts:
+        rec = by_ip.get(h.ip) or by_name.get(_norm(h.label))
+        if rec is None:
+            row = next_row
+            while str(ws.cell(row, 2).value or "").strip() or str(ws.cell(row, 3).value or "").strip():
+                row += 1                   # bỏ qua dòng mẫu / dòng đã có dữ liệu
+            next_row = row + 1
+            ws.cell(row, 1, f'=IF(B{row}="","",ROW()-6)')
+            rec = {"row": row, "new": True}
+            by_ip[h.ip] = rec
+        row = rec["row"]
+        values = {
+            "hostname": h.label, "ip": h.ip, "device": _host_device(h),
+            "os": h.os, "mac": _mac_cell(h.mac) if h.mac else "",
+            "virt": h.virt or h.virt_hint, "std": h.benchmark_name,
+        }
+        for key, col in AUTO_FIELDS:
+            val = (values.get(key) or "").strip()
+            if not val:
+                continue
+            cell = ws.cell(row, col)
+            if str(cell.value or "").strip():
+                continue                      # không ghi đè dữ liệu người dùng
+            cell.value = val
+            cell.font = F(11)
+            cell.fill = P(AUTOFILL)
+            cell.alignment = AL("left" if col in (2, 4, 5, 10, 14) else "center", "center")
+            filled += 1
+        # ô nghiệp vụ còn trống → vàng để người dùng biết cần nhập
+        for col in (6, 8, 9, 11, 12, 13):
+            cell = ws.cell(row, col)
+            if not str(cell.value or "").strip():
+                cell.fill = P(YELLOW)
+        fit_height(ws, row, _sheet_widths(ws), size=11, min_h=20.0, pad=3.0)
+    return filled
+
+
+def _autofill_info(ws, hosts) -> None:
+    """Điền «1. Thông tin khách hàng» từ dữ liệu quét (chỉ ô trống)."""
+    starts = sorted(_as_date(h.start) for h in hosts if h.start)
+    ends = sorted(_as_date(h.end) for h in hosts if h.end)
+    benches = []
+    for h in hosts:
+        b = (h.benchmark_name or "").strip()
+        if b and b not in benches:
+            benches.append(b)
+    tools = "Nessus" if hosts else ""
+    wanted = {
+        "ngày bắt đầu đánh giá": starts[0] if starts else "",
+        "ngày kết thúc đánh giá": ends[-1] if ends else "",
+        "rà quét lỗ hổng": tools,
+        "kiểm tra cấu hình": "; ".join(benches),
+        "benchmark áp dụng": "; ".join(benches),
+    }
+    for r in range(1, ws.max_row + 1):
+        label = str(ws.cell(r, 1).value or "").strip().lower()
+        val = wanted.get(label)
+        if not val:
+            continue
+        cell = ws.cell(r, 2)
+        if str(cell.value or "").strip():
+            continue
+        cell.value = val
+        cell.font = F(11)
+        cell.fill = P(AUTOFILL)
+        cell.alignment = AL("left", "center")
+
 
 def _write_asset_ids(ws, declared: list[dict]) -> None:
     """Chỉ thêm/điền cột P `Asset_ID` — KHÔNG sửa dữ liệu khảo sát A:O."""
@@ -117,16 +234,23 @@ def _mac_cell(mac: str, keep: int = 3) -> str:
     return txt + (f" (+{len(parts) - keep})" if len(parts) > keep else "")
 
 
-def _fit_row(ws, r: int, widths: dict, font_size: int = 11, min_h: float = 18.0) -> None:
-    """Chiều cao dòng đủ cho text wrap (ước lượng theo độ rộng cột, không cắt chữ)."""
-    lines = 1
-    for col, w in widths.items():
-        val = ws[f"{col}{r}"].value
-        if val is None:
-            continue
-        cpl = max(6, int(w * 1.05))          # số ký tự vừa 1 dòng
-        lines = max(lines, sum(-(-len(s) // cpl) for s in str(val).split("\n")))
-    ws.row_dimensions[r].height = max(min_h, round(lines * font_size * 1.35 + 4, 1))
+def _sheet_widths(ws) -> dict:
+    """Độ rộng cột hiện tại của sheet → {chữ cái: width}."""
+    out = {}
+    for letter, dim in ws.column_dimensions.items():
+        if dim.width:
+            out[letter] = dim.width
+    return out
+
+
+def _fit_row(ws, r: int, widths: dict, font_size: float = 11) -> None:
+    """Chiều cao dòng đủ cho text wrap (đếm theo khoảng trắng như Excel)."""
+    fit_height(ws, r, widths, size=font_size, min_h=20.0, pad=3.0)
+
+
+def _fit_header(ws, widths: dict, top: int, sub: int, size: float = 12) -> None:
+    """Chiều cao 2 dòng header (kể cả ô merge ngang/dọc) — không để tiêu đề bị cắt."""
+    fit_header_block(ws, top, sub, widths, size=size, min_h=22.0, pad=10.0)
 
 
 def _reconcile(ws, hosts, declared: list[dict]) -> dict:
@@ -163,14 +287,16 @@ def _build_va_sheet(ws, hosts, rows, groups=(), benchmark=""):
               "G": 12, "H": 10, "I": 12, "J": 10, "K": 12}
     for k, v in widths.items():
         ws.column_dimensions[k].width = v
+    _fit_header(ws, widths, 1, 2)
 
     for i, h in enumerate(hosts):
         r = 3 + i
         # đếm theo NHÓM nguyên nhân (khớp mục 4.1 của DOCX + sheet 'Thông tin chung'),
         # dùng mức đã review (report_level) — không dùng severity gốc của Nessus.
         gc = Counter(_level(g) for g in groups if h.ip in (g.get("hosts") or []))
+        bench = benchmark or (h.benchmark_name or "").strip()
         vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—",
-                benchmark or need("Tiêu chuẩn đánh giá"),
+                bench or need("Tiêu chuẩn đánh giá"),
                 gc.get("Nghiêm trọng", 0), gc.get("Cao", 0), gc.get("Trung bình", 0),
                 gc.get("Thấp", 0), gc.get("Thông tin", 0)]
         for c, v in enumerate(vals, 1):
@@ -178,8 +304,10 @@ def _build_va_sheet(ws, hosts, rows, groups=(), benchmark=""):
             cell.font = F(11)
             cell.border = BORDER
             cell.alignment = AL("left" if c in (2, 5, 6) else "center", "center")
-        if not benchmark:
+        if is_missing(ws.cell(r, 6).value):
             ws.cell(r, 6).fill = P(YELLOW)
+        elif not benchmark:
+            ws.cell(r, 6).fill = P(AUTOFILL)
         _fit_row(ws, r, widths)
     ws.freeze_panes = "A3"
     ws.sheet_view.showGridLines = False
@@ -215,12 +343,14 @@ def _build_audit_sheet(ws, hosts, checklist, benchmark=""):
               "G": 10, "H": 10, "I": 10, "J": 14}
     for k, v in widths.items():
         ws.column_dimensions[k].width = v
+    _fit_header(ws, widths, 1, 2)
 
     for i, h in enumerate(hosts):
         r = 3 + i
         res = Counter(a.result for a in h.audits)
+        bench = benchmark or (h.benchmark_name or "").strip()
         vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—",
-                benchmark or need("Tiêu chuẩn đánh giá"),
+                bench or need("Tiêu chuẩn đánh giá"),
                 res.get("PASSED", 0), res.get("FAILED", 0) + res.get("ERROR", 0),
                 res.get("N/A", 0), res.get("WARNING", 0) + res.get("", 0)]
         for c, v in enumerate(vals, 1):
@@ -228,8 +358,10 @@ def _build_audit_sheet(ws, hosts, checklist, benchmark=""):
             cell.font = F(11)
             cell.border = BORDER
             cell.alignment = AL("left" if c in (2, 5, 6) else "center", "center")
-        if not benchmark:
+        if is_missing(ws.cell(r, 6).value):
             ws.cell(r, 6).fill = P(YELLOW)
+        elif not benchmark:
+            ws.cell(r, 6).fill = P(AUTOFILL)
         _fit_row(ws, r, widths)
     ws.freeze_panes = "A3"
     ws.sheet_view.showGridLines = False
@@ -253,7 +385,7 @@ def _build_failed_sheet(ws, hosts, checklist):
         cell.fill = P(NAVY)
         cell.alignment = AL("center", "center")
         cell.border = BORDER
-    ws.row_dimensions[1].height = 34
+    fit_height(ws, 1, FAIL_W, size=10, min_h=26.0, bold=True, pad=8.0)
 
     r = 2
     stt = 0
@@ -284,7 +416,7 @@ def _build_failed_sheet(ws, hosts, checklist):
             fill, font = RESULT_FILL.get(worst, ("FFFFFFFF", "FF000000"))
             ws.cell(r, 9).fill = P(fill)
             ws.cell(r, 9).font = F(9, True, font)
-            ws.row_dimensions[r].height = 60
+            fit_height(ws, r, FAIL_W, size=9, min_h=24.0, pad=4.0, cap=600.0)
             r += 1
 
     if r == 2:
@@ -313,7 +445,7 @@ def _build_grouped_sheet(ws, groups):
         cell.fill = P(NAVY)
         cell.alignment = AL("center", "center")
         cell.border = BORDER
-    ws.row_dimensions[1].height = 40
+    fit_height(ws, 1, GRP_W, size=10, min_h=26.0, bold=True, pad=8.0)
 
     r = 2
     for g in groups:
@@ -334,7 +466,7 @@ def _build_grouped_sheet(ws, groups):
             if sev in SEV_FILL:
                 ws.cell(r, col).fill = P(SEV_FILL[sev])
                 ws.cell(r, col).font = F(9, True, SEV_FONT[sev])
-        ws.row_dimensions[r].height = 60
+        fit_height(ws, r, GRP_W, size=9, min_h=24.0, pad=4.0, cap=600.0)
         r += 1
 
     ws.freeze_panes = "A2"

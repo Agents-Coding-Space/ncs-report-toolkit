@@ -20,6 +20,11 @@ outputs/
 !tests/fixtures/*.nessus
 *.pdf
 
+# Thư viện CIS/TCVN dung lượng lớn (không commit)
+Assets/portal_audits/
+Assets/TCVN_audits/
+Skills/
+
 # Tạm
 scratch/
 99-work/

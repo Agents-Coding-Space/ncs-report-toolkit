@@ -307,7 +307,8 @@ def print_recon(ctx: dict, opts: Options) -> None:
     checklist = ctx["checklist"]
     print("\n=== ĐỐI SOÁT ===")
     print(f"  ReportItem đọc được        : {counters.get('items', 0)}")
-    print(f"  → item compliance (Audit)  : {counters.get('compliance', 0)}")
+    print(f"  → item compliance (Audit)  : {counters.get('audit_rows', 0)}"
+          + (f"  (bỏ {counters['preamble']} preamble/UUID)" if counters.get("preamble") else ""))
     print(f"  → item lỗ hổng severity≥1  : {counters.get('vuln_ge1', 0)}")
     print(f"  → cặp (host, plugin)       : {counters.get('pairs', 0)}")
     print(f"  → nhóm nguyên nhân         : {len(groups)}")
@@ -330,7 +331,11 @@ def qa(ctx: dict) -> dict:
     if counters.get("sum_high") != counters.get("total_high"):
         fails.append(f"Zero-Miss High: {counters.get('sum_high')} != {counters.get('total_high')}")
     if not groups:
-        fails.append("Không có nhóm lỗ hổng nào được tạo")
+        # Scan chỉ có audit cấu hình (không có lỗ hổng) là hợp lệ → chỉ cảnh báo.
+        has_audit = any(h.audits for h in hosts)
+        msg = "Không có nhóm lỗ hổng nào được tạo"
+        (warns if has_audit else fails).append(
+            msg + (" (scan chỉ có audit cấu hình)" if has_audit else ""))
     for h in hosts:
         if not h.os_family:
             warns.append(f"{h.ip}: không nhận diện được hệ điều hành")
@@ -341,11 +346,13 @@ def qa(ctx: dict) -> dict:
             warns.append(f"{h.ip}: không có checklist cho {h.os_family}")
             continue
         if idx:
-            missing = [a.code for a in h.audits if a.code not in idx]
+            wanted = set(idx) | {cid for c in checklist.criteria(h.os_family) for cid in c.cis_ids}
+            missing = [a.code for a in h.audits if a.code not in wanted]
             if missing:
                 warns.append(f"{h.ip}: {len(missing)} mã Nessus không có trong checklist")
             absent = [c.code for c in checklist.criteria(h.os_family)
-                      if not any(a.code == c.code for a in h.audits)]
+                      if not c.is_manual
+                      and not any(a.code == c.code or a.code in c.cis_ids for a in h.audits)]
             if absent:
                 warns.append(f"{h.ip}: {len(absent)} mã checklist không có trong .nessus "
                              f"({', '.join(absent[:4])}{'…' if len(absent) > 4 else ''})")

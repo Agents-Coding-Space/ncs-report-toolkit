@@ -1,0 +1,62 @@
+#TRUSTED 0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+#<ui_metadata>
+#  <type>CIS</type>
+#  <name>Fixture Windows Server</name>
+#  <version>1.0.0</version>
+#  <display_name>Fixture Windows Server v1.0.0</display_name>
+#</ui_metadata>
+<check_type:"Windows">
+
+<if>
+  <condition type:"AND">
+    <custom_item>
+      type        : REGISTRY_SETTING
+      description : "1.1.1 (L1) Ensure 'Enforce password history' is set to '24 or more password(s)'"
+      reg_key     : "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+      reg_item    : "PasswordHistorySize"
+      value_data  : "24"
+      reference   : "800-53|IA-5,LEVEL|1A"
+    </custom_item>
+
+    <custom_item>
+      type        : REGISTRY_SETTING
+      description : "1.1.4 (L1) Ensure 'Minimum password length' is set to '14 or more character(s)'"
+      reg_key     : "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+      reg_item    : "MinimumPasswordLength"
+      value_data  : "14"
+      reference   : "800-53|IA-5,LEVEL|1A"
+    </custom_item>
+
+    <custom_item>
+      type        : AUDIT_POLICY_SUBCATEGORY
+      description : "17.1.1 (L1) Ensure 'Audit Credential Validation' is set to 'Success and Failure'"
+      audit_policy_subcategory : "Credential Validation"
+      value_data  : "Success and Failure"
+      reference   : "800-53|AU-12,LEVEL|1A"
+    </custom_item>
+
+    <custom_item>
+      type        : USER_RIGHT
+      description : "2.3.1.3 (L1) Ensure 'Accounts: Rename administrator account' is configured"
+      right_type  : "SeEnableDelegationPrivilege"
+      reference   : "800-53|AC-6,LEVEL|1A"
+    </custom_item>
+  </condition>
+  <then>
+    <report type:"PASSED">
+      description : "1.1.1 (L1) Ensure 'Enforce password history' is set to '24 or more password(s)'"
+    </report>
+  </then>
+</if>
+
+<if>
+  <condition type:"AND">
+    <custom_item>
+      type        : CMD_EXEC
+      description : "18.9.53.1.1 (L1) Ensure 'MSS: (AutoAdminLogon) Enable Automatic Logon' is set to 'Disabled'"
+      cmd         : "reg query \"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\" /v AutoAdminLogon"
+      expect      : "AutoAdminLogon\s+REG_SZ\s+0"
+      reference   : "800-53|CM-6,LEVEL|1A"
+    </custom_item>
+  </condition>
+</if>

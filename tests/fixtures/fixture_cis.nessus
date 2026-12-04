@@ -1,0 +1,108 @@
+<?xml version="1.0" ?>
+<NessusClientData_v2>
+  <Policy>
+    <policyName>fixture_cis</policyName>
+    <Preferences><ServerPreferences><preference><name>x</name><value>y</value></preference></ServerPreferences></Preferences>
+  </Policy>
+  <Report name="fixture-cis-scan">
+    <ReportHost name="192.0.2.11">
+      <HostProperties>
+        <tag name="host-ip">192.0.2.11</tag>
+        <tag name="hostname">fixture-cis-win-01</tag>
+        <tag name="operating-system">Microsoft Windows Server 2022 Standard Build 20348</tag>
+        <tag name="Credentialed_Scan">true</tag>
+        <tag name="mac-address">00:50:56:AA:BB:01</tag>
+        <tag name="HOST_START">Mon Dec 01 09:00:00 2025</tag>
+        <tag name="HOST_END">Mon Dec 01 10:00:00 2025</tag>
+        <tag name="cpe-0">cpe:/o:microsoft:windows_server_2022</tag>
+      </HostProperties>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="910001" pluginName="1.1.1 (L1) Ensure 'Enforce password history' is set to '24 or more password(s)'" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">1.1.1 (L1) Ensure 'Enforce password history' is set to '24 or more password(s)'</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">PASSED</cm:compliance-result>
+        <cm:compliance-actual-value xmlns:cm="http://www.nessus.org/cm">24</cm:compliance-actual-value>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">cis_fixture.audit</cm:compliance-audit-file>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">Fixture Windows Server</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">2.0.0</cm:compliance-benchmark-version>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="910002" pluginName="1.1.4 (L1) Ensure 'Minimum password length' is set to '14 or more characters'" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">1.1.4 (L1) Ensure 'Minimum password length' is set to '14 or more characters'</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">FAILED</cm:compliance-result>
+        <cm:compliance-actual-value xmlns:cm="http://www.nessus.org/cm">8</cm:compliance-actual-value>
+        <cm:compliance-policy-value xmlns:cm="http://www.nessus.org/cm">14</cm:compliance-policy-value>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">cis_fixture.audit</cm:compliance-audit-file>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">Fixture Windows Server</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">2.0.0</cm:compliance-benchmark-version>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="910003" pluginName="18.10.90.1.1 (L1) Ensure 'MSS: (AutoAdminLogon) Enable Automatic Logon' is set to 'Disabled'" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">18.10.90.1.1 (L1) Ensure 'MSS: (AutoAdminLogon) Enable Automatic Logon' is set to 'Disabled'</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">PASSED</cm:compliance-result>
+        <cm:compliance-actual-value xmlns:cm="http://www.nessus.org/cm">0</cm:compliance-actual-value>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">cis_fixture.audit</cm:compliance-audit-file>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">Fixture Windows Server</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">2.0.0</cm:compliance-benchmark-version>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="910004" pluginName="2.3.1.3 (L1) Ensure 'Accounts: Rename administrator account' is configured" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">2.3.1.3 (L1) Ensure 'Accounts: Rename administrator account' is configured</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">PASSED</cm:compliance-result>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">cis_fixture.audit</cm:compliance-audit-file>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">Fixture Windows Server</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">2.0.0</cm:compliance-benchmark-version>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="910005" pluginName="cis_fixture.audit - Checklist cau hinh an toan Windows Server" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">cis_fixture.audit - Checklist cau hinh an toan Windows Server</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">PASSED</cm:compliance-result>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">Fixture Windows Server</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">2.0.0</cm:compliance-benchmark-version>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="910006" pluginName="3f1e2d4c-5b6a-4c8d-9e0f-1a2b3c4d5e6f" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">3f1e2d4c-5b6a-4c8d-9e0f-1a2b3c4d5e6f</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">PASSED</cm:compliance-result>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">Fixture Windows Server</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">2.0.0</cm:compliance-benchmark-version>
+      </ReportItem>
+    </ReportHost>
+    <ReportHost name="192.0.2.12">
+      <HostProperties>
+        <tag name="host-ip">192.0.2.12</tag>
+        <tag name="hostname">fixture-cis-win-02</tag>
+        <tag name="operating-system">Microsoft Windows Server 2022 Standard Build 20348</tag>
+        <tag name="Credentialed_Scan">true</tag>
+        <tag name="mac-address">00:50:56:AA:BB:02</tag>
+        <tag name="HOST_END">Mon Dec 01 10:10:00 2025</tag>
+        <tag name="cpe-0">cpe:/o:microsoft:windows_server_2022</tag>
+      </HostProperties>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="910001" pluginName="1.1.1 (L1) Ensure 'Enforce password history' is set to '24 or more password(s)'" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">1.1.1 (L1) Ensure 'Enforce password history' is set to '24 or more password(s)'</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">FAILED</cm:compliance-result>
+        <cm:compliance-actual-value xmlns:cm="http://www.nessus.org/cm">5</cm:compliance-actual-value>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">cis_fixture.audit</cm:compliance-audit-file>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">Fixture Windows Server</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">2.0.0</cm:compliance-benchmark-version>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="910007" pluginName="17.1.1 (L1) Ensure 'Audit Credential Validation' is set to 'Success and Failure'" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">17.1.1 (L1) Ensure 'Audit Credential Validation' is set to 'Success and Failure'</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">PASSED</cm:compliance-result>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">cis_fixture.audit</cm:compliance-audit-file>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">Fixture Windows Server</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">2.0.0</cm:compliance-benchmark-version>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="910008" pluginName="2.3.11.4 (L1) Ensure 'Network security: Restrict NTLM: Outgoing NTLM traffic to remote servers' is set to 'Deny all'" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">2.3.11.4 (L1) Ensure 'Network security: Restrict NTLM: Outgoing NTLM traffic to remote servers' is set to 'Deny all'</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">FAILED</cm:compliance-result>
+        <cm:compliance-actual-value xmlns:cm="http://www.nessus.org/cm">3</cm:compliance-actual-value>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">cis_fixture.audit</cm:compliance-audit-file>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">Fixture Windows Server</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">2.0.0</cm:compliance-benchmark-version>
+      </ReportItem>
+    </ReportHost>
+  </Report>
+</NessusClientData_v2>

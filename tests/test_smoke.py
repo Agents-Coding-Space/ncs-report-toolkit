@@ -182,18 +182,22 @@ def main() -> int:
                 fails.append("Summary phải đếm bằng COUNTIFS trên sheet Checklist")
         if "Checklist" in wb.sheetnames:
             ws = wb["Checklist"]
-            if str(ws.cell(6, 16).value or "") != "GroupIdx":
-                fails.append("Checklist thiếu cột P 'GroupIdx'")
-            f7 = str(ws.cell(7, 16).value or "")
-            if "COUNTIF($E$7:$E7" not in f7 or "MAX($P$6:$P6)+1" not in f7:
+            if str(ws.cell(6, 18).value or "") != "GroupIdx":
+                fails.append("Checklist thiếu cột R 'GroupIdx'")
+            f7 = str(ws.cell(7, 18).value or "")
+            if "COUNTIF($E$7:$E7" not in f7 or "MAX($R$6:$R6)+1" not in f7:
                 fails.append(f"công thức GroupIdx sai: {f7[:90]}")
-            if not str(ws.cell(300, 16).value or "").startswith("="):
+            if not str(ws.cell(300, 18).value or "").startswith("="):
                 fails.append("GroupIdx phải mở rộng tới ít nhất dòng 300")
             dvs = ws.data_validations.dataValidation
             if not any("Đạt" in (dv.formula1 or "") for dv in dvs):
                 fails.append("Checklist thiếu dropdown kết quả ở cột J")
-            if not ws.column_dimensions["P"].hidden:
-                fails.append("cột P (GroupIdx) phải ẩn")
+            if not ws.column_dimensions["R"].hidden:
+                fails.append("cột R (GroupIdx) phải ẩn")
+            hdr17 = [ws.cell(6, c).value for c in range(1, 19)]
+            for need in ("CIS ID", "Hình thức"):
+                if need not in hdr17:
+                    fails.append(f"Checklist thiếu cột '{need}' (PART 3)")
         if "Tổng hợp nhóm" in wb.sheetnames:
             ws = wb["Tổng hợp nhóm"]
             b7 = str(ws.cell(7, 2).value or "")
@@ -220,9 +224,15 @@ def main() -> int:
                 fails.append("VA_Grouped thiếu cột 'Mức độ (báo cáo)'")
         for sh in ("VA", "Audit"):
             if sh in wb.sheetnames:
-                vals = [str(wb[sh].cell(r, 6).value or "") for r in range(3, 6)]
-                if any(v and not v.startswith("[Cần điền") for v in vals):
-                    fails.append(f"Master/{sh} cột 'Tiêu chuẩn' phải trống/placeholder khi Master gốc trống")
+                ws = wb[sh]
+                vals = [str(ws.cell(r, 6).value or "") for r in range(3, 6)]
+                # Master gốc trống → auto-fill benchmark từ .nessus (xanh nhạt) hoặc để trống
+                if any(v and not v.startswith("[Cần điền") and v != "CIS" for v in vals):
+                    fails.append(f"Master/{sh} cột 'Tiêu chuẩn' sai: {vals}")
+                if any(v == "CIS" for v in vals):
+                    fill = ws.cell(3, 6).fill.fgColor.rgb
+                    if str(fill)[-6:] != "E8F4FD":
+                        fails.append(f"Master/{sh}: benchmark auto-fill phải tô E8F4FD, có {fill}")
 
     # 7. DOCX: không hardcode + có highlight cho ô thiếu
     if docx.exists():

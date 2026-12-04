@@ -27,17 +27,18 @@ from openpyxl.styles import Protection
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from .theme import (BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK, RESULT_VI,
-                    WHITE, YELLOW, AL, clip, is_missing, need)
+from .theme import (AUTOFILL, BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
+                    RESULT_VI, WHITE, YELLOW, AL, clip, is_missing, need)
 from .xlsx_util import (autoheight_all, header_row, page, set_widths,
                         title_block, zebra)
 
 CHECK_HDR = ["STT", "Hostname", "IP", "Mã kiểm tra", "Nhóm", "Hạng mục kiểm tra",
              "Mức độ rủi ro", "Tiêu chí đạt (khuyến nghị)", "Cách thức đánh giá",
              "Kết quả", "Bằng chứng", "Ghi chú", "Khuyến nghị khắc phục",
-             "Tham chiếu", "Số sub-control"]
+             "Tham chiếu", "Số sub-control", "CIS ID", "Hình thức"]
 CHECK_W = {"A": 5, "B": 22, "C": 15, "D": 13, "E": 26, "F": 44, "G": 11, "H": 40,
-           "I": 40, "J": 15, "K": 60, "L": 34, "M": 46, "N": 22, "O": 9, "P": 9}
+           "I": 40, "J": 15, "K": 60, "L": 34, "M": 46, "N": 22, "O": 9,
+           "P": 18, "Q": 11, "R": 9}
 
 GROUP_HDR = ["STT", "Nhóm nội dung", "Số tiêu chí", "Pass", "Failed", "N/A",
              "Chưa đánh giá", "Tỉ lệ Pass"]
@@ -54,8 +55,9 @@ SUM_W = {"A": 6, "B": 26, "C": 16, "D": 20, "E": 46, "F": 24,
          "G": 10, "H": 10, "I": 10, "J": 16}
 
 CHECK_FIRST = 7
-GROUPIDX_COL = 16          # cột P
+GROUPIDX_COL = 18          # cột R (ẩn, sau CIS ID / Hình thức)
 RESULT_COL = 10            # cột J
+MANUAL_RESULT = "Cần kiểm tra thủ công"
 RESULTS = [RESULT_VI[k] for k in ("PASSED", "FAILED", "N/A", "WARNING", "ERROR")]
 RESULT_REV = {v: k for k, v in RESULT_VI.items()}
 SUM_W_IDX = {i: w for i, w in enumerate(SUM_W.values(), 1)}
@@ -90,13 +92,19 @@ def build(ctx: dict, out_path: Path) -> dict:
 
 # ---------------------------------------------------------------- roll-up
 def rollup(host, crit, code_index) -> dict:
-    """Gộp mọi sub-control của 1 (host, mã) → 1 dòng."""
-    items = [a for a in host.audits if a.code == crit.code]
+    """Gộp mọi sub-control của 1 (host, mã) → 1 dòng.
+
+    Khớp theo `Mã kiểm tra` (TCVN/nội bộ) HOẶC bất kỳ CIS ID nào của tiêu chí
+    (1 tiêu chí ↔ nhiều CIS ID). Không có kết quả → để trống, trừ khi tiêu chí
+    là Manual → "Cần kiểm tra thủ công".
+    """
+    wanted = {crit.code} | set(crit.cis_ids)
+    items = [a for a in host.audits if a.code in wanted]
     if not items:
-        # Không có kết quả trong .nessus → để trống (không ghi "Không áp dụng").
-        # Việc thiếu mã được báo riêng ở sheet "Đối soát mã".
-        return {"result": "", "evidence": "",
-                "note": "", "n": 0, "counts": Counter()}
+        manual = crit.is_manual
+        return {"result": "", "evidence": "", "note": "", "n": 0,
+                "counts": Counter(), "manual": manual,
+                "display": MANUAL_RESULT if manual else ""}
     counts = Counter(a.result for a in items)
     worst = max(items, key=lambda a: RESULT_RANK.get(a.result, 0)).result
     blocks = []
@@ -106,7 +114,7 @@ def rollup(host, crit, code_index) -> dict:
             label = a.text or a.check_name
             if a.cap_do:
                 label = f"{label} ({a.cap_do})"
-            blocks.append(f"[{label}]\n{body}")
+            blocks.append(f"[{a.code} - {label}]\n{body}")
         else:
             blocks.append(body)
     evidence = "\n\n".join(blocks)
@@ -128,7 +136,7 @@ def rollup(host, crit, code_index) -> dict:
         if errs:
             note_txt += f"; Lỗi: {errs[0][:200]}"
     return {"result": worst, "evidence": evidence, "note": note_txt,
-            "n": len(items), "counts": counts}
+            "n": len(items), "counts": counts, "manual": False, "display": ""}
 
 
 def _collect(hosts, checklist) -> dict:
@@ -180,9 +188,11 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row):
     n = max(last_row, CHECK_FIRST)
     r = sub + 1
     for i, h in enumerate(hosts, 1):
+        bench = benchmark or (h.benchmark_name or "").strip()
+        auto_bench = bool(bench) and not benchmark
         vals = [i, h.label, h.ip, _mac_cell(h.mac),
                 h.os or need("Hệ điều hành"),
-                benchmark or need("Tiêu chuẩn đánh giá")]
+                bench or need("Tiêu chuẩn đánh giá")]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, v)
             cell.font = F(11)
@@ -191,13 +201,18 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row):
         for c in (4, 5, 6):
             if is_missing(ws.cell(r, c).value):
                 ws.cell(r, c).fill = P(YELLOW)
+        if auto_bench:
+            ws.cell(r, 6).fill = P(AUTOFILL)
         ip = f"Checklist!$C${CHECK_FIRST}:$C${n}"
         res = f"Checklist!$J${CHECK_FIRST}:$J${n}"
+        grp = f"Checklist!$E${CHECK_FIRST}:$E${n}"
         formulas = [
-            f'=COUNTIFS({ip},$C{r},{res},"Đạt")',
-            f'=COUNTIFS({ip},$C{r},{res},"Không đạt")+COUNTIFS({ip},$C{r},{res},"Lỗi thực thi")',
-            f'=COUNTIFS({ip},$C{r},{res},"Không áp dụng")',
-            f'=COUNTIFS({ip},$C{r},{res},"Cần kiểm tra thủ công")+COUNTIFS({ip},$C{r},{res},"")',
+            f'=COUNTIFS({ip},$C{r},{grp},"<>",{res},"Đạt")',
+            f'=COUNTIFS({ip},$C{r},{grp},"<>",{res},"Không đạt")'
+            f'+COUNTIFS({ip},$C{r},{grp},"<>",{res},"Lỗi thực thi")',
+            f'=COUNTIFS({ip},$C{r},{grp},"<>",{res},"Không áp dụng")',
+            f'=COUNTIFS({ip},$C{r},{grp},"<>",{res},"Cần kiểm tra thủ công")'
+            f'+COUNTIFS({ip},$C{r},{grp},"<>",{res},"")',
         ]
         fills = ("FFC6EFCE", "FFFFC7CE", "FFF2F2F2", YELLOW)
         for j, f in enumerate(formulas):
@@ -247,7 +262,7 @@ def _mac_cell(mac: str, keep: int = 3) -> str:
 # ---------------------------------------------------------------- sheet 2
 def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
     set_widths(ws, CHECK_W)
-    title_block(ws, "O", "CHI TIẾT KIỂM TRA CẤU HÌNH AN TOÀN", project, date,
+    title_block(ws, "Q", "CHI TIẾT KIỂM TRA CẤU HÌNH AN TOÀN", project, date,
                 "Mỗi dòng = 1 cặp (máy chủ, mã kiểm tra). Cột Kết quả/Bằng chứng/Ghi chú "
                 "được điền tự động từ kết quả .nessus; nhiều sub-control được gộp theo mức "
                 "xấu nhất. Cột Kết quả có dropdown — sửa tay để ghi đè.")
@@ -263,31 +278,36 @@ def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
         for crit in checklist.criteria(h.os_family):
             stt += 1
             ro = rollup(h, crit, idx)
+            shown = RESULT_VI.get(ro["result"], ro["result"]) or ro.get("display", "")
             vals = [stt, h.label, h.ip, crit.code, crit.group or "—", crit.title,
                     crit.risk or "—", crit.criteria or "—", crit.method or "—",
-                    RESULT_VI.get(ro["result"], ro["result"]),
+                    shown,
                     clip(ro["evidence"]) if ro["evidence"] else "",
                     ro["note"], crit.recommend or "—",
                     crit.cis or crit.tcvn or "—",
-                    ro["n"]]
+                    ro["n"], "; ".join(crit.cis_ids) or "—",
+                    "Manual" if crit.is_manual else "Automated"]
             for c, v in enumerate(vals, 1):
                 cell = ws.cell(r, c, clip(v))
                 cell.font = F(9)
                 cell.border = BORDER
-                cell.alignment = AL("left" if c in (2, 5, 6, 8, 9, 11, 12, 13, 14)
+                cell.alignment = AL("left" if c in (2, 5, 6, 8, 9, 11, 12, 13, 14, 16)
                                     else "center", "center")
             zebra(ws, r, len(CHECK_HDR))
             fill, font = RESULT_FILL.get(ro["result"], ("FFFFFFFF", "FF000000"))
             rc = ws.cell(r, RESULT_COL)
             rc.fill = P(fill)
             rc.font = F(9, True, font)
-            autoheight_all(ws, r, widths, len(CHECK_HDR), cap=300)
+            if ro.get("manual") and not ro["result"]:
+                rc.fill = P(YELLOW)
+                rc.font = F(9, True, "FF9C0006")
+            autoheight_all(ws, r, widths, len(CHECK_HDR), cap=600)
             r += 1
 
     last_row = max(r - 1, 6)
     span = max(last_row + 100, 300)
 
-    # cột P — GroupIdx: đánh số nhóm theo lần xuất hiện đầu tiên (ẩn)
+    # cột R — GroupIdx: đánh số nhóm theo lần xuất hiện đầu tiên (ẩn)
     hdr = ws.cell(6, GROUPIDX_COL, "GroupIdx")
     hdr.font = F(9, True, WHITE)
     hdr.fill = P("FF7F7F7F")
@@ -296,7 +316,7 @@ def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
         e = f"$E{row}"
         f = (f'=IF(OR({e}="",{e}="—"),"",'
              f'IF(COUNTIF($E${CHECK_FIRST}:{e},{e})=1,'
-             f'MAX($P${CHECK_FIRST - 1}:$P{row - 1})+1,""))')
+             f'MAX($R${CHECK_FIRST - 1}:$R{row - 1})+1,""))')
         cell = ws.cell(row, GROUPIDX_COL, f)
         cell.font = F(9)
         cell.alignment = AL("center", "center")
@@ -313,7 +333,7 @@ def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
     ws.protection.sheet = False
     for row in range(CHECK_FIRST, span + 1):
         ws.cell(row, RESULT_COL).protection = Protection(locked=False)
-    page(ws, "O", last_row, 6, "D7")
+    page(ws, "Q", last_row, 6, "D7")
     return last_row
 
 
@@ -330,7 +350,7 @@ def _sheet_groups(ws, project, date, last_row, stats):
     n_rows = max(20, len(stats.get("cats") or {}) + 5)
     e = f"Checklist!$E${CHECK_FIRST}:$E${span}"
     j = f"Checklist!$J${CHECK_FIRST}:$J${span}"
-    p = f"Checklist!$P${CHECK_FIRST}:$P${span}"
+    p = f"Checklist!$R${CHECK_FIRST}:$R${span}"
 
     r = 7
     for _ in range(n_rows):
@@ -388,32 +408,41 @@ def _sheet_coverage(ws, project, date, hosts, checklist, stats):
 
     r = 7
     stt = 0
-    for fam in ("WIN", "LNX"):
+    for fam in checklist.families():
         crits = checklist.criteria(fam)
         if not crits:
             continue
         fam_hosts = [h for h in hosts if h.os_family == fam]
         for crit in crits:
             stt += 1
-            n_items = sum(len([a for a in h.audits if a.code == crit.code]) for h in fam_hosts)
+            wanted = {crit.code} | set(crit.cis_ids)
+            n_items = sum(len([a for a in h.audits if a.code in wanted]) for h in fam_hosts)
             worst = "—"
             if fam_hosts:
                 ros = [rollup(h, crit, None) for h in fam_hosts]
                 worst = max((x["result"] for x in ros), key=lambda s: RESULT_RANK.get(s, 0))
+            manual = crit.is_manual
+            if n_items:
+                note = ""
+            elif manual:
+                note = "Cần kiểm tra thủ công"
+            else:
+                note = "Control không có trong kết quả quét"
             vals = [stt, crit.code, crit.title, "Có" if n_items else "KHÔNG",
-                    n_items, RESULT_VI.get(worst, worst),
-                    "—" if n_items else "Control không có trong kết quả quét"]
+                    n_items, RESULT_VI.get(worst, worst), note]
             for c, v in enumerate(vals, 1):
                 cell = ws.cell(r, c, v)
                 cell.font = F(10)
                 cell.border = BORDER
                 cell.alignment = AL("left" if c in (3, 7) else "center", "center")
             zebra(ws, r, len(COVER_HDR))
-            if not n_items:
+            if not n_items and not manual:
                 ws.cell(r, 4).fill = P("FFFFC7CE")
                 ws.cell(r, 4).font = F(10, True, "FF9C0006")
+            elif not n_items and manual:
+                ws.cell(r, 4).fill = P(YELLOW)
             autoheight_all(ws, r, {1: 5, 2: 16, 3: 56, 4: 16, 5: 14, 6: 16, 7: 46},
-                           len(COVER_HDR), cap=160)
+                           len(COVER_HDR), cap=300)
             r += 1
 
     page(ws, "G", r - 1, 6, "A7", landscape=False)

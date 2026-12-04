@@ -22,7 +22,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 from . import config, cvss, cvss_excel, risk, theme
 from .theme import (BORDER, F, GRAY_TXT, NAVY, P, SEV_EN, SEV_FILL,
                     SEV_FONT, SEV_INT, SEV_ORDER, WHITE, YELLOW, AL, clip)
-from .xlsx_util import (autoheight, autoheight_all, header_row, page, set_widths,
+from .xlsx_util import (autoheight_all, header_row, page, set_widths,
                         title_block, zebra)
 
 INFO_HDR = ["STT", "Tên máy", "Địa chỉ IP", "Hệ điều hành", "Trạng thái xác thực",
@@ -266,7 +266,7 @@ def _sheet_info(ws, project, date, hosts, note, rows=(), last_group=0):
         else:
             ac.font = F(10, True, "FFC00000")
             ac.fill = P("FFFCE4D6")
-        autoheight_all(ws, r, widths, len(INFO_HDR), cap=120)
+        autoheight_all(ws, r, widths, len(INFO_HDR), cap=600)
         r += 1
 
     last = r - 1
@@ -332,7 +332,7 @@ def _sheet_groups(ws, project, date, groups, note, last_detail=0):
         else:
             ws.cell(r, 4).fill = P(YELLOW)
         ws.cell(r, 25).fill = P(YELLOW)
-        autoheight(ws, r, (5, 7, 11, 12, 13, 14, 15, 16, 17, 18, 25), widths, cap=340)
+        autoheight_all(ws, r, widths, len(GROUP_HDR), cap=600)
         r += 1
 
     page(ws, "Y", r - 1, 6, "A7")
@@ -408,7 +408,7 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
         elif not (m.get("re") or {}).get("exposure"):
             # thiếu vùng mạng → Exposure để trống + vàng, người dùng tự chọn
             ws.cell(r, 32).fill = P(YELLOW)
-        autoheight(ws, r, (3, 8, 13, 20, 21), widths, cap=200)
+        autoheight_all(ws, r, widths, len(DETAIL_HDR), cap=600)
         r += 1
 
     last = r - 1
@@ -556,7 +556,7 @@ def _sheet_raw(ws, project, date, hosts, note):
         _sev_fill(ws.cell(r, 3), rec["Severity"])
         if rec.get("CISA-KNOWN-EXPLOITED"):
             ws.cell(r, 33).font = F(9, True, "FFC00000")
-        autoheight(ws, r, (1, 36, 37, 38), widths, cap=240)
+        autoheight_all(ws, r, widths, len(RAW_HDR), cap=600)
         r += 1
 
     if not recs:

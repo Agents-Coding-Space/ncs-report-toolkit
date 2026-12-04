@@ -106,17 +106,22 @@ def apply_to_audits(host, rows: list[dict]) -> int:
         code = rec.get("code") or ""
         if not code:
             continue
+        new_res = _to_result(rec.get("result"))
         items = by_code.get(code)
         if items:
-            # nhiều sub-control → chỉ cập nhật dòng đầu, giữ nguyên phần còn lại
-            items[0].result = _to_result(rec.get("result"))
+            # nhiều sub-control → chỉ cập nhật dòng đầu, giữ nguyên phần còn lại.
+            # Kết quả để trống (chưa đánh giá) → KHÔNG xoá kết quả gốc từ .nessus.
+            if new_res:
+                items[0].result = new_res
             if rec.get("evidence"):
                 items[0].actual_value = rec["evidence"]
             n += 1
         else:
+            if not new_res and not (rec.get("evidence") or rec.get("note")):
+                continue                      # dòng Manual chưa chấm → bỏ qua
             host.audits.append(Audit(
                 code=code, check_name=rec.get("title") or code,
-                text=rec.get("title") or "", result=_to_result(rec.get("result")),
+                text=rec.get("title") or "", result=new_res,
                 actual_value=rec.get("evidence") or "", info=rec.get("note") or "",
                 host_ip=host.ip))
             by_code[code] = [host.audits[-1]]

@@ -430,6 +430,46 @@ def _os_groups(hosts):
     return g
 
 
+# Thứ tự + nhãn phụ lục theo họ HĐH. Chỉ sinh phụ lục cho họ có host thực tế.
+APPX_ORDER = ("WIN", "LNX", "NET", "ESXI", "UNIX", "OTHER")
+APPX_LETTERS = "ABCDEF"
+APPX_FAMILY_LABEL = {
+    "WIN": "WINDOWS",
+    "LNX": "LINUX",
+    "NET": "THIẾT BỊ MẠNG",
+    "ESXI": "MÁY CHỦ ẢO HOÁ ESXI",
+    "UNIX": "UNIX",
+    "OTHER": "HỆ ĐIỀU HÀNH KHÁC",
+}
+
+
+def _appendix_plan(os_groups) -> list[tuple[str, tuple]]:
+    """[(nhãn phụ lục, key)] — A.1, A.2, B.1, C.1… theo họ HĐH có trong dữ liệu."""
+    plan: list[tuple[str, tuple]] = []
+    for fam, letter in zip(APPX_ORDER, APPX_LETTERS):
+        for i, key in enumerate(k for k in os_groups if k[0] == fam):
+            plan.append((f"{letter}.{i + 1}", key))
+    return plan
+
+
+def _appendix_of(hosts) -> dict[str, str]:
+    """host.ip → nhãn phụ lục (A.1, A.2, B.1, …) — dùng cho ghi chú mục 5.3."""
+    out: dict[str, str] = {}
+    for label, key in _appendix_plan(_os_groups(hosts)):
+        for h in _os_groups(hosts)[key]:
+            out[h.ip] = label
+    return out
+
+
+def _family_of_heading(text: str) -> str:
+    """Đoán họ HĐH từ tiêu đề 'PHỤ LỤC x. … DÀNH HỆ ĐIỀU HÀNH …'."""
+    up = (text or "").upper()
+    for fam, label in APPX_FAMILY_LABEL.items():
+        if label in up:
+            return fam
+    return ""
+
+
 # ---------------------------------------------------------------- main
 def build(ctx: dict, out_docx: Path, template: Path) -> dict:
     project = ctx["project"]
@@ -493,6 +533,14 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
     approval_date = (meta.get("approval_date") or "").strip()
     classification = (meta.get("classification") or "").strip()
     benchmark = (meta.get("benchmark") or "").strip()
+    if not benchmark:
+        # fallback: ghép benchmark thực tế parse từ .nessus (không bịa tên bộ chuẩn)
+        seen: list[str] = []
+        for h in hosts:
+            b = (getattr(h, "benchmark_name", "") or "").strip()
+            if b and b not in seen:
+                seen.append(b)
+        benchmark = "; ".join(seen)
     va_tool = (meta.get("va_tool") or "").strip()
     doc_name = (meta.get("doc_name") or "").strip()
     author = (meta.get("author") or "").strip()
@@ -982,15 +1030,8 @@ def _fill_per_host_blocks(doc, hosts, checklist, stats):
     agg = _group_stats(hosts, checklist)
     group_names = [g for g, _ in _ordered_groups(agg, hosts, checklist)]
 
-    # bản đồ host → nhãn phụ lục (A.1, A.2, …, B.1, …)
-    os_groups = _os_groups(hosts)
-    win = [k for k in os_groups if k[0] == "WIN"]
-    lnx = [k for k in os_groups if k[0] == "LNX"]
-    appendix_of = {}
-    for prefix, keys in (("A", win), ("B", lnx)):
-        for i, key in enumerate(keys):
-            for h in os_groups[key]:
-                appendix_of[h.ip] = f"{prefix}.{i + 1}"
+    # bản đồ host → nhãn phụ lục (A.1, A.2, …, B.1, C.1 …)
+    appendix_of = _appendix_of(hosts)
 
     _fill_one_host_block(doc, proto, hosts[0], checklist, group_names, 1, appendix_of)
     cursor = proto[-1]
@@ -1078,48 +1119,38 @@ def _is_toc(p) -> bool:
 def _fill_appendix(doc, hosts, checklist):
     """Mỗi nhóm HĐH thực tế → 1 khối phụ lục. Khối mẫu được nhân bản / xoá theo nhu cầu."""
     os_groups = _os_groups(hosts)
-    win = [k for k in os_groups if k[0] == "WIN"]
-    lnx = [k for k in os_groups if k[0] == "LNX"]
+    plan = _appendix_plan(os_groups)
 
     blocks = _collect_appendix_blocks(doc)
     if not blocks:
         return
 
-    # gán khối theo tiền tố heading, không theo vị trí
-    by_prefix = {"A": [], "B": []}
+    # gán khối mẫu theo tiền tố heading (A/B); họ khác dùng khối A làm khuôn
+    by_prefix: dict[str, list] = {}
     for blk in blocks:
-        by_prefix[blk["prefix"]].append(blk)
+        by_prefix.setdefault(blk["prefix"], []).append(blk)
 
-    plan = []
-    for prefix, keys in (("A", win), ("B", lnx)):
-        pool = by_prefix.get(prefix, [])
-        for i, key in enumerate(keys):
-            if i < len(pool):
-                plan.append((f"{prefix}.{i + 1}", key, pool[i]))
-            else:
-                plan.append((f"{prefix}.{i + 1}", key, None))
-        for extra in pool[len(keys):]:
-            for el in extra["elements"]:
+    used: set[int] = set()
+    for label, key in plan:
+        prefix = label.split(".")[0]
+        pool = by_prefix.get(prefix) or by_prefix.get("A") or blocks
+        idx = int(label.split(".")[1]) - 1
+        blk = pool[idx] if idx < len(pool) else None
+        if blk is None:
+            src = pool[-1] if pool else None
+            if src is None:
+                continue
+            blk = _clone_appendix_block(doc, src)
+        used.add(id(blk))
+        _fill_appendix_block(doc, blk, os_groups[key], checklist, label, key[1])
+
+    # khối mẫu dư (không có host tương ứng) → xoá
+    for blk in blocks:
+        if id(blk) not in used:
+            for el in blk["elements"]:
                 delete_element(el)
 
-    # tạo khối còn thiếu bằng cách nhân bản khối cuối cùng của cùng tiền tố
-    for idx, (label, key, blk) in enumerate(plan):
-        if blk is not None:
-            continue
-        prefix = label.split(".")[0]
-        pool = [p for p in plan if p[2] is not None and p[0].startswith(prefix)]
-        src = pool[-1][2] if pool else (blocks[-1] if blocks else None)
-        if src is None:
-            continue
-        plan[idx] = (label, key, _clone_appendix_block(doc, src))
-
-    for label, key, blk in plan:
-        if blk is None:
-            continue
-        fam, os_text = key
-        _fill_appendix_block(doc, blk, os_groups[key], checklist, label, os_text)
-
-    _drop_empty_outer_sections(doc, bool(win), bool(lnx))
+    _drop_empty_outer_sections(doc, {k[0] for k in os_groups})
     _fill_outer_appendix_hosts(doc, os_groups)
     _fix_toc_os_text(doc, os_groups)
     _rebind_detail_bookmarks(doc, hosts)
@@ -1167,8 +1198,8 @@ def _rebind_detail_bookmarks(doc, hosts) -> None:
         done.add(name)
 
 
-def _drop_empty_outer_sections(doc, has_win: bool, has_lnx: bool):
-    """Xoá cả mục 'PHỤ LỤC A/B' nếu không có HĐH tương ứng."""
+def _drop_empty_outer_sections(doc, families: set[str]):
+    """Xoá cả mục 'PHỤ LỤC x' nếu không có HĐH tương ứng."""
     body = doc.element.body
     children = list(body)
     cur = None
@@ -1183,23 +1214,21 @@ def _drop_empty_outer_sections(doc, has_win: bool, has_lnx: bool):
             continue
         txt = (p.text or "").strip()
         if p.style is not None and p.style.name == "Heading 2" and txt.upper().startswith("PHỤ LỤC"):
-            _flush_outer(doc, cur, pending, has_win, has_lnx)
+            _flush_outer(doc, cur, pending, families)
             pending = []
-            up = txt.upper()
-            cur = "WIN" if "WINDOWS" in up else ("LNX" if "LINUX" in up else None)
+            cur = _family_of_heading(txt)
             if cur:
                 pending.append(ch)
             continue
         if cur is not None:
             pending.append(ch)
-    _flush_outer(doc, cur, pending, has_win, has_lnx)
+    _flush_outer(doc, cur, pending, families)
 
 
-def _flush_outer(doc, fam, pending, has_win, has_lnx):
+def _flush_outer(doc, fam, pending, families: set[str]):
     if fam is None or not pending:
         return
-    keep = has_win if fam == "WIN" else has_lnx
-    if keep:
+    if fam in families:
         return
     for ch in pending:
         delete_element(ch)
@@ -1219,10 +1248,10 @@ def _fill_outer_appendix_hosts(doc, os_groups):
             continue
         txt = (p.text or "").strip()
         if p.style is not None and p.style.name == "Heading 2" and txt.upper().startswith("PHỤ LỤC"):
-            cur_fam = "WIN" if "WINDOWS" in txt.upper() else ("LNX" if "LINUX" in txt.upper() else None)
+            cur_fam = _family_of_heading(txt)
             pending = []
             continue
-        if re.match(r"^[AB]\.\d+\.\s*Kết quả chi tiết", txt):
+        if re.match(r"^[A-Z]\.\d+\.\s*Kết quả chi tiết", txt):
             cur_fam = None
             continue
         if cur_fam and (txt.startswith("[hostname") or ("[IP]" in txt and
@@ -1248,22 +1277,17 @@ def _apply_outer_hosts(pending, fam, os_groups):
 
 def _fix_toc_os_text(doc, os_groups):
     """Thay token [Hệ điều hành áp dụng] trong TOC để bản --no-pdf cũng đúng."""
-    win = [k for k in os_groups if k[0] == "WIN"]
-    lnx = [k for k in os_groups if k[0] == "LNX"]
+    plan = {label: key for label, key in _appendix_plan(os_groups)}
     for p in doc.paragraphs:
         if not _is_toc(p):
             continue
         txt = p.text or ""
         if "[Hệ điều hành áp dụng]" not in txt:
             continue
-        label = txt.strip().split(".")[0]
-        os_text = ""
-        if label.startswith("A"):
-            n = int(re.sub(r"\D", "", label) or 1) - 1
-            os_text = win[n][1] if n < len(win) else ""
-        elif label.startswith("B"):
-            n = int(re.sub(r"\D", "", label) or 1) - 1
-            os_text = lnx[n][1] if n < len(lnx) else ""
+        label = txt.strip().split(".")
+        label = f"{label[0]}.{re.sub(r'\D', '', label[1])}" if len(label) > 1 else ""
+        key = plan.get(label)
+        os_text = key[1] if key else ""
         if os_text:
             for t in p._p.iter(qn("w:t")):
                 if t.text and "[Hệ điều hành áp dụng]" in t.text:
@@ -1282,7 +1306,7 @@ def _collect_appendix_blocks(doc) -> list[dict]:
         if _is_toc(p):
             continue
         txt = (p.text or "").strip()
-        if re.match(r"^[AB]\.\d+\.\s*Kết quả chi tiết cho nhóm hệ điều hành", txt):
+        if re.match(r"^[A-Z]\.\d+\.\s*Kết quả chi tiết cho nhóm hệ điều hành", txt):
             heads.append(i)
     blocks = []
     for n, start in enumerate(heads):
@@ -1300,7 +1324,7 @@ def _collect_appendix_blocks(doc) -> list[dict]:
         tables = [Table(ch, doc) for ch in els if ch.tag.split("}")[-1] == "tbl"]
         prefix = (Paragraph(children[start], doc).text or "").strip()[:1].upper()
         blocks.append({"elements": els, "tables": tables, "start": start,
-                       "prefix": prefix if prefix in ("A", "B") else "A"})
+                       "prefix": prefix if prefix.isalpha() else "A"})
     return blocks
 
 
@@ -1359,7 +1383,7 @@ def _rewrite_group_headings(doc, blk, label, ordered):
         if _is_toc(p):
             continue
         txt = (p.text or "").strip()
-        m = re.match(r"^[AB]\.\d+\.(\d+)\.\s*Nhóm\s*\d+\s*:", txt)
+        m = re.match(r"^[A-Z]\.\d+\.(\d+)\.\s*Nhóm\s*\d+\s*:", txt)
         if not m:
             continue
         seq += 1
@@ -1384,7 +1408,7 @@ def _rewrite_appendix_heading(doc, blk, label, os_text, fam_hosts):
         if _is_toc(p):
             continue
         txt = (p.text or "").strip()
-        if not seen_head and re.match(r"^[AB]\.\d+\.\s*Kết quả chi tiết", txt):
+        if not seen_head and re.match(r"^[A-Z]\.\d+\.\s*Kết quả chi tiết", txt):
             _set_para_text(p, f"{label}. Kết quả chi tiết cho nhóm hệ điều hành {os_text}")
             seen_head = True
             continue

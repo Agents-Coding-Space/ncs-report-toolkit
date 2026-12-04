@@ -5,8 +5,6 @@ tính lại theo nội dung thật và độ rộng cột (không để chữ b�
 """
 from __future__ import annotations
 
-import math
-
 from openpyxl.utils import get_column_letter
 
 from .theme import (BAND, BORDER, F, GRAY_TXT, NAVY, P, WHITE, YELLOW, AL)
@@ -54,14 +52,79 @@ def title_block(ws, last_col: str, title: str, project: str, date: str,
     ws.row_dimensions[5].height = 6
 
 
-def _est_lines(value, width: float) -> int:
+def _cpl(width: float, size: float = 10, bold: bool = False) -> int:
+    """Số ký tự vừa 1 dòng: hiệu chỉnh theo cỡ chữ + độ đậm (Times New Roman)."""
+    k = 0.95 * (11.0 / max(6.0, size)) * (0.95 if bold else 1.0)
+    return max(6, int((width or 20) * k))
+
+
+def _wrap_count(text: str, cpl: int) -> int:
+    """Đếm số dòng khi Excel wrap: ngắt tại khoảng trắng cuối cùng còn vừa."""
+    lines = 0
+    for seg in str(text).split("\n"):
+        n = len(seg)
+        if n == 0:
+            lines += 1
+            continue
+        i = 0
+        while i < n:
+            end = i + cpl
+            if end >= n:                    # phần còn lại vừa 1 dòng
+                lines += 1
+                break
+            sp = seg.rfind(" ", i, end + 1)
+            end = sp if sp > i else end
+            i = end
+            while i < n and seg[i] == " ":
+                i += 1
+            lines += 1
+    return max(1, lines)
+
+
+def _est_lines(value, width: float, size: float = 10, bold: bool = False) -> int:
     if value is None:
         return 1
     if isinstance(value, str) and value.startswith("="):
         return 1
-    chars_per_line = max(6, int((width or 20) * 1.05))
-    return sum(max(1, math.ceil(len(seg) / chars_per_line))
-               for seg in str(value).split("\n"))
+    return _wrap_count(value, _cpl(width, size, bold))
+
+
+def line_height(size: float = 10) -> float:
+    """Chiều cao 1 dòng theo cỡ chữ (Excel: 10pt ≈ 13.6, 11pt ≈ 15)."""
+    return round(size * 1.36, 1)
+
+
+def merged_widths(ws, row: int, widths: dict) -> dict:
+    """Độ rộng hiệu dụng: ô merge NGANG cộng dồn độ rộng các cột (Excel wrap theo ô merge)."""
+    eff = dict(widths)
+    for rng in ws.merged_cells.ranges:
+        if rng.min_row != rng.max_row or rng.min_row != row or rng.max_col <= rng.min_col:
+            continue
+        total = sum(widths.get(get_column_letter(c), 20) or 20
+                    for c in range(rng.min_col, rng.max_col + 1))
+        eff[get_column_letter(rng.min_col)] = total
+    return eff
+
+
+def fit_height(ws, row: int, widths: dict, size: float = 10, min_h: float = 18.0,
+               cap: float = 340.0, bold: bool = False, pad: float = 2.0) -> None:
+    """Đặt chiều cao dòng = số dòng wrap thật × line-height (không cắt chữ)."""
+    eff = merged_widths(ws, row, widths)
+    lines = 1
+    for col, w in eff.items():
+        val = ws[f"{col}{row}"].value
+        if val is None:
+            continue
+        lines = max(lines, _est_lines(val, w, size, bold))
+    h = lines * line_height(size) + pad
+    ws.row_dimensions[row].height = max(min_h, min(cap, round(h, 1)))
+
+
+def fit_header_block(ws, top: int, bottom: int, widths: dict, size: float = 12,
+                     min_h: float = 20.0, pad: float = 8.0) -> None:
+    """Header 2 dòng: tính chiều cao RIÊNG từng dòng (Excel autofit từng dòng)."""
+    for row in range(top, bottom + 1):
+        fit_height(ws, row, widths, size=size, min_h=min_h, bold=True, pad=pad)
 
 
 def _col_width(ws, col: int, widths: dict[int, float] | None = None) -> float:
@@ -83,30 +146,27 @@ def header_row(ws, row: int, headers: list[str], height: int | None = None,
         c.fill = P(fill)
         c.alignment = AL("center", "center")
         c.border = BORDER
-        lines = max(lines, _est_lines(h, _col_width(ws, i, widths)))
-    need = lines * LINE_H + 12
+        lines = max(lines, _est_lines(h, _col_width(ws, i, widths), size, True))
+    need = lines * line_height(size) + 8
     ws.row_dimensions[row].height = max(height or 0, need)
 
 
 def autoheight(ws, row: int, cols: tuple[int, ...], widths: dict[int, float],
-               cap: int = 340, line_h: float = LINE_H) -> None:
+               cap: int = 340, line_h: float = LINE_H, size: float = 10) -> None:
     """Ước lượng số dòng wrap theo độ rộng cột thật (chỉ các cột chỉ định)."""
     lines = 1
     for col in cols:
         val = ws.cell(row, col).value
         if val is None or (isinstance(val, str) and val.startswith("=")):
             continue
-        w = widths.get(col, 20) or 20
-        chars_per_line = max(8, int(w * 1.05))
-        est = sum(max(1, math.ceil(len(seg) / chars_per_line))
-                  for seg in str(val).split("\n"))
-        lines = max(lines, est)
+        lines = max(lines, _est_lines(val, widths.get(col, 20) or 20, size))
     ws.row_dimensions[row].height = min(cap, max(18, lines * line_h + 6))
 
 
 def autoheight_all(ws, row: int, widths: dict[int, float] | None = None,
                    ncols: int | None = None, cap: int = 340,
-                   line_h: float = LINE_H, factor: float = 1.05) -> None:
+                   line_h: float = LINE_H, factor: float = 1.0,
+                   size: float = 10) -> None:
     """Như autoheight nhưng quét MỌI cột có dữ liệu → không ô nào bị cắt chữ."""
     ncols = ncols or ws.max_column
     lines = 1
@@ -115,7 +175,7 @@ def autoheight_all(ws, row: int, widths: dict[int, float] | None = None,
         if val is None or (isinstance(val, str) and val.startswith("=")):
             continue
         w = (_col_width(ws, col, widths) or 20) * factor
-        lines = max(lines, _est_lines(val, w))
+        lines = max(lines, _est_lines(val, w, size))
     ws.row_dimensions[row].height = min(cap, max(18, lines * line_h + 6))
 
 

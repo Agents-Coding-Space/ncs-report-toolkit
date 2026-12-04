@@ -11,6 +11,8 @@ inputs/ ──① parse_nessus.py──▶ outputs/<HT>/xlsx/<Host>-<IP>/<Host>-
 
 Hai bước tách rời để **không ghi đè** phần đã review tay.
 
+Nhiều đời OS / nhiều phiên bản CIS → thêm bước ⓿ map checklist một lần (xem [Map CIS đa phiên bản](#map-cis-đa-phiên-bản)).
+
 ## Cài đặt
 
 ```bash
@@ -61,6 +63,33 @@ Ra `outputs/<HT>/<HT>_Report.docx` + `.pdf`, đồng thời đồng bộ lại `
 Nhiều máy → bước 2 gộp lại theo **mức xấu nhất** (điểm max / Exposure xấu nhất / rủi ro xấu nhất / ưu tiên xấu nhất); `Ảnh hưởng` khác nhau giữa các máy sẽ được ghép tiền tố `[Hostname]`.
 
 Chưa mở Excel/Ctrl+S → script in `[WARN]` rồi **tự tính lại bằng Python** từ 8 cột vector, vẫn xuất báo cáo.
+
+## Map CIS đa phiên bản
+
+Giữ **một** Checklist tiếng Việt cho mỗi họ HĐH; mỗi đời OS / phiên bản CIS chỉ cần map lại, không viết lại checklist.
+
+```bash
+# ⓿.1 một lần: gắn 2 cột ẩn Tech_Key / Policy_Key vào checklist gốc
+python map_cis_checklist.py --seed
+
+# ⓿.2 mỗi dự án: map sang đúng bộ CIS ID của đời OS đó
+python map_cis_checklist.py --source Assets/portal_audits/Windows/CIS_..._L2_MS.audit
+
+# ⓿.3 duyệt các dòng vàng trong <Checklist>_Mapped.xlsx rồi lưu cache
+python map_cis_checklist.py --learn Assets/Checklists/Checklist_Danh_gia_Goc_Mapped.xlsx
+```
+
+Dùng cho bước 1: `python parse_nessus.py --checklist Assets/Checklists/Checklist_Danh_gia_Goc_Mapped.xlsx`.
+
+| Tầng | Cách khớp | Màu |
+|---|---|---|
+| T0 | Cache `Assets/config/cis_mapping_cache.json` (đã duyệt lần trước) | xanh `E2EFDA` |
+| T1 | CIS ID có sẵn **hoặc** `Tech_Key` (`reg_item`, `audit_policy_subcategory`, `right_type`, tham số sshd/pam…) | xanh `E2EFDA` |
+| T2 | `Policy_Key` (cụm `'…'` trong tiêu đề CIS) | xanh `E2EFDA` |
+| T3 | Fuzzy ≥ 0.82 | vàng nhạt `FFF2CC` — cần duyệt |
+| T4 | Không khớp | vàng đậm `FFE699`, `Hình thức = Manual`, **không bịa mã** |
+
+`Tech_Key` là **dấu vân tay kỹ thuật bất biến** nên `18.9.x` → `18.10.x` (đổi số mục) vẫn khớp. File Mapped có thêm sheet `_CIS_Catalog` (toàn bộ CIS ID + đã map hay chưa). Không ghi đè file nguồn.
 
 ## Thiếu dữ liệu = để trống + tô vàng
 
@@ -180,9 +209,18 @@ Khi QA báo plugin rơi vào `Khác`, thêm 1 dòng JSON là xong:
 
 **DOCX** — mức độ + ưu tiên lấy theo **cột W/X đã review** (`report_level`), fallback severity gốc khi Excel trống → DOCX và Excel luôn đồng bộ. Nhãn `CVSS vX.Y` tự nhận theo vector thực tế. Mọi run chèn vào đều kế thừa `rPr` của ô/đoạn mẫu trong `SAMPLE.docx` — script **không hardcode cỡ chữ**.
 
-**Audit** — map `Mã kiểm tra` (WIN-*/LNX-*) ↔ `compliance-check-name`; nhiều sub-control cùng mã → roll-up mức xấu nhất (`ERROR > FAILED > WARNING > PASSED`). Mã không có trong kết quả quét → để trống, chỉ báo ở sheet `Đối soát mã` + QA.
+**Audit** — khớp `Mã kiểm tra` **hoặc bất kỳ CIS ID** của tiêu chí (1 tiêu chí ↔ nhiều CIS ID); nhiều sub-control cùng mã → roll-up mức xấu nhất (`ERROR > FAILED > WARNING > PASSED`). `Hình thức = Manual` → `Cần kiểm tra thủ công` + vàng, không tính là lỗi. Mã không có trong kết quả quét → để trống, chỉ báo ở sheet `Đối soát mã` + QA.
 
-**Master (file xuất)** — `2. Danh mục tài sản` là nguồn chuẩn, khoá `Asset_ID`; đối soát `Asset_ID → IP → Hostname`; chỉ ghi vùng kết quả, không sửa sheet 0–5; tự backup `Master_backup_<timestamp>.xlsx`.
+**Master (file xuất)** — `2. Danh mục tài sản` là nguồn chuẩn, khoá `Asset_ID`; đối soát `Asset_ID → IP → Hostname`; chỉ ghi **ô trống**, không sửa dữ liệu người dùng:
+
+| Ô được tự điền từ `.nessus` | Nền |
+|---|---|
+| Hostname, IP, Loại thiết bị, HĐH, MAC, HĐH ảo hoá, Tiêu chuẩn đánh giá + ngày quét | xanh nhạt `E8F4FD` |
+| Vai trò, Owner, Vùng mạng, Mức độ quan trọng (dữ liệu nghiệp vụ) | vàng `FFF2CC` — nhập tay |
+
+Dòng mẫu `VD`, dòng đã có Hostname/IP không bị động tới; tự backup `Master_backup_<timestamp>.xlsx`.
+
+**DOCX** — phụ lục kết quả chi tiết **tự sinh A–F** theo `(họ HĐH, OS, tiêu chuẩn)` thực tế của từng dự án (WIN / LNX / NET / ESXI / UNIX / OTHER); không còn cố định A=Windows, B=Linux. Mục 5.3 trỏ đúng `A.1` / `B.1`…
 
 ## Cấu trúc
 
@@ -190,17 +228,21 @@ Khi QA báo plugin rơi vào `Khác`, thêm 1 dòng JSON là xong:
 scripts/
 ├── parse_nessus.py          # Bước 1: .nessus → VA/Audit/Master xlsx
 ├── generate_report.py       # Bước 2: _VA.xlsx đã review → DOCX/PDF + Master
+├── map_cis_checklist.py     # Bước ⓿: seed / map / learn CIS ID đa phiên bản
 ├── src/
 │   ├── pipeline.py          # Lõi dùng chung: discover, load_system, QA, write_*
 │   ├── naming.py            # <Hostname>-<IP> + sanitize tên thư mục/file
 │   ├── menu.py              # Menu CLI (1,3 / 1-4 / all)
-│   ├── nessus.py            # Parser streaming .nessus (Vuln + Audit)
+│   ├── nessus.py            # Parser streaming .nessus (Vuln + Audit, chuẩn CIS/TCVN/STIG)
 │   ├── grouping.py          # Gom nhóm + Zero-Miss + project_groups theo máy
 │   ├── cvss.py              # Tách vector + Base Score (3.0/3.1)
 │   ├── cvss_excel.py        # Sheet _CVSS + công thức Excel thuần
 │   ├── risk.py              # Exposure / Rủi ro / Ưu tiên
 │   ├── config.py            # Nạp ncs_config.json
-│   ├── checklist.py         # Đọc checklist gốc
+│   ├── checklist.py         # Đọc checklist gốc (mọi sheet, mọi họ HĐH)
+│   ├── audit_src.py         # Catalog CIS từ .audit / .nessus / CIS .xlsx
+│   ├── cis_map.py           # 4 tầng khớp + Tech_Key/Policy_Key + cache
+│   ├── cis_workbook.py      # Đọc/ghi checklist, sheet _CIS_Catalog
 │   ├── master_input.py      # Metadata + danh mục tài sản từ Master
 │   ├── build_va.py          # <Host>-<IP>_VA.xlsx (4 sheet)
 │   ├── build_audit.py       # <Host>-<IP>_Audit.xlsx (Summary ngang + GroupIdx)
@@ -214,14 +256,16 @@ scripts/
 ├── Docs/                    # Đặc tả nghiệp vụ
 ├── inputs/ · outputs/       # Vào / ra
 └── tests/
-    ├── test_smoke.py
-    └── fixtures/fixture_small.nessus
+    ├── test_smoke.py        # fixture TCVN (2 host · 6 lỗ hổng · 3 compliance)
+    ├── test_cis.py          # seed / map chéo phiên bản / cache / join CIS
+    └── fixtures/            # *.nessus · cis_v1.audit · cis_v2.audit · checklist_cis.xlsx
 ```
 
 ## Test
 
 ```bash
 python tests/test_smoke.py
+python tests/test_cis.py
 ```
 
-Chạy **offline** trên `tests/fixtures/fixture_small.nessus` (2 host · 6 lỗ hổng · 3 compliance item), không cần dữ liệu thật.
+Chạy **offline** trên fixture nhỏ trong `tests/fixtures/`, không cần dữ liệu thật.

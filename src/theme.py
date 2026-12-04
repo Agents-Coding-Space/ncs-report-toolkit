@@ -13,6 +13,7 @@ NAVY = "FF1F3864"
 NAVY_2 = "FF2E5496"
 BANNER = "FFD9E2F3"
 YELLOW = "FFFFF2CC"
+AUTOFILL = "FFE8F4FD"      # xanh nhạt: giá trị do script tự phát hiện từ .nessus
 BAND = "FFF7F9FC"
 GRAY_TXT = "FF595959"
 GRAY_AUTO = "FFF2F2F2"

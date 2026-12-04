@@ -16,12 +16,50 @@ from pathlib import Path
 
 CM = "{http://www.nessus.org/cm}"
 
-CODE_RE = re.compile(r"^((?:WIN|LNX|MC|TBM)-[A-Z]+-\d+)")
+# Mã TCVN/nội bộ: WIN-AUTH-01, LNX-AUTH-01, MC-01, TBM-02 …
+CODE_RE = re.compile(r"^([A-Z]{2,6}-[A-Z0-9]+-\d+)")
+# CIS: 1.1.1 / 18.10.53.1.1 / 5.4.2.4
+CIS_ID_RE = re.compile(r"^(\d+(?:\.\d+)+)\s*(?:\(([^)]*)\))?\s*(.*)$")
+# DISA STIG: V-12345 / SV-12345r1_rule
+STIG_ID_RE = re.compile(r"^((?:V|SV)-\d+)\s*(?:\(([^)]*)\))?\s*(.*)$", re.I)
 PREAMBLE_RE = re.compile(
     r"^(\S+\.audit\s*[-–]|Nhóm kiểm tra riêng theo vai trò|"
-    r"Checklist cấu hình an toàn máy chủ|Server is Domain Controller)",
+    r"Checklist cấu hình an toàn máy chủ|Server is Domain Controller|"
+    r"Check if server is |.*\bis installed$)",
     re.I,
 )
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+# Nhận diện tiêu chuẩn từ audit-file / benchmark-name / reference
+STANDARD_RULES = (
+    ("CIS", (r"\bCIS\b", r"CSCv[78]\|", r"CIS_Recommendation\|")),
+    ("TCVN", (r"TCVN",)),
+    ("STIG", (r"\bSTIG\b", r"DISA", r"\bV-\d+")),
+    ("MSCT", (r"MSCT", r"Microsoft Security Compliance")),
+)
+
+# Dấu hiệu nhận diện họ thiết bị / hệ điều hành (chỉ từ khoá chung, không theo phiên bản)
+NET_VENDORS = (
+    "cisco", "ios", "ios-xe", "nx-os", "nexus", "asa", "firepower", "fortinet",
+    "fortigate", "fortios", "palo alto", "paloalto", "pan-os", "juniper", "junos",
+    "mikrotik", "routeros", "f5", "big-ip", "sonicwall", "sonic-os", "checkpoint",
+    "check point", "aruba", "huawei", "zte", "brocade", "arista", "extreme",
+    "dell os10", "procurve", "alcatel", "adtran", "watchguard", "blue coat",
+    "bluecoat", "netapp", "bigip",
+)
+UNIX_VENDORS = ("aix", "solaris", "sunos", "hp-ux", "hpux", "freebsd", "openbsd",
+                "netbsd", "mac os", "macos")
+ESXI_VENDORS = ("esxi", "esx server", "vmware esx", "vsphere", "vmkernel")
+LINUX_VENDORS = ("linux", "ubuntu", "centos", "red hat", "redhat", "debian", "rocky",
+                 "almalinux", "alma", "suse", "sles", "opensuse", "oracle linux",
+                 "amazon linux", "fedora", "kylin", "uos")
+
+# MAC OUI → nền tảng ảo hoá
+VIRT_OUI = {
+    "00:50:56": "VMware", "00:0c:29": "VMware", "00:05:69": "VMware", "00:1c:14": "VMware",
+    "00:15:5d": "Hyper-V", "08:00:27": "VirtualBox", "00:16:3e": "Xen",
+    "52:54:00": "KVM", "00:1c:42": "Parallels",
+}
 
 
 # ---------------------------------------------------------------- dataclasses
@@ -101,6 +139,8 @@ class Audit:
     audit_file: str = ""
     error: str = ""
     host_ip: str = ""
+    standard: str = ""          # CIS | TCVN | STIG | MSCT | CUSTOM
+    see_also: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -109,7 +149,12 @@ class Host:
     hostname: str = ""
     netbios: str = ""
     os: str = ""
-    os_family: str = ""          # WIN | LNX | ""
+    os_family: str = ""          # WIN | LNX | NET | ESXI | UNIX | OTHER | ""
+    standard: str = ""           # CIS | TCVN | STIG | MSCT | CUSTOM
+    benchmark_name: str = ""
+    benchmark_version: str = ""
+    system_type: str = ""        # tag system-type của Nessus
+    virt_hint: str = ""          # VMware / Hyper-V / … (MAC OUI hoặc plugin)
     credentialed: bool = False
     mac: str = ""
     cpes: list[str] = field(default_factory=list)
@@ -193,33 +238,71 @@ def _is_compliance(el) -> bool:
     return el.find(CM + "compliance-check-name") is not None
 
 
-def _os_family(os_text: str, cpes: list[str]) -> str:
-    low = (os_text or "").lower()
+def _os_family(os_text: str, cpes: list[str], system_type: str = "") -> str:
+    """Chỉ dùng từ khoá chung + CPE + system-type — không liệt kê phiên bản."""
+    low = " ".join(x for x in (os_text or "", system_type or "") if x).lower()
     joined = " ".join(cpes).lower()
-    if "windows" in low or "cpe:/o:microsoft:windows" in joined:
+    blob = low + " " + joined
+    if "windows" in blob or "cpe:/o:microsoft:windows" in joined:
         return "WIN"
-    if any(k in low for k in ("linux", "ubuntu", "centos", "red hat", "debian",
-                              "rocky", "alma", "suse", "oracle linux")):
+    if any(k in blob for k in ESXI_VENDORS):
+        return "ESXI"
+    if any(k in blob for k in LINUX_VENDORS):
         return "LNX"
-    if "cpe:/o:" in joined:
-        if "microsoft" in joined:
-            return "WIN"
-        if any(k in joined for k in ("linux", "ubuntu", "debian", "centos", "redhat")):
-            return "LNX"
+    if any(k in blob for k in UNIX_VENDORS):
+        return "UNIX"
+    if any(k in blob for k in NET_VENDORS):
+        return "NET"
+    if "cpe:/o:" in joined or "cpe:/h:" in joined:
+        return "OTHER"
     return ""
 
 
-def parse_compliance_name(name: str) -> tuple[str, str, str]:
-    """'WIN-AUTH-01 (Cấp độ 1) Đổi tên tài khoản' → (code, cap_do, text)."""
-    m = CODE_RE.match(name or "")
-    code = m.group(1) if m else ""
-    rest = (name or "")[len(code):].strip()
-    cap = ""
-    mc = re.match(r"^\(([^)]*)\)\s*(.*)$", rest)
-    if mc:
-        cap = mc.group(1).strip()
-        rest = mc.group(2).strip()
-    return code, cap, rest
+def detect_standard(*texts: str) -> str:
+    """CIS | TCVN | STIG | MSCT | CUSTOM — từ audit-file / benchmark-name / reference."""
+    blob = " ".join(t for t in texts if t)
+    if not blob.strip():
+        return ""
+    for name, pats in STANDARD_RULES:
+        if any(re.search(p, blob, re.I) for p in pats):
+            return name
+    return "CUSTOM"
+
+
+def virt_of_mac(mac: str) -> str:
+    """MAC OUI → nền tảng ảo hoá (rỗng nếu không khớp)."""
+    for raw in re.split(r"[;,\s]+", mac or ""):
+        key = raw.strip().lower().replace("-", ":")[:8]
+        if key in VIRT_OUI:
+            return VIRT_OUI[key]
+    return ""
+
+
+def parse_compliance_name(name: str, standard: str = "") -> tuple[str, str, str]:
+    """Bóc (mã, cấp độ, tiêu đề) theo từng chuẩn.
+
+    TCVN/nội bộ : 'LNX-AUTH-01 (Cấp độ 1) Chỉ tài khoản root có UID 0'
+    CIS         : '1.1.1 (L1) Ensure cramfs kernel module is not available'
+    STIG        : 'V-92967 (High) Configure ...'
+    """
+    name = (name or "").strip()
+    if not name:
+        return "", "", ""
+    order = [standard] if standard else []
+    order += [s for s in ("TCVN", "CIS", "STIG") if s != standard]
+    for std in order:
+        rx = {"CIS": CIS_ID_RE, "STIG": STIG_ID_RE}.get(std, CODE_RE)
+        m = rx.match(name)
+        if not m:
+            continue
+        code = m.group(1)
+        rest = name[len(code):].strip()
+        cap = ""
+        mc = re.match(r"^\(([^)]*)\)\s*(.*)$", rest)
+        if mc:
+            cap, rest = mc.group(1).strip(), mc.group(2).strip()
+        return code, cap, rest.strip()
+    return "", "", name
 
 
 # ---------------------------------------------------------------- main parse
@@ -288,7 +371,10 @@ def parse_file(path: str | Path, counters: dict | None = None) -> list[Host]:
                             cur.end = v
                         elif k == "cpe" or re.fullmatch(r"cpe-\d+", k):
                             cur.cpes.append(v)
-                cur.os_family = _os_family(cur.os, cur.cpes)
+                        elif k == "system-type":
+                            cur.system_type = cur.system_type or v
+                cur.os_family = _os_family(cur.os, cur.cpes, cur.system_type)
+                cur.virt_hint = cur.virt_hint or virt_of_mac(cur.mac)
                 hosts.append(cur)
                 cur = None
             el.clear()
@@ -299,16 +385,32 @@ def parse_file(path: str | Path, counters: dict | None = None) -> list[Host]:
             if is_comp:
                 c["compliance"] += 1
                 name = _txt(el, "compliance-check-name")
-                code, cap, text = parse_compliance_name(name)
+                af = _txt(el, "compliance-audit-file")
+                bn = _txt(el, "compliance-benchmark-name")
+                std = detect_standard(af, bn)
+                if not std:
+                    if CIS_ID_RE.match(name or ""):
+                        std = "CIS"
+                    elif STIG_ID_RE.match(name or ""):
+                        std = "STIG"
+                code, cap, text = parse_compliance_name(name, std)
                 if not code:
-                    if PREAMBLE_RE.match(name or ""):
+                    cid = _txt(el, "compliance-check-id")
+                    if PREAMBLE_RE.match(name or "") or UUID_RE.match(name or ""):
                         c["preamble"] += 1
+                        el.clear()
+                        continue
+                    if cid:
+                        # item có kết quả thật nhưng tên không theo mẫu → giữ lại, đếm QA
+                        code, cap, text = cid, "", name
+                        c["no_code"] = c.get("no_code", 0) + 1
                     else:
                         c["preamble"] += 1
-                    el.clear()
-                    continue
+                        el.clear()
+                        continue
                 a = Audit(
                     code=code, check_name=name, text=text, cap_do=cap,
+                    standard=std,
                     result=_txt(el, "compliance-result").upper(),
                     actual_value=_txt(el, "compliance-actual-value"),
                     policy_value=_txt(el, "compliance-policy-value"),
@@ -320,6 +422,7 @@ def parse_file(path: str | Path, counters: dict | None = None) -> list[Host]:
                     audit_file=_txt(el, "compliance-audit-file"),
                     error=_txt(el, "compliance-error"),
                     host_ip=cur.ip,
+                    see_also=_all(el, "compliance-see-also"),
                 )
                 cur.audits.append(a)
                 c["audit_rows"] += 1
@@ -415,12 +518,42 @@ def parse_paths(paths: list[str | Path]) -> ScanResult:
                 tgt.mac = tgt.mac or h.mac
                 tgt.credentialed = tgt.credentialed or h.credentialed
                 tgt.cpes.extend(h.cpes)
+                tgt.system_type = tgt.system_type or h.system_type
+                tgt.virt_hint = tgt.virt_hint or h.virt_hint
             else:
                 merged[key] = h
                 order.append(key)
+    for h in merged.values():
+        _fill_host_meta(h)
     return ScanResult(hosts=[merged[k] for k in order],
                       counters=counters,
                       files=[str(f) for f in files])
+
+
+def _fill_host_meta(h: Host) -> None:
+    """Sau khi gộp nhiều .nessus: chốt standard / benchmark / virt từ dữ liệu thật."""
+    if not h.audits:
+        return
+    stds: list[str] = []
+    for a in h.audits:
+        if a.standard and a.standard not in stds:
+            stds.append(a.standard)
+    h.standard = "/".join(stds)
+    for a in h.audits:
+        if a.benchmark:
+            h.benchmark_name = h.benchmark_name or a.benchmark
+            h.benchmark_version = h.benchmark_version or a.benchmark_version
+    # KHÔNG lấy tên file .audit làm tên tiêu chuẩn (đó là tên file, không phải benchmark).
+    # Thiếu benchmark-name → để trống, Master sẽ tô vàng "[Cần điền …]".
+    if not h.virt_hint:
+        for v in h.vulns:
+            blob = f"{v.plugin_name} {v.plugin_family}".lower()
+            if "vmware" in blob or "esxi" in blob:
+                h.virt_hint = "VMware"
+                break
+            if "hyper-v" in blob or "hyperv" in blob:
+                h.virt_hint = "Hyper-V"
+                break
 
 
 def dedup_vulns(hosts: list[Host]) -> tuple[list[dict], dict]:
