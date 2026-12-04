@@ -1,7 +1,7 @@
 {
-  "_comment": "Cấu hình đồng nhất cho ncs_report.py — sửa file này thay vì sửa code. Mọi khoá đều tuỳ chọn; thiếu thì dùng mặc định trong ncs/config.py.",
+  "_comment": "Cấu hình đồng nhất cho toolkit — sửa file này thay vì sửa code. Mọi khoá đều tuỳ chọn; thiếu thì dùng mặc định trong src/config.py. fallback_zone rỗng = KHÔNG đoán vùng mạng (Exposure để trống + vàng cho người review).",
   "risk": {
-    "fallback_zone": "LAN",
+    "fallback_zone": "",
     "cvss_version": "3.1",
     "cvss_thresholds": {
       "critical": 9.0,

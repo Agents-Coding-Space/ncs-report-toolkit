@@ -19,7 +19,7 @@ DEFAULT_PATH = ROOT / "Assets" / "config" / "ncs_config.json"
 
 DEFAULTS: dict = {
     "risk": {
-        "fallback_zone": "LAN",
+        "fallback_zone": "",
         # "3.1" (mặc định, công thức Impact v3.1) hoặc "3.0" (khớp điểm Nessus cũ)
         "cvss_version": "3.1",
         "cvss_thresholds": {"critical": 9.0, "high": 7.0, "medium": 4.0},
@@ -82,7 +82,7 @@ DEFAULTS: dict = {
         "protect": True,
     },
     # Ghi đè nhận diện sản phẩm / loại xử lý / giao thức khi heuristic sai.
-    # Khoá là chuỗi; rỗng = dùng thuật toán tự động trong ncs/grouping.py.
+    # Khoá là chuỗi; rỗng = dùng thuật toán tự động trong src/grouping.py.
     "overrides": {
         # "vendor|product" → tên hiển thị đẹp (chỉ làm đẹp, KHÔNG dùng để detect)
         "cpe_brand": {},

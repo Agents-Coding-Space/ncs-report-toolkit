@@ -18,7 +18,7 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from .theme import (BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
-                    RESULT_VI, SEV_FILL, SEV_FONT, WHITE, AL, clip)
+                    RESULT_VI, SEV_FILL, SEV_FONT, WHITE, AL, clip, need, YELLOW)
 from . import master_input
 
 SURVEY_SHEETS = ["0. Mô tả", "1. Thông tin khách hàng", "2. Danh mục tài sản",
@@ -36,6 +36,7 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
     rows = ctx["rows"]
     checklist = ctx["checklist"]
     assets_override = ctx.get("assets") or {}
+    benchmark = ((ctx.get("meta") or {}).get("benchmark") or "").strip()
 
     backup = None
     if out_path.exists():
@@ -64,8 +65,8 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
     matched = _reconcile(ws_asset, hosts, declared)
     _write_asset_ids(ws_asset, declared)
 
-    _build_va_sheet(wb.create_sheet("VA"), hosts, rows, groups)
-    _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist)
+    _build_va_sheet(wb.create_sheet("VA"), hosts, rows, groups, benchmark)
+    _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist, benchmark)
     _build_failed_sheet(wb.create_sheet("Audit_Failed_Detail"), hosts, checklist)
     _build_grouped_sheet(wb.create_sheet("VA_Grouped"), groups)
 
@@ -139,7 +140,7 @@ VA_HDR = ["STT", "Hostname", "IP", "MAC", "Hệ điều hành & phiên bản",
 VA_SUB = [None] * 6 + ["Nghiêm trọng", "Cao", "Trung bình", "Thấp", "Thông tin"]
 
 
-def _build_va_sheet(ws, hosts, rows, groups=()):
+def _build_va_sheet(ws, hosts, rows, groups=(), benchmark=""):
     for c, h in enumerate(VA_HDR, 1):
         if h:
             cell = ws.cell(1, c, h)
@@ -168,7 +169,8 @@ def _build_va_sheet(ws, hosts, rows, groups=()):
         # đếm theo NHÓM nguyên nhân (khớp mục 4.1 của DOCX + sheet 'Thông tin chung'),
         # dùng mức đã review (report_level) — không dùng severity gốc của Nessus.
         gc = Counter(_level(g) for g in groups if h.ip in (g.get("hosts") or []))
-        vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—", "TCVN 11930:2017",
+        vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—",
+                benchmark or need("Tiêu chuẩn đánh giá"),
                 gc.get("Nghiêm trọng", 0), gc.get("Cao", 0), gc.get("Trung bình", 0),
                 gc.get("Thấp", 0), gc.get("Thông tin", 0)]
         for c, v in enumerate(vals, 1):
@@ -176,6 +178,8 @@ def _build_va_sheet(ws, hosts, rows, groups=()):
             cell.font = F(11)
             cell.border = BORDER
             cell.alignment = AL("left" if c in (2, 5, 6) else "center", "center")
+        if not benchmark:
+            ws.cell(r, 6).fill = P(YELLOW)
         _fit_row(ws, r, widths)
     ws.freeze_panes = "A3"
     ws.sheet_view.showGridLines = False
@@ -188,7 +192,7 @@ AUDIT_HDR = ["STT", "Hostname", "IP", "MAC", "Hệ điều hành & phiên bản"
 AUDIT_SUB = [None] * 6 + ["Pass", "Failed", "N/A", "Chưa đánh giá"]
 
 
-def _build_audit_sheet(ws, hosts, checklist):
+def _build_audit_sheet(ws, hosts, checklist, benchmark=""):
     for c, h in enumerate(AUDIT_HDR, 1):
         if h:
             cell = ws.cell(1, c, h)
@@ -215,7 +219,8 @@ def _build_audit_sheet(ws, hosts, checklist):
     for i, h in enumerate(hosts):
         r = 3 + i
         res = Counter(a.result for a in h.audits)
-        vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—", "TCVN 11930:2017",
+        vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—",
+                benchmark or need("Tiêu chuẩn đánh giá"),
                 res.get("PASSED", 0), res.get("FAILED", 0) + res.get("ERROR", 0),
                 res.get("N/A", 0), res.get("WARNING", 0) + res.get("", 0)]
         for c, v in enumerate(vals, 1):
@@ -223,6 +228,8 @@ def _build_audit_sheet(ws, hosts, checklist):
             cell.font = F(11)
             cell.border = BORDER
             cell.alignment = AL("left" if c in (2, 5, 6) else "center", "center")
+        if not benchmark:
+            ws.cell(r, 6).fill = P(YELLOW)
         _fit_row(ws, r, widths)
     ws.freeze_panes = "A3"
     ws.sheet_view.showGridLines = False

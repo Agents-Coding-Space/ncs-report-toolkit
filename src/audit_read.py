@@ -1,0 +1,137 @@
+"""Đọc ngược sheet `Checklist` trong <Hostname>-<IP>_Audit.xlsx.
+
+Mục đích: người dùng có thể thêm dòng / thêm nhóm tiêu chí ngay trong file Audit
+của từng máy; bước 2 (generate_report) đọc lại để Master + DOCX phản ánh đúng
+những gì đã review — không cần chạy lại bước 1.
+
+Trả về danh sách bản ghi phẳng:
+    {code, group, title, criteria, risk, method, recommend, reference,
+     result, evidence, note, n}
+`result` là nhãn tiếng Việt đúng như trong file (`Đạt`, `Không đạt`, …).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from openpyxl import load_workbook
+
+SHEET = "Checklist"
+HDR_ROW = 6
+COLS = {
+    "code": "Mã kiểm tra",
+    "group": "Nhóm",
+    "title": "Hạng mục kiểm tra",
+    "criteria": "Tiêu chí đạt (khuyến nghị)",
+    "risk": "Mức độ rủi ro",
+    "method": "Cách thức đánh giá",
+    "recommend": "Khuyến nghị khắc phục",
+    "reference": "Tham chiếu",
+    "result": "Kết quả",
+    "evidence": "Bằng chứng",
+    "note": "Ghi chú",
+    "n": "Số sub-control",
+}
+
+
+def _header_map(ws, row: int = HDR_ROW) -> dict[str, int]:
+    out = {}
+    for c in range(1, ws.max_column + 1):
+        name = ws.cell(row, c).value
+        if isinstance(name, str) and name.strip():
+            out.setdefault(name.strip(), c)
+    return out
+
+
+def read(path: str | Path) -> dict:
+    """Trả {rows: [...], warn: [...]}."""
+    path = Path(path)
+    warn: list[str] = []
+    if not path.exists():
+        return {"rows": [], "warn": [f"không thấy {path.name}"]}
+    try:
+        wb = load_workbook(str(path), data_only=True)
+    except Exception as exc:
+        return {"rows": [], "warn": [f"không đọc được {path.name}: {exc}"]}
+    if SHEET not in wb.sheetnames:
+        wb.close()
+        return {"rows": [], "warn": [f"{path.name}: thiếu sheet '{SHEET}'"]}
+
+    ws = wb[SHEET]
+    hdr = _header_map(ws)
+    cmap = {k: hdr.get(name) for k, name in COLS.items()}
+    if not cmap.get("code"):
+        wb.close()
+        return {"rows": [], "warn": [f"{path.name}: thiếu cột 'Mã kiểm tra'"]}
+
+    rows: list[dict] = []
+    for r in range(HDR_ROW + 1, ws.max_row + 1):
+        code = ws.cell(r, cmap["code"]).value
+        if not code or not str(code).strip():
+            continue
+        rec = {}
+        for key, col in cmap.items():
+            if not col:
+                rec[key] = "" if key != "n" else 0
+                continue
+            val = ws.cell(r, col).value
+            if key == "n":
+                try:
+                    rec[key] = int(val or 0)
+                except (TypeError, ValueError):
+                    rec[key] = 0
+            else:
+                rec[key] = str(val).strip() if val is not None else ""
+        rec["code"] = str(rec["code"]).strip()
+        rows.append(rec)
+    wb.close()
+    if not rows:
+        warn.append(f"{path.name}: sheet Checklist không có dòng dữ liệu")
+    return {"rows": rows, "warn": warn}
+
+
+def apply_to_audits(host, rows: list[dict]) -> int:
+    """Ghi đè Kết quả/Bằng chứng/Ghi chú của host từ các dòng đã review.
+
+    Khớp theo `code`; mã không có trong .nessus vẫn được thêm (người dùng tự đánh
+    giá thủ công) dưới dạng Audit tổng hợp. Trả về số dòng đã áp.
+    """
+    from .nessus import Audit
+
+    by_code: dict[str, list] = {}
+    for a in host.audits:
+        by_code.setdefault(a.code, []).append(a)
+
+    n = 0
+    for rec in rows:
+        code = rec.get("code") or ""
+        if not code:
+            continue
+        items = by_code.get(code)
+        if items:
+            # nhiều sub-control → chỉ cập nhật dòng đầu, giữ nguyên phần còn lại
+            items[0].result = _to_result(rec.get("result"))
+            if rec.get("evidence"):
+                items[0].actual_value = rec["evidence"]
+            n += 1
+        else:
+            host.audits.append(Audit(
+                code=code, check_name=rec.get("title") or code,
+                text=rec.get("title") or "", result=_to_result(rec.get("result")),
+                actual_value=rec.get("evidence") or "", info=rec.get("note") or "",
+                host_ip=host.ip))
+            by_code[code] = [host.audits[-1]]
+            n += 1
+    return n
+
+
+_RESULT_MAP = {
+    "đạt": "PASSED", "pass": "PASSED", "passed": "PASSED",
+    "không đạt": "FAILED", "fail": "FAILED", "failed": "FAILED",
+    "không áp dụng": "N/A", "n/a": "N/A", "na": "N/A",
+    "cần kiểm tra thủ công": "WARNING", "warning": "WARNING",
+    "lỗi thực thi": "ERROR", "error": "ERROR",
+}
+
+
+def _to_result(label: str) -> str:
+    return _RESULT_MAP.get((label or "").strip().lower(), "")

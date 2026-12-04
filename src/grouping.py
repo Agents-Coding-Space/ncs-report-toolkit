@@ -415,87 +415,110 @@ def build_groups(rows: list[dict]) -> tuple[list[dict], dict]:
         _, _, key = group_key(r)
         buckets[key].append(r)
 
-    groups = []
-    for key, members in buckets.items():
-        prod, act, _ = group_key(members[0])
-        counts = {SEV_CRIT: 0, SEV_HIGH: 0, SEV_MED: 0, SEV_LOW: 0}
-        for m in members:
-            sev = SEV_INT.get(int(m.get("severity") or 0), "Thông tin")
-            if sev in counts:
-                counts[sev] += 1
-        sev_max = min((SEV_INT.get(int(m.get("severity") or 0), "Thông tin")
-                       for m in members), key=lambda s: SEV_ORDER.get(s, 9))
-        # Mức độ (báo cáo) = MAX của Rủi ro thực tế trong nhóm (bỏ dòng ⚠ nhập tay / chưa có Exposure)
-        rep = [m.get("report_level") for m in members
-               if m.get("report_level") and not m.get("manual")]
-        rep_max = min(rep, key=lambda s: SEV_ORDER.get(s, 9)) if rep else ""
-        best = max(members, key=lambda m: (m.get("cvss3") or m.get("cvss2") or -1))
-        cvss_max = best.get("cvss3") or best.get("cvss2") or None
-        # phiên bản CVSS thực tế của vector sinh ra điểm cao nhất (3.0 / 3.1)
-        cvss_version = cvss.version_of(
-            best.get("cvss3_vector") or best.get("cvss3_temporal_vector") or "") or ""
-        cves, n_cve = _top_cves(members)
-        mskb, n_kb = _uniq_join([k for m in members for k in (m.get("mskb") or [])], 8)
-        sols, n_sol = _uniq_join([m.get("solution") for m in members], 4)
-        names, n_name = _uniq_join([m.get("plugin_name") for m in members], 4)
-        host_ips = sorted({m["host"].ip for m in members})
-        host_names = sorted({m["host"].label for m in members})
-        ports = compress_ports([p for m in members for p in (m.get("ports") or [])])
-        svcs, _ = _uniq_join([s for m in members for s in (m.get("svcs") or [])], 6)
-        os_list, _ = _uniq_join([m["host"].os for m in members], 4)
-        scans, _ = _uniq_join([m["host"].scan_name for m in members], 3)
-        dates, _ = _uniq_join([(m["host"].end or "")[:10] for m in members], 3)
+    groups = [_make_group(key, members) for key, members in buckets.items()]
+    _sort_and_code(groups)
+    counters = zero_miss_check(rows, groups)
+    return groups, counters
 
-        n = len(members)
-        parts = []
-        for label, cnt in ((SEV_CRIT, counts[SEV_CRIT]), (SEV_HIGH, counts[SEV_HIGH]),
-                           (SEV_MED, counts[SEV_MED]), (SEV_LOW, counts[SEV_LOW])):
-            if cnt:
-                parts.append(f"{cnt} {label}")
-        breakdown = f"{n} phát hiện ({', '.join(parts)})"
-        if cvss_max:
-            breakdown += f" — CVSS cao nhất: {cvss_max:.1f}"
 
-        title = f"{prod} — {ACTION_LABEL[act]}"
-        if act == "Patch":
-            title = f"{prod} — Thiếu bản vá / phiên bản lỗi thời"
+def project_groups(groups: list[dict], rows: list[dict]) -> list[dict]:
+    """Lọc nhóm theo 1 tập dòng (vd: 1 host) nhưng GIỮ NGUYÊN mã MC-xx.
 
-        groups.append({
-            "key": key, "product": prod, "action": act,
-            "title": title, "breakdown": breakdown,
-            "severity": sev_max,                  # MAX severity gốc Nessus (cột C sheet nhóm)
-            "raw_severity": sev_max,               # alias để đối soát
-            "cvss_max": cvss_max,
-            "cvss_version": cvss_version,   # để nhãn card MC-xx ghi đúng v3.0 / v3.1
-            "report_level": rep_max,               # mức đã review (cột D + DOCX)
-            "n_crit": counts[SEV_CRIT], "n_high": counts[SEV_HIGH],
-            "n_med": counts[SEV_MED], "n_low": counts[SEV_LOW],
-            "n_vulns": len({m["plugin_id"] for m in members}),
-            "n_instances": n,
-            "hosts": host_ips, "host_names": host_names,
-            "n_hosts": len(host_ips),
-            "cves": cves, "n_cve": n_cve,
-            "mskb": mskb or "—", "n_kb": n_kb,
-            "os_list": os_list or "—",
-            "plugin_names": names, "n_plugin": n_name,
-            "ports": ports or "—", "svcs": svcs or "—",
-            "solutions": sols or "—", "n_solution": n_sol,
-            "scans": scans or "—", "dates": dates or "—",
-            "members": members,
-            "cwe": sorted({c for m in members for c in (m.get("cwe") or [])}),
-            "kev": any(m.get("kev") for m in members),
-            "synopsis": (members[0].get("synopsis") or ""),
-            "description": (members[0].get("description") or ""),
-        })
+    Dùng cho output theo từng máy: cùng một lỗ hổng gốc ở nhiều máy phải cùng mã.
+    """
+    keep = {id(r) for r in rows}
+    out = []
+    for g in groups:
+        members = [m for m in g["members"] if id(m) in keep]
+        if not members:
+            continue
+        ng = _make_group(g["key"], members)
+        ng["code"] = g["code"]
+        out.append(ng)
+    return out
 
+
+def _make_group(key: str, members: list[dict]) -> dict:
+    """Dựng 1 nhóm từ danh sách dòng thành viên (chưa gán mã)."""
+    prod, act, _ = group_key(members[0])
+    counts = {SEV_CRIT: 0, SEV_HIGH: 0, SEV_MED: 0, SEV_LOW: 0}
+    for m in members:
+        sev = SEV_INT.get(int(m.get("severity") or 0), "Thông tin")
+        if sev in counts:
+            counts[sev] += 1
+    sev_max = min((SEV_INT.get(int(m.get("severity") or 0), "Thông tin")
+                   for m in members), key=lambda s: SEV_ORDER.get(s, 9))
+    # Mức độ (báo cáo) = MAX của Rủi ro thực tế trong nhóm (bỏ dòng ⚠ nhập tay / chưa có Exposure)
+    rep = [m.get("report_level") for m in members
+           if m.get("report_level") and not m.get("manual")]
+    rep_max = min(rep, key=lambda s: SEV_ORDER.get(s, 9)) if rep else ""
+    best = max(members, key=lambda m: (m.get("cvss3") or m.get("cvss2") or -1))
+    cvss_max = best.get("cvss3") or best.get("cvss2") or None
+    # phiên bản CVSS thực tế của vector sinh ra điểm cao nhất (3.0 / 3.1)
+    cvss_version = cvss.version_of(
+        best.get("cvss3_vector") or best.get("cvss3_temporal_vector") or "") or ""
+    cves, n_cve = _top_cves(members)
+    mskb, n_kb = _uniq_join([k for m in members for k in (m.get("mskb") or [])], 8)
+    sols, n_sol = _uniq_join([m.get("solution") for m in members], 4)
+    names, n_name = _uniq_join([m.get("plugin_name") for m in members], 4)
+    host_ips = sorted({m["host"].ip for m in members})
+    host_names = sorted({m["host"].label for m in members})
+    ports = compress_ports([p for m in members for p in (m.get("ports") or [])])
+    svcs, _ = _uniq_join([s for m in members for s in (m.get("svcs") or [])], 6)
+    os_list, _ = _uniq_join([m["host"].os for m in members], 4)
+    scans, _ = _uniq_join([m["host"].scan_name for m in members], 3)
+    dates, _ = _uniq_join([(m["host"].end or "")[:10] for m in members], 3)
+
+    n = len(members)
+    parts = []
+    for label, cnt in ((SEV_CRIT, counts[SEV_CRIT]), (SEV_HIGH, counts[SEV_HIGH]),
+                       (SEV_MED, counts[SEV_MED]), (SEV_LOW, counts[SEV_LOW])):
+        if cnt:
+            parts.append(f"{cnt} {label}")
+    breakdown = f"{n} phát hiện ({', '.join(parts)})"
+    if cvss_max:
+        breakdown += f" — CVSS cao nhất: {cvss_max:.1f}"
+
+    title = f"{prod} — {ACTION_LABEL[act]}"
+    if act == "Patch":
+        title = f"{prod} — Thiếu bản vá / phiên bản lỗi thời"
+
+    return {
+        "key": key, "product": prod, "action": act,
+        "title": title, "breakdown": breakdown,
+        "severity": sev_max,                  # MAX severity gốc Nessus (cột C sheet nhóm)
+        "raw_severity": sev_max,               # alias để đối soát
+        "cvss_max": cvss_max,
+        "cvss_version": cvss_version,   # để nhãn card MC-xx ghi đúng v3.0 / v3.1
+        "report_level": rep_max,               # mức đã review (cột D + DOCX)
+        "n_crit": counts[SEV_CRIT], "n_high": counts[SEV_HIGH],
+        "n_med": counts[SEV_MED], "n_low": counts[SEV_LOW],
+        "n_vulns": len({m["plugin_id"] for m in members}),
+        "n_instances": n,
+        "hosts": host_ips, "host_names": host_names,
+        "n_hosts": len(host_ips),
+        "cves": cves, "n_cve": n_cve,
+        "mskb": mskb or "—", "n_kb": n_kb,
+        "os_list": os_list or "—",
+        "plugin_names": names, "n_plugin": n_name,
+        "ports": ports or "—", "svcs": svcs or "—",
+        "solutions": sols or "—", "n_solution": n_sol,
+        "scans": scans or "—", "dates": dates or "—",
+        "members": members,
+        "cwe": sorted({c for m in members for c in (m.get("cwe") or [])}),
+        "kev": any(m.get("kev") for m in members),
+        "synopsis": (members[0].get("synopsis") or ""),
+        "description": (members[0].get("description") or ""),
+    }
+
+
+def _sort_and_code(groups: list[dict]) -> None:
+    """Sắp xếp theo mức độ rồi gán mã MC-01, MC-02, …"""
     groups.sort(key=lambda g: (SEV_ORDER.get(g.get("report_level") or g["severity"], 9),
                                SEV_ORDER.get(g["severity"], 9),
                                -float(g["cvss_max"] or 0), -g["n_instances"]))
     for i, g in enumerate(groups, 1):
         g["code"] = f"MC-{i:02d}"
-
-    counters = zero_miss_check(rows, groups)
-    return groups, counters
 
 
 def zero_miss_check(rows: list[dict], groups: list[dict]) -> dict:

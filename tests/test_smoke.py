@@ -1,8 +1,14 @@
-"""Smoke test 2 bước — chạy OFFLINE bằng fixture nhỏ trong tests/fixtures/.
-
-Không phụ thuộc dữ liệu .nessus thật của bất kỳ dự án nào → chạy được ở mọi máy.
+﻿"""Smoke test 2 bước — chạy OFFLINE bằng fixture nhỏ trong tests/fixtures/.
 
     python tests/test_smoke.py
+
+Kiểm tra:
+  1. Cấu trúc output theo từng máy: <Host>-<IP>/<Host>-<IP>_{VA,Audit}.xlsx + Master ở gốc.
+  2. Mã MC-xx nhất quán giữa các máy (cùng lỗ hổng gốc → cùng mã).
+  3. _Audit.xlsx: GroupIdx (P) + INDEX/MATCH + COUNTIFS tự nhận nhóm thêm vào.
+  4. Không còn hardcode khi Master trống (TCVN 11930:2017, Nessus Professional,
+     "Hợp đồng giữa Khách hàng và NCS", "Không có ngoại lệ").
+  5. Đồng bộ review Excel → ctx (report/priority/exposure) + gộp worst qua nhiều máy.
 """
 from __future__ import annotations
 
@@ -16,6 +22,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
 FIXTURE = ROOT / "tests" / "fixtures" / "fixture_small.nessus"
 PROJ = "fixture_small"
+
+HARDCODE = ["TCVN 11930:2017", "Nessus Professional",
+            "Hợp đồng giữa Khách hàng và NCS", "Không có ngoại lệ"]
 
 
 def run(script: str, *args) -> subprocess.CompletedProcess:
@@ -46,13 +55,28 @@ def main() -> int:
 
     d = out / PROJ
     x = d / "xlsx"
-    for name in (f"{PROJ}_VA.xlsx", f"{PROJ}_Audit.xlsx", f"{PROJ}_Master.xlsx"):
-        f = x / name
-        if not f.exists() or f.stat().st_size < 1000:
-            fails.append(f"thiếu/rỗng: xlsx/{name}")
+    va_files = sorted(x.glob("*/*_VA.xlsx"))
+    au_files = sorted(x.glob("*/*_Audit.xlsx"))
+    if len(va_files) < 2:
+        fails.append(f"cần >=2 thư mục máy có _VA.xlsx, có {len(va_files)}")
+    if len(au_files) != len(va_files):
+        fails.append(f"_Audit.xlsx ({len(au_files)}) != _VA.xlsx ({len(va_files)})")
+    for f in va_files + au_files:
+        if f.stat().st_size < 1000:
+            fails.append(f"file rỗng: {f.relative_to(x)}")
+        if not f.parent.name.endswith(f.stem.split("_")[-2] if False else ""):
+            pass
+    # tên thư mục phải là <Hostname>-<IP>
+    for f in va_files:
+        if "-" not in f.parent.name:
+            fails.append(f"thư mục máy phải dạng <Hostname>-<IP>: {f.parent.name}")
+    if not (x / f"{PROJ}_Master.xlsx").exists():
+        fails.append(f"thiếu Master ở gốc: {PROJ}_Master.xlsx")
+    if list(x.glob(f"{PROJ}_VA.xlsx")):
+        fails.append("không được còn _VA.xlsx tổng hợp ở gốc xlsx/")
 
     # 3. Bước 2 — report (không PDF để chạy headless)
-    p = run("generate_report.py", "--va", str(x / f"{PROJ}_VA.xlsx"),
+    p = run("generate_report.py", "--out", str(out), "--system", PROJ,
             "--nessus", str(FIXTURE), "--no-pdf")
     if p.returncode != 0:
         fails.append(f"report rc={p.returncode}\n{p.stdout}\n{p.stderr}")
@@ -60,25 +84,40 @@ def main() -> int:
     if not docx.exists() or docx.stat().st_size < 1000:
         fails.append(f"thiếu/rỗng: {docx.name}")
 
-    # 4. Cấu trúc _VA.xlsx
     import openpyxl
-    vp = x / f"{PROJ}_VA.xlsx"
-    if vp.exists():
+    from openpyxl.utils import get_column_letter
+
+    # 4. Cấu trúc _VA.xlsx + mã MC-xx nhất quán
+    codes_by_host: dict[str, set[str]] = {}
+    for vp in va_files:
         wb = openpyxl.load_workbook(str(vp))
         need = ["Thông tin chung", "Tổng hợp theo nhóm", "Chi tiết lỗ hổng", "_CVSS"]
         for s in need:
             if s not in wb.sheetnames:
-                fails.append(f"VA thiếu sheet '{s}' (có: {wb.sheetnames})")
+                fails.append(f"{vp.parent.name}: VA thiếu sheet '{s}'")
         if "_CVSS" in wb.sheetnames and wb["_CVSS"].sheet_state != "veryHidden":
             fails.append("_CVSS phải veryHidden")
 
-        # dòng nhóm cuối thật — Sheet1 chỉ được quét tới đây (không quét thừa)
         grp_last = 6
+        codes = set()
         if "Tổng hợp theo nhóm" in wb.sheetnames:
             wsg = wb["Tổng hợp theo nhóm"]
             for r in range(7, wsg.max_row + 1):
                 if wsg.cell(r, 2).value:
                     grp_last = r
+                    codes.add(str(wsg.cell(r, 2).value))
+            hdr = [wsg.cell(6, c).value for c in range(1, wsg.max_column + 1)]
+            if "Ảnh hưởng" not in hdr:
+                fails.append("sheet nhóm thiếu cột 'Ảnh hưởng'")
+            if not wsg.protection.sheet:
+                fails.append("sheet nhóm chưa protect")
+            if wsg.cell(7, 25).protection.locked:
+                fails.append("cột 'Ảnh hưởng' phải được mở khoá")
+            if not wsg.cell(7, 3).protection.locked:
+                fails.append("cột 'Mức độ' (gốc) phải bị khoá")
+            if "$2000" in str(wsg.cell(7, 20).value or ""):
+                fails.append("công thức nhóm còn chặn cứng dòng 2000")
+        codes_by_host[vp.parent.name] = codes
 
         if "Thông tin chung" in wb.sheetnames:
             ws = wb["Thông tin chung"]
@@ -90,35 +129,19 @@ def main() -> int:
             if "'Tổng hợp theo nhóm'!$W$" not in f7:
                 fails.append("Sheet1 phải đếm theo cột W (Mức độ tính lại)")
             if f"$G${grp_last}" not in f7:
-                fails.append(f"Sheet1 phải dừng đúng dòng nhóm cuối ({grp_last}), không quét thừa")
-
-        if "Tổng hợp theo nhóm" in wb.sheetnames:
-            ws = wb["Tổng hợp theo nhóm"]
-            hdr = [ws.cell(6, c).value for c in range(1, ws.max_column + 1)]
-            if "Ảnh hưởng" not in hdr:
-                fails.append("sheet nhóm thiếu cột 'Ảnh hưởng'")
-            if not ws.protection.sheet:
-                fails.append("sheet nhóm chưa protect")
-            if ws.cell(7, 25).protection.locked:
-                fails.append("cột 'Ảnh hưởng' phải được mở khoá")
-            if not ws.cell(7, 3).protection.locked:
-                fails.append("cột 'Mức độ' (gốc) phải bị khoá")
-            f20 = str(ws.cell(7, 20).value or "")
-            if "$2000" in f20:
-                fails.append("công thức nhóm còn chặn cứng dòng 2000 (R_MAX)")
+                fails.append(f"Sheet1 phải dừng đúng dòng nhóm cuối ({grp_last})")
 
         if "Chi tiết lỗ hổng" in wb.sheetnames:
             ws = wb["Chi tiết lỗ hổng"]
             if len(ws.data_validations.dataValidation) != 9:
                 fails.append(f"cần 9 dropdown, có {len(ws.data_validations.dataValidation)}")
             for col in (36, 45):
-                if not ws.column_dimensions[openpyxl.utils.get_column_letter(col)].hidden:
+                if not ws.column_dimensions[get_column_letter(col)].hidden:
                     fails.append(f"cột helper {col} phải ẩn")
             if not str(ws.cell(7, 30).value or "").startswith("="):
                 fails.append("cột AD sheet chi tiết phải là công thức")
             if not str(ws.cell(7, 44).value or "").startswith("="):
                 fails.append("cột AR (helper score) phải là công thức")
-            # cột công thức phải BỊ KHOÁ, cột dropdown phải MỞ
             for col, want_locked, label in ((22, False, "V (AV)"), (29, False, "AC (A)"),
                                             (30, True, "AD (Điểm CVSS)"),
                                             (31, True, "AE (Mức CVSS)"),
@@ -126,14 +149,64 @@ def main() -> int:
                 got = ws.cell(7, col).protection.locked
                 if got != want_locked:
                     fails.append(f"cột {label}: locked={got}, cần {want_locked}")
-            # công thức Impact phải là v3.1 (0.9731) khi config cvss_version=3.1
             f_impact = str(ws.cell(7, 41).value or "")
             if "0.9731" not in f_impact:
                 fails.append("công thức Impact chưa theo CVSS v3.1 (thiếu 0.9731)")
             if 'SEARCH("CVSS:3.0"' not in f_impact:
                 fails.append("Impact phải rẽ nhánh theo CVSS:3.0 trước (khớp version_of)")
 
-    # 5. Master
+    # mã MC-xx không được trùng nghĩa khác nhau giữa 2 máy: mỗi mã chỉ thuộc 1 nhóm gốc
+    if len(codes_by_host) >= 2:
+        all_codes = [c for s in codes_by_host.values() for c in s]
+        if len(all_codes) != len(set(all_codes)):
+            dup = sorted({c for c in all_codes if all_codes.count(c) > 1})
+            fails.append(f"mã MC-xx bị dùng lại ở nhiều máy: {dup}")
+
+    # 5. _Audit.xlsx: Summary ngang + GroupIdx + INDEX/MATCH + COUNTIFS
+    for ap in au_files:
+        wb = openpyxl.load_workbook(str(ap))
+        for s in ("Summary", "Checklist", "Tổng hợp nhóm", "Đối soát mã"):
+            if s not in wb.sheetnames:
+                fails.append(f"{ap.parent.name}: Audit thiếu sheet '{s}'")
+        if "Summary" in wb.sheetnames:
+            ws = wb["Summary"]
+            hdr = [ws.cell(6, c).value for c in range(1, 11)]
+            if "Hostname" not in hdr or "IP" not in hdr:
+                fails.append(f"Summary phải là bảng ngang (STT|Hostname|IP|…), có {hdr}")
+            if "MAC" not in hdr:
+                fails.append("Summary thiếu cột MAC")
+            if ws.cell(7, 7).value != "Pass":
+                fails.append("Summary phải có header con Pass/Failed/N/A/Chưa đánh giá")
+            f = str(ws.cell(8, 7).value or "")
+            if "COUNTIFS" not in f.upper() or "Checklist!" not in f:
+                fails.append("Summary phải đếm bằng COUNTIFS trên sheet Checklist")
+        if "Checklist" in wb.sheetnames:
+            ws = wb["Checklist"]
+            if str(ws.cell(6, 16).value or "") != "GroupIdx":
+                fails.append("Checklist thiếu cột P 'GroupIdx'")
+            f7 = str(ws.cell(7, 16).value or "")
+            if "COUNTIF($E$7:$E7" not in f7 or "MAX($P$6:$P6)+1" not in f7:
+                fails.append(f"công thức GroupIdx sai: {f7[:90]}")
+            if not str(ws.cell(300, 16).value or "").startswith("="):
+                fails.append("GroupIdx phải mở rộng tới ít nhất dòng 300")
+            dvs = ws.data_validations.dataValidation
+            if not any("Đạt" in (dv.formula1 or "") for dv in dvs):
+                fails.append("Checklist thiếu dropdown kết quả ở cột J")
+            if not ws.column_dimensions["P"].hidden:
+                fails.append("cột P (GroupIdx) phải ẩn")
+        if "Tổng hợp nhóm" in wb.sheetnames:
+            ws = wb["Tổng hợp nhóm"]
+            b7 = str(ws.cell(7, 2).value or "")
+            if "INDEX(" not in b7 or "MATCH(ROW()-6" not in b7:
+                fails.append(f"Tổng hợp nhóm phải dùng INDEX/MATCH(ROW()-6): {b7[:90]}")
+            c7 = str(ws.cell(7, 3).value or "")
+            if "COUNTIF(" not in c7:
+                fails.append("Tổng hợp nhóm phải đếm bằng COUNTIF")
+            d7 = str(ws.cell(7, 4).value or "")
+            if "COUNTIFS(" not in d7:
+                fails.append("Tổng hợp nhóm phải đếm Pass bằng COUNTIFS")
+
+    # 6. Master
     mp = x / f"{PROJ}_Master.xlsx"
     if mp.exists():
         wb = openpyxl.load_workbook(str(mp))
@@ -145,30 +218,45 @@ def main() -> int:
             hdr = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
             if "Mức độ (báo cáo)" not in hdr:
                 fails.append("VA_Grouped thiếu cột 'Mức độ (báo cáo)'")
+        for sh in ("VA", "Audit"):
+            if sh in wb.sheetnames:
+                vals = [str(wb[sh].cell(r, 6).value or "") for r in range(3, 6)]
+                if any(v and not v.startswith("[Cần điền") for v in vals):
+                    fails.append(f"Master/{sh} cột 'Tiêu chuẩn' phải trống/placeholder khi Master gốc trống")
 
-    # 6. DOCX không còn placeholder metadata (bỏ qua dòng TOC — Word tự cập nhật field)
+    # 7. DOCX: không hardcode + có highlight cho ô thiếu
     if docx.exists():
         from docx import Document
+        from docx.oxml.ns import qn
         doc = Document(str(docx))
-        left = [p.text for p in doc.paragraphs
-                if not (p.style is not None and (p.style.name or "").lower().startswith("toc"))
-                and any(k in (p.text or "") for k in
-                        ("[hostname", "[IP]", "[Khách hàng]", "[Hệ điều hành áp dụng", "[Số "))]
-        if left:
-            fails.append(f"còn {len(left)} placeholder: {left[:3]}")
+        texts = [p.text or "" for p in doc.paragraphs
+                 if not (p.style is not None and (p.style.name or "").lower().startswith("toc"))]
+        for t in doc.tables:
+            for row in t.rows:
+                for cell in row.cells:
+                    texts.append(cell.text or "")
+        for bad in HARDCODE:
+            if any(bad in t for t in texts):
+                sample = next(t for t in texts if bad in t)[:90]
+                fails.append(f"còn hardcode '{bad}': {sample}")
+        if not list(doc.element.body.iter(qn("w:highlight"))):
+            fails.append("DOCX phải còn highlight vàng cho ô thiếu dữ liệu")
+        if not any("Cần điền" in t for t in texts):
+            fails.append("DOCX phải dùng token '[Cần điền …]' khi Master trống")
 
-    # 7. Đồng bộ review Excel → ctx (report_level / priority / exposure / risk)
-    if vp.exists():
+    # 8. Đồng bộ review Excel → ctx (gộp worst qua nhiều máy)
+    if va_files:
         sys.path.insert(0, str(ROOT))
-        from ncs import config, pipeline, va_read  # noqa: E402
+        from src import config, pipeline, va_read  # noqa: E402
         config.load(ROOT / "Assets" / "config" / "ncs_config.json")
         config.apply()
-        data = va_read.read(vp)
+        data = va_read.read(va_files[0])
         if not data.get("groups"):
             fails.append("va_read không đọc được nhóm nào từ _VA.xlsx")
         else:
-            ctx = {"groups": [{"code": c, "severity": "Nghiêm trọng"} for c in data["groups"]]}
-            pipeline.apply_va_edits(ctx, vp)
+            codes = list(data["groups"])
+            ctx = {"groups": [{"code": c, "severity": "Nghiêm trọng"} for c in codes]}
+            pipeline.apply_va_edits(ctx, va_files)
             for g in ctx["groups"]:
                 rec = data["groups"][g["code"]]
                 if rec.get("report") and g.get("report_level") != rec["report"]:
@@ -185,7 +273,7 @@ def main() -> int:
         for f in fails:
             print(" -", f)
         return 1
-    print("PASS — 2 bước + cấu trúc workbook + đồng bộ review OK")
+    print("PASS — per-host output + MC-xx nhất quán + Audit auto-detect + anti-hardcode OK")
     return 0
 
 

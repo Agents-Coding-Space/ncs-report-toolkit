@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """BƯỚC 1 — Đọc .nessus → xuất Excel (VA / Audit / Master) để review.
 
 Chạy không tham số để chọn hệ thống bằng menu:
@@ -11,7 +11,8 @@ Hoặc chỉ định trực tiếp (dùng cho CI / chạy hàng loạt):
     python parse_nessus.py --system 1.DEMO_SYSTEM
     python parse_nessus.py --nessus "Evidence/.nessus/1.DEMO_SYSTEM" --name DEMO
 
-Đầu ra:  outputs/<TenHeThong>/xlsx/<TenHeThong>_{VA,Audit,Master}.xlsx
+Đầu ra:  outputs/<TenHeThong>/<Hostname>-<IP>/<Hostname>-<IP>_{VA,Audit}.xlsx
+         outputs/<TenHeThong>/<TenHeThong>_Master.xlsx
          (nếu thư mục đã tồn tại → tự tạo <TenHeThong>_v2, _v3, …)
 """
 from __future__ import annotations
@@ -26,8 +27,8 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from ncs import config, pipeline  # noqa: E402
-from ncs.menu import select  # noqa: E402
+from src import config, pipeline  # noqa: E402
+from src.menu import select  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -129,3 +130,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

@@ -12,7 +12,7 @@ Công thức (theo yêu cầu khách hàng):
   3. Mức độ (báo cáo) = Rủi ro thực tế; thiếu CVSS → nhập tay.
 
 Toàn bộ ma trận / zone_map / ngưỡng CVSS / ánh xạ ưu tiên đọc từ
-Assets/config/ncs_config.json (xem ncs/config.py) — sửa JSON, không sửa code.
+Assets/config/ncs_config.json (xem src/config.py) — sửa JSON, không sửa code.
 """
 from __future__ import annotations
 
@@ -75,12 +75,11 @@ def cvss_level(score: float | None) -> str:
     return ""
 
 
-def exposure_of(vector: str, zone: str, fallback: str = "LAN") -> tuple[str, str]:
+def exposure_of(vector: str, zone: str, fallback: str = "") -> tuple[str, str]:
     """Trả (exposure, lý do).
 
-    Chưa khai báo vùng mạng → dùng `fallback` và ghi rõ trong lý do là giá trị
-    tạm tính, để cột Exposure/Rủi ro không bị rỗng.
-    fallback="" → giữ nguyên hành vi cũ (để trống, không đoán).
+    Chưa khai báo vùng mạng và không có fallback → để trống, ghi rõ cần nhập tay.
+    fallback rỗng (mặc định) = KHÔNG đoán; chỉ dùng khi cấu hình chỉ định.
     """
     av = parse_av(vector)
     if av in ("L", "P"):
@@ -105,11 +104,11 @@ def risk_of(score: float | None, exposure: str) -> tuple[str, str]:
     return val, val
 
 
-def annotate(row: dict, zone: str, fallback: str = "LAN") -> dict:
+def annotate(row: dict, zone: str, fallback: str = "") -> dict:
     """Gắn exposure/risk/report/priority vào 1 dòng vuln (dict của nessus.dedup_vulns).
 
     Giữ nguyên điểm CVSS gốc của Nessus; nếu người dùng sửa vector trong Excel thì
-    `cvss_score` (điểm tính lại) được dùng để tính lại mức — xem ncs/build_va.py.
+    `cvss_score` (điểm tính lại) được dùng để tính lại mức — xem src/build_va.py.
     """
     score = row.get("cvss3") or row.get("cvss2")
     vector = row.get("cvss3_vector") or row.get("cvss2_vector") or ""

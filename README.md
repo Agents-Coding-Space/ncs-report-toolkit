@@ -3,9 +3,10 @@
 `.nessus` + Checklist Excel → **VA / Audit / Master (xlsx)** → review trên Excel → **DOCX + PDF**.
 
 ```text
-inputs/ ──① parse_nessus.py──▶ outputs/<HT>/xlsx/*.xlsx
-                                     │  (Excel: dropdown + cột Ảnh hưởng + Ctrl+S)
-                              ──② generate_report.py──▶ outputs/<HT>/<HT>_Report.docx|pdf
+inputs/ ──① parse_nessus.py──▶ outputs/<HT>/xlsx/<Host>-<IP>/<Host>-<IP>_{VA,Audit}.xlsx
+                               outputs/<HT>/xlsx/<HT>_Master.xlsx
+                                        │  (Excel: dropdown + cột Ảnh hưởng + Ctrl+S)
+                                 ──② generate_report.py──▶ outputs/<HT>/<HT>_Report.docx|pdf
 ```
 
 Hai bước tách rời để **không ghi đè** phần đã review tay.
@@ -28,21 +29,50 @@ python parse_nessus.py --nessus "D:\scan\abc.nessus" --name DEMO
 python parse_nessus.py --all --qa-only                # chỉ in đối soát, không ghi file
 ```
 
-Ra `outputs/<HT>/xlsx/<HT>_{VA,Audit,Master}.xlsx`. Thư mục đã có → tự tạo `_v2`, `_v3`… (`--overwrite` để ghi đè).
+Kết quả — **mỗi máy một thư mục**, mã nhóm `MC-xx` đánh **một lần trên toàn hệ thống** nên giống nhau ở mọi file:
+
+```text
+outputs/1.DEMO_SYSTEM/
+├── xlsx/
+│   ├── WEB-01-192.0.2.10/
+│   │   ├── WEB-01-192.0.2.10_VA.xlsx
+│   │   └── WEB-01-192.0.2.10_Audit.xlsx
+│   ├── APP-01-192.0.2.20/ ...
+│   └── 1.DEMO_SYSTEM_Master.xlsx
+└── (bước 2 ghi Report.docx / .pdf tại đây)
+```
+
+Tên thư mục = `<Hostname>-<IP>`; thiếu hostname → chỉ `IP`; ký tự `\/:*?"<>|` → `_`.
+Thư mục đã có → tự tạo `_v2`, `_v3`… (`--overwrite` để ghi đè).
 
 ## Bước 2 — Sinh báo cáo
 
-Mở `<HT>_VA.xlsx` → chỉnh dropdown CVSS/Exposure, nhập cột **Ảnh hưởng** → **Ctrl+S**, rồi:
+Mở từng `<Host>-<IP>_VA.xlsx` → chỉnh dropdown CVSS/Exposure, nhập cột **Ảnh hưởng** → **Ctrl+S**.
+Mở `<Host>-<IP>_Audit.xlsx` → chọn kết quả cột **J** (`Đạt` / `Không đạt` / …) → **Ctrl+S**. Rồi:
 
 ```bash
 python generate_report.py                             # menu
 python generate_report.py --system 1.DEMO_SYSTEM
-python generate_report.py --va "outputs/X/xlsx/X_VA.xlsx" --no-pdf
+python generate_report.py --va "outputs/X/xlsx/H-IP/H-IP_VA.xlsx" --no-pdf
 ```
 
 Ra `outputs/<HT>/<HT>_Report.docx` + `.pdf`, đồng thời đồng bộ lại `Master.xlsx`.
 
+Nhiều máy → bước 2 gộp lại theo **mức xấu nhất** (điểm max / Exposure xấu nhất / rủi ro xấu nhất / ưu tiên xấu nhất); `Ảnh hưởng` khác nhau giữa các máy sẽ được ghép tiền tố `[Hostname]`.
+
 Chưa mở Excel/Ctrl+S → script in `[WARN]` rồi **tự tính lại bằng Python** từ 8 cột vector, vẫn xuất báo cáo.
+
+## Thiếu dữ liệu = để trống + tô vàng
+
+Script **không bịa** nội dung. Thiếu input → token `[Cần điền <nhãn>]` + **highlight vàng** (Excel `FFFFF2CC`, Word `w:highlight=yellow`).
+
+| Thiếu | Kết quả |
+|---|---|
+| Metadata Master (khách hàng, hợp đồng, nhân sự…) | `[Cần điền …]` + vàng trong DOCX |
+| `Ảnh hưởng` chưa nhập | ô trống + vàng, card MC-xx không có đoạn Ảnh hưởng |
+| `Khuyến nghị` Nessus rỗng | ô trống + vàng (không có câu khuyến nghị mặc định) |
+| Vùng mạng chưa khai báo | Exposure/Rủi ro trống + vàng, không mặc định `LAN` |
+| Tiêu chuẩn đánh giá chưa khai báo | `[Cần điền Tiêu chuẩn đánh giá]` + vàng |
 
 ## `_VA.xlsx` — 4 sheet
 
@@ -52,8 +82,6 @@ Chưa mở Excel/Ctrl+S → script in `[WARN]` rồi **tự tính lại bằng P
 | `Tổng hợp theo nhóm` | 1 dòng / nhóm `MC-xx`; cột 20–24 công thức; cột 25 `Ảnh hưởng` **người dùng nhập** |
 | `Chi tiết lỗ hổng` | 1 dòng / (host, plugin): A–U gốc (khoá) · V–AC 8 metric CVSS (dropdown) · AD–AE điểm/mức (công thức, khoá) · AF Exposure (dropdown) · AG–AI rủi ro / mức báo cáo / ưu tiên |
 | `_CVSS` | `veryHidden` — hệ số, ngưỡng, ma trận `Mức CVSS × Exposure`, bảng ưu tiên |
-
-Bật lại 2 sheet cũ (`Dữ liệu gốc Nessus`, `Đối soát dữ liệu`): `"va": {"extra_sheets": true}`.
 
 **Công thức Excel thuần** (không VBA) — đổi dropdown là điểm/mức/ưu tiên nhảy ngay:
 
@@ -66,8 +94,18 @@ AI Ưu tiên         INDEX/MATCH P1..P4
 ```
 
 Impact tự chọn v3.0 / v3.1 theo tiền tố vector cột M → khớp `cvss.version_of()`.
+Khoá sheet (không mật khẩu): mở `V7:AC<last>` + `AF7:AF<last>`; AD/AE luôn khoá. Tắt: `"va": {"protect": false}`.
 
-Khoá sheet (không mật khẩu): mở `V7:AC<last>` + `AF7:AF<last>` + `Y7:Y<last>`; AD/AE luôn khoá. Tắt: `"va": {"protect": false}`.
+## `_Audit.xlsx` — 4 sheet
+
+| Sheet | Nội dung |
+|---|---|
+| `Summary` | Bảng **ngang** 1 dòng / máy: `STT · Hostname · IP · MAC · HĐH & phiên bản · Tiêu chuẩn · Pass · Failed · N/A · Chưa đánh giá`; số liệu là `COUNTIFS` trên `Checklist` (không phải số tĩnh) |
+| `Checklist` | Cột **J** dropdown kết quả; cột **P** ẩn `GroupIdx` tự đánh số nhóm mới |
+| `Tổng hợp nhóm` | `INDEX/MATCH` theo `GroupIdx` + `COUNTIFS` → **thêm nhóm mới là tự hiện**, không cần sửa công thức |
+| `Đối soát mã` | Mã checklist có / không có trong `.nessus` |
+
+Thêm dòng vào `Checklist` (cột P đã kéo sẵn tới `max(last_row+100, 300)`) → chạy lại bước 2, `Summary` và `Tổng hợp nhóm` tự cập nhật. Tắt đọc ngược: `--no-audit-read`.
 
 ## Nhập tay ở đâu
 
@@ -75,11 +113,11 @@ Khoá sheet (không mật khẩu): mở `V7:AC<last>` + `AF7:AF<last>` + `Y7:Y<l
 |---|---|---|
 | `Assets/Master.xlsx` | `1. Thông tin khách hàng` cột B từ dòng 4 | Khách hàng, hệ thống, hợp đồng, nhân sự |
 | `Assets/Master.xlsx` | `2. Danh mục tài sản` dòng 7+, cột A–O | IP, hostname, vai trò, vùng mạng (cột K), owner |
-| `<HT>_VA.xlsx` | `Tổng hợp theo nhóm` cột `Ảnh hưởng` | Nội dung mục "Ảnh hưởng" của card MC-xx |
-| `<HT>_VA.xlsx` | `Chi tiết lỗ hổng` V–AC + AF | Chỉnh metric CVSS + Exposure theo bối cảnh |
+| `<Host>-<IP>_VA.xlsx` | `Tổng hợp theo nhóm` cột `Ảnh hưởng` | Nội dung mục "Ảnh hưởng" của card MC-xx |
+| `<Host>-<IP>_VA.xlsx` | `Chi tiết lỗ hổng` V–AC + AF | Chỉnh metric CVSS + Exposure theo bối cảnh |
+| `<Host>-<IP>_Audit.xlsx` | `Checklist` cột J | Kết quả từng tiêu chí |
 
-`Master.xlsx` **chỉ đọc**. Thiếu input → `[WARN]`, vẫn chạy, ô để trống.
-`Ảnh hưởng` trống → theo `impact.fallback`: `"placeholder"` (in `[Ảnh hưởng tới máy chủ....]`) hoặc `"blank"`.
+`Assets/Master.xlsx` **chỉ đọc**. Thiếu input → `[WARN]`, vẫn chạy, ô để trống + vàng.
 
 ## Tham số
 
@@ -102,11 +140,11 @@ Khoá sheet (không mật khẩu): mở `V7:AC<last>` + `AF7:AF<last>` + `Y7:Y<l
 | Tham số | Ý nghĩa |
 |---|---|
 | `--out DIR` | Thư mục chứa kết quả parse (mặc định `outputs/`) |
-| `--va XLSX` | File `_VA.xlsx` cụ thể (bỏ qua menu) |
+| `--va XLSX` | File `_VA.xlsx` cụ thể (lặp lại được, bỏ qua menu) |
 | `--nessus PATH` | Nguồn `.nessus` ngoài `inputs/`/`Evidence/.nessus/` |
 | `--system NAME` / `--all` | Chọn theo tên / toàn bộ |
 | `--template DOCX` | Mẫu báo cáo (mặc định `Assets/SAMPLE.docx`) |
-| `--no-pdf` / `--no-master` | Không xuất PDF / không đồng bộ Master |
+| `--no-pdf` / `--no-master` / `--no-audit-read` | Không xuất PDF / không đồng bộ Master / không đọc ngược `_Audit.xlsx` |
 
 ## Quy tắc nghiệp vụ
 
@@ -123,13 +161,13 @@ Sản phẩm bóc từ **metadata có cấu trúc** của Nessus: CPE `cpe:/a:` 
 | Vùng DMZ / Public / Internet | Cao |
 | Vùng LAN / Nội bộ | Trung bình |
 | Vùng MGMT / Cô lập | Thấp |
-| Chưa khai báo | `--zone-default` (mặc định `LAN` → Trung bình) |
+| Chưa khai báo | **trống + vàng** (không đoán) |
 
 `Rủi ro thực tế = MATRIX[Mức CVSS][Exposure]` · thiếu CVSS → `⚠ nhập tay`.
 
-**Nguồn vùng mạng** (giảm dần): `--zones` → `--assets` (`vlan`/`zone`) → cột K `2. Danh mục tài sản` của `<HT>_Master.xlsx` → `Assets/Master.xlsx` → `--zone-default`.
+**Nguồn vùng mạng** (giảm dần): `--zones` → `--assets` (`vlan`/`zone`) → cột K `2. Danh mục tài sản` của `<HT>_Master.xlsx` → `Assets/Master.xlsx` → `--zone-default` (mặc định rỗng).
 
-**Cấu hình ngoài script** — `Assets/config/ncs_config.json`: `risk` (fallback zone, `cvss_version`, ngưỡng, `zone_map`, ma trận, ưu tiên), `labels`, `style`, `impact`, `va`, **`overrides`**. Thiếu file/khoá → mặc định trong `ncs/config.py` + `[WARN]`, **vẫn chạy**.
+**Cấu hình ngoài script** — `Assets/config/ncs_config.json`: `risk` (fallback zone, `cvss_version`, ngưỡng, `zone_map`, ma trận, ưu tiên), `labels`, `style`, `impact`, `va`, **`overrides`**. Thiếu file/khoá → mặc định trong `src/config.py` + `[WARN]`, **vẫn chạy**.
 
 Khi QA báo plugin rơi vào `Khác`, thêm 1 dòng JSON là xong:
 
@@ -152,24 +190,26 @@ Khi QA báo plugin rơi vào `Khác`, thêm 1 dòng JSON là xong:
 scripts/
 ├── parse_nessus.py          # Bước 1: .nessus → VA/Audit/Master xlsx
 ├── generate_report.py       # Bước 2: _VA.xlsx đã review → DOCX/PDF + Master
-├── ncs/
+├── src/
 │   ├── pipeline.py          # Lõi dùng chung: discover, load_system, QA, write_*
+│   ├── naming.py            # <Hostname>-<IP> + sanitize tên thư mục/file
 │   ├── menu.py              # Menu CLI (1,3 / 1-4 / all)
 │   ├── nessus.py            # Parser streaming .nessus (Vuln + Audit)
-│   ├── grouping.py          # Gom nhóm + Zero-Miss
+│   ├── grouping.py          # Gom nhóm + Zero-Miss + project_groups theo máy
 │   ├── cvss.py              # Tách vector + Base Score (3.0/3.1)
 │   ├── cvss_excel.py        # Sheet _CVSS + công thức Excel thuần
 │   ├── risk.py              # Exposure / Rủi ro / Ưu tiên
 │   ├── config.py            # Nạp ncs_config.json
 │   ├── checklist.py         # Đọc checklist gốc
 │   ├── master_input.py      # Metadata + danh mục tài sản từ Master
-│   ├── build_va.py          # <HT>_VA.xlsx (4 sheet)
-│   ├── build_audit.py       # <HT>_Audit.xlsx
+│   ├── build_va.py          # <Host>-<IP>_VA.xlsx (4 sheet)
+│   ├── build_audit.py       # <Host>-<IP>_Audit.xlsx (Summary ngang + GroupIdx)
 │   ├── build_master.py      # <HT>_Master.xlsx
 │   ├── va_read.py           # Đọc ngược _VA.xlsx
+│   ├── audit_read.py        # Đọc ngược _Audit.xlsx (Checklist → kết quả)
 │   ├── report.py            # DOCX từ SAMPLE.docx + PDF
 │   ├── xlsx_util.py         # Wrap + auto row height
-│   └── theme.py             # Màu, font, hằng số
+│   └── theme.py             # Màu, font, hằng số, token [Cần điền …]
 ├── Assets/                  # Checklists, Master.xlsx, SAMPLE.docx, config/
 ├── Docs/                    # Đặc tả nghiệp vụ
 ├── inputs/ · outputs/       # Vào / ra

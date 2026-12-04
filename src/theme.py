@@ -59,10 +59,27 @@ PRIO_FONT = {"P1": "C00000", "P2": "E26A0A", "P3": "BF8F00", "P4": "548235"}
 ROADMAP_STATUS = "☐ Chưa làm"
 ROADMAP_STATUS_FONT = "7F7F7F"
 
+# Token cho mọi trường thiếu dữ liệu — KHÔNG đoán, KHÔNG bịa.
+# Excel: fill vàng · Word: w:highlight yellow.
+MISSING_TMPL = "[Cần điền {label}]"
+MISSING_MARK = MISSING_TMPL.split("{")[0]
+
 # Mục "Ảnh hưởng" trong card MC-xx: người dùng nhập trong Excel.
-# Chưa nhập → "placeholder" (in câu mẫu) hoặc "blank" (để trống hoàn toàn).
-IMPACT_PLACEHOLDER = "[Ảnh hưởng tới máy chủ....]"
+# Chưa nhập → "placeholder" (in token) hoặc "blank" (để trống hoàn toàn).
+IMPACT_PLACEHOLDER = MISSING_TMPL.format(label="Ảnh hưởng")
 IMPACT_FALLBACK = "placeholder"
+
+
+def need(label: str) -> str:
+    """Token 'thiếu dữ liệu' + nhãn cụ thể (hiển thị vàng ở Excel/Word)."""
+    return MISSING_TMPL.format(label=label)
+
+
+def is_missing(value) -> bool:
+    """True nếu ô trống hoặc đang là token thiếu dữ liệu."""
+    s = str(value or "").strip()
+    return not s or s.startswith(MISSING_MARK)
+
 
 # Nhãn gốc Nessus (KHÔNG dịch) — dùng cho cột raw, để lần sau script tự detect/fill
 SEV_EN = {4: "Critical", 3: "High", 2: "Medium", 1: "Low", 0: "Info"}

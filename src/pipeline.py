@@ -11,7 +11,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (build_audit, build_master, build_va, checklist as ck_mod,
-               config, grouping, master_input, nessus, report, risk, va_read)
+               config, grouping, master_input, nessus, naming, report, risk,
+               va_read)
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CHECKLIST = ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"
@@ -256,13 +257,13 @@ def load_system(sysobj: System, opts: Options, out_dir: Path | None = None) -> d
                   f"bỏ qua ghép Danh mục tài sản.")
 
     zones = load_zones(opts, out_dir, project)
-    fallback_zone = config.get("risk", "fallback_zone", "LAN")
+    fallback_zone = config.get("risk", "fallback_zone", "") or ""
     default_zone = zones.pop("*", "") or fallback_zone
     for h in scan.hosts:
         h.zone = zones.get(h.ip, h.zone or default_zone)
-    if not zones and not any(getattr(h, "zone", "") for h in scan.hosts):
-        say(opts, f"      [WARN] Chưa khai báo «Vùng mạng / VLAN» (Master cột K) — "
-                  f"Exposure tạm tính theo {fallback_zone}.")
+    if not any((getattr(h, "zone", "") or "").strip() for h in scan.hosts):
+        say(opts, "      [WARN] Chưa khai báo «Vùng mạng / VLAN» (Master cột K) — "
+                  "Exposure/Rủi ro để trống, cần nhập tay trong _VA.xlsx.")
 
     say(opts, "[2/3] Gộp (host, plugin) + gom nhóm …")
     rows, dedup_c = nessus.dedup_vulns(scan.hosts)
@@ -376,17 +377,35 @@ def print_qa(ctx: dict, opts: Options) -> int:
 
 # ---------------------------------------------------------------- xuất file
 def write_workbooks(ctx: dict, out_dir: Path, opts: Options) -> dict:
+    """Ghi VA/Audit theo TỪNG MÁY + Master tổng hợp ở gốc thư mục.
+
+    outputs/<TenHeThong>/
+      <Hostname>-<IP>/<Hostname>-<IP>_VA.xlsx
+      <Hostname>-<IP>/<Hostname>-<IP>_Audit.xlsx
+      <TenHeThong>_Master.xlsx
+    """
     project = ctx["project"]
-    outputs = {}
-    print("[1/3] Xuất VA …")
-    outputs["va"] = build_va.build(ctx, out_dir / f"{project}_VA.xlsx")
-    print(f"      {outputs['va']['path']}")
+    hosts = ctx["hosts"]
+    groups = ctx["groups"]
+    rows = ctx["rows"]
+    outputs: dict = {"hosts": []}
 
-    print("[2/3] Xuất Audit …")
-    outputs["audit"] = build_audit.build(ctx, out_dir / f"{project}_Audit.xlsx")
-    print(f"      {outputs['audit']['path']}")
+    print(f"[1/3] Xuất VA + Audit theo từng máy ({len(hosts)}) …")
+    for h in hosts:
+        h_rows = [r for r in rows if r.get("host") is h]
+        h_groups = grouping.project_groups(groups, h_rows)
+        sub = ctx.copy()
+        sub.update({"hosts": [h], "rows": h_rows, "groups": h_groups})
+        folder = out_dir / naming.host_dir(h)
+        folder.mkdir(parents=True, exist_ok=True)
+        va = build_va.build(sub, folder / naming.host_file(h, "VA.xlsx"))
+        au = build_audit.build(sub, folder / naming.host_file(h, "Audit.xlsx"))
+        outputs["hosts"].append({"host": h.ip, "dir": str(folder),
+                                 "va": va["path"], "audit": au["path"],
+                                 "groups": len(h_groups), "rows": len(h_rows)})
+        print(f"      {folder.name}: {len(h_groups)} nhóm · {len(h_rows)} dòng")
 
-    print("[3/3] Xuất Master …")
+    print("[2/3] Xuất Master …")
     outputs["master"] = build_master.build(ctx, out_dir / f"{project}_Master.xlsx",
                                            template=Path(opts.master))
     rec = outputs["master"]["matched"]
@@ -398,18 +417,66 @@ def write_workbooks(ctx: dict, out_dir: Path, opts: Options) -> dict:
     return outputs
 
 
-def apply_va_edits(ctx: dict, va_path: Path) -> list[str]:
-    """Áp toàn bộ giá trị người dùng đã review trong _VA.xlsx vào ctx.
+def find_host_files(system_dir: Path) -> list[Path]:
+    """Mọi `<Hostname>-<IP>_VA.xlsx` trong các thư mục con của 1 hệ thống."""
+    return sorted(system_dir.glob("*/*_VA.xlsx"))
 
-    Gồm: Ảnh hưởng · Điểm CVSS (tính lại) · Exposure · Rủi ro thực tế ·
-    Mức độ (báo cáo) · Ưu tiên. Nhờ vậy DOCX + Master.xlsx luôn khớp Excel,
-    không còn dùng severity gốc của Nessus.
+
+def _worst_level(a: str, b: str) -> str:
+    """Mức xấu hơn trong 2 mức độ (theo SEV_ORDER)."""
+    from .theme import SEV_ORDER
+    if not a:
+        return b
+    if not b:
+        return a
+    return a if SEV_ORDER.get(a, 9) <= SEV_ORDER.get(b, 9) else b
+
+
+def _worst_exposure(a: str, b: str) -> str:
+    order = {"Cao": 0, "Trung bình": 1, "Thấp": 2, "": 9}
+    if not a:
+        return b
+    if not b:
+        return a
+    return a if order.get(a, 9) <= order.get(b, 9) else b
+
+
+def apply_va_edits(ctx: dict, va_paths: list[Path] | Path) -> list[str]:
+    """Áp giá trị đã review trong (các) _VA.xlsx vào ctx — gộp theo mức XẤU NHẤT.
+
+    Nhận 1 file hoặc danh sách file (output theo từng máy). Cùng 1 mã MC-xx ở
+    nhiều máy → lấy MAX điểm, Exposure xấu nhất, mức/ưu tiên xấu nhất; Ảnh hưởng
+    khác nhau thì ghép kèm tiền tố `[Hostname]`.
     """
-    data = va_read.read(va_path)
-    edits = data.get("groups") or {}
-    warn = list(data.get("warn") or [])
+    paths = [Path(va_paths)] if isinstance(va_paths, (str, Path)) else list(va_paths)
+    warn: list[str] = []
+    merged: dict[str, dict] = {}
+    for p in paths:
+        data = va_read.read(p)
+        warn.extend(data.get("warn") or [])
+        host_tag = _host_tag_from_path(p)
+        for code, e in (data.get("groups") or {}).items():
+            cur = merged.get(code)
+            if cur is None:
+                merged[code] = dict(e, _tags=[host_tag] if host_tag else [])
+                continue
+            if e.get("score") is not None:
+                cur["score"] = (e["score"] if cur.get("score") is None
+                                else max(cur["score"], e["score"]))
+            cur["exposure"] = _worst_exposure(cur.get("exposure", ""), e.get("exposure", ""))
+            cur["report"] = _worst_level(cur.get("report", ""), e.get("report", ""))
+            cur["risk"] = _worst_level(cur.get("risk", ""), e.get("risk", ""))
+            cur["priority"] = _worst_level(cur.get("priority", ""), e.get("priority", ""))
+            if e.get("impact"):
+                if not cur.get("impact"):
+                    cur["impact"] = e["impact"]
+                elif e["impact"] not in cur["impact"]:
+                    cur["impact"] += f" [{host_tag}] {e['impact']}" if host_tag else f"; {e['impact']}"
+            if host_tag:
+                cur.setdefault("_tags", []).append(host_tag)
+
     for g in ctx["groups"]:
-        e = edits.get(g["code"])
+        e = merged.get(g["code"])
         if not e:
             continue
         if e.get("impact"):
@@ -428,9 +495,14 @@ def apply_va_edits(ctx: dict, va_path: Path) -> list[str]:
         # DOCX đọc mức review qua report._level(g) = report_level or severity.
     missing = [g["code"] for g in ctx["groups"] if not (g.get("impact") or "").strip()]
     if missing:
-        warn.append(f"{len(missing)} nhóm chưa nhập 'Ảnh hưởng' — dùng nội dung mặc định "
-                    f"theo cấu hình (impact.fallback).")
+        warn.append(f"{len(missing)} nhóm chưa nhập 'Ảnh hưởng' — để trống + highlight vàng.")
     return warn
+
+
+def _host_tag_from_path(path: Path) -> str:
+    """`WEB-01-192.0.2.10_VA.xlsx` → `WEB-01-192.0.2.10`."""
+    stem = path.stem
+    return stem[:-3] if stem.endswith("_VA") else stem
 
 
 def write_report(ctx: dict, out_dir: Path, opts: Options, no_pdf: bool = False) -> dict:

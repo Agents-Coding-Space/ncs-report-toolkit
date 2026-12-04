@@ -105,7 +105,8 @@ def autoheight(ws, row: int, cols: tuple[int, ...], widths: dict[int, float],
 
 
 def autoheight_all(ws, row: int, widths: dict[int, float] | None = None,
-                   ncols: int | None = None, cap: int = 340) -> None:
+                   ncols: int | None = None, cap: int = 340,
+                   line_h: float = LINE_H, factor: float = 1.05) -> None:
     """Như autoheight nhưng quét MỌI cột có dữ liệu → không ô nào bị cắt chữ."""
     ncols = ncols or ws.max_column
     lines = 1
@@ -113,8 +114,9 @@ def autoheight_all(ws, row: int, widths: dict[int, float] | None = None,
         val = ws.cell(row, col).value
         if val is None or (isinstance(val, str) and val.startswith("=")):
             continue
-        lines = max(lines, _est_lines(val, _col_width(ws, col, widths)))
-    ws.row_dimensions[row].height = min(cap, max(18, lines * LINE_H + 6))
+        w = (_col_width(ws, col, widths) or 20) * factor
+        lines = max(lines, _est_lines(val, w))
+    ws.row_dimensions[row].height = min(cap, max(18, lines * line_h + 6))
 
 
 def set_widths(ws, widths: dict[str, float]) -> None:

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """BƯỚC 2 — Đọc Excel đã review → đồng bộ Master → xuất báo cáo DOCX/PDF.
 
 Chạy không tham số để chọn hệ thống bằng menu:
@@ -9,10 +9,11 @@ Hoặc chỉ định trực tiếp:
 
     python generate_report.py --all
     python generate_report.py --system 1.DEMO_SYSTEM
-    python generate_report.py --va "outputs/X/xlsx/X_VA.xlsx" --no-pdf
+    python generate_report.py --va "outputs/X/<Host>-<IP>/<Host>-<IP>_VA.xlsx" --no-pdf
 
-Trước khi chạy: mở <TenHeThong>_VA.xlsx, chỉnh dropdown CVSS/Exposure, nhập cột
-"Ảnh hưởng" rồi Ctrl+S (để Excel lưu giá trị công thức đã tính).
+Trước khi chạy: mở `<Hostname>-<IP>_VA.xlsx` của từng máy, chỉnh dropdown
+CVSS/Exposure, nhập cột "Ảnh hưởng" rồi Ctrl+S (để Excel lưu giá trị công thức).
+Có thể sửa cả `_Audit.xlsx` (thêm dòng/nhóm tiêu chí) — bước 2 đọc lại.
 """
 from __future__ import annotations
 
@@ -27,14 +28,14 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from ncs import config, pipeline  # noqa: E402
-from ncs.menu import select  # noqa: E402
+from src import audit_read, config, pipeline  # noqa: E402
+from src.menu import select  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="generate_report.py",
-        description="Đọc _VA.xlsx đã review → Master + DOCX/PDF (bước 2/2).",
+        description="Đọc _VA.xlsx/_Audit.xlsx đã review → Master + DOCX/PDF (bước 2/2).",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     p.add_argument("--out", default=str(pipeline.OUTPUTS), metavar="DIR",
                    help="Thư mục chứa kết quả parse (mặc định outputs/).")
@@ -59,11 +60,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--staff", metavar="TEXT")
     p.add_argument("--no-pdf", action="store_true", help="Không xuất PDF.")
     p.add_argument("--no-master", action="store_true", help="Không đồng bộ lại Master.")
+    p.add_argument("--no-audit-read", action="store_true",
+                   help="Không đọc lại _Audit.xlsx (giữ kết quả từ .nessus).")
     return p
 
 
-def find_va_files(base: Path) -> list[Path]:
-    return sorted(base.glob("*/xlsx/*_VA.xlsx"))
+def find_systems(base: Path) -> dict[str, Path]:
+    """{tên hệ thống: thư mục} — hệ thống có ít nhất 1 `*_VA.xlsx` trong cây con."""
+    out = {}
+    if not base.exists():
+        return out
+    for d in sorted(p for p in base.iterdir() if p.is_dir()):
+        if any(d.rglob("*_VA.xlsx")):
+            out[d.name] = d
+    return out
 
 
 def find_source(name: str) -> list[Path]:
@@ -96,31 +106,36 @@ def main(argv: list[str] | None = None) -> int:
         customer=args.customer or "", system=args.system_name or "",
         period=args.period or "", staff=args.staff or "", date=args.date or "")
 
+    base = Path(args.out)
+    # 1) nhóm file _VA theo hệ thống
     if args.va:
-        vas = [Path(v) for v in args.va]
+        groups: dict[str, tuple[Path, list[Path]]] = {}
+        for v in args.va:
+            p = Path(v)
+            name = p.parent.parent.name if p.parent.name == "xlsx" else p.parent.name
+            sys_dir = p.parent.parent.parent if p.parent.name == "xlsx" else p.parent.parent
+            groups.setdefault(name, (sys_dir, []))[1].append(p)
     else:
-        vas = find_va_files(Path(args.out))
-        if not vas:
-            print(f"[ERR] không thấy file *_VA.xlsx trong {args.out}/*/xlsx/ — "
+        found = find_systems(base)
+        if not found:
+            print(f"[ERR] không thấy file *_VA.xlsx trong {base}/*/ — "
                   f"chạy parse_nessus.py trước.")
             return 2
         if not (args.all or args.system):
-            vas = select(vas, "HỆ THỐNG CẦN XUẤT BÁO CÁO")
-            if not vas:
+            names = select(list(found), "HỆ THỐNG CẦN XUẤT BÁO CÁO")
+            if not names:
                 print("Không chọn gì — thoát.")
                 return 0
+            found = {k: v for k, v in found.items() if k in names}
         elif args.system:
-            vas = [v for v in vas if v.stem == f"{args.system}_VA"
-                   or v.parent.parent.name == args.system]
-            if not vas:
-                print(f"[ERR] không có {args.system}_VA.xlsx trong {args.out}")
+            if args.system not in found:
+                print(f"[ERR] không có hệ thống '{args.system}' trong {base}")
                 return 2
-
+            found = {args.system: found[args.system]}
+        groups = {name: (d, sorted(d.rglob("*_VA.xlsx"))) for name, d in found.items()}
     rc = 0
-    for va_path in vas:
-        name = va_path.stem[:-3] if va_path.stem.endswith("_VA") else va_path.stem
-        out_dir = va_path.parent.parent
-        print(f"\n{'=' * 70}\n### {name}  ({va_path})\n{'=' * 70}")
+    for name, (sys_dir, vas) in groups.items():
+        print(f"\n{'=' * 70}\n### {name}  ({len(vas)} máy)\n{'=' * 70}")
 
         paths = find_source(name)
         if not paths and args.nessus:
@@ -134,25 +149,58 @@ def main(argv: list[str] | None = None) -> int:
             continue
 
         try:
-            ctx = pipeline.load_system(pipeline.System(name, paths), opts, out_dir)
+            ctx = pipeline.load_system(pipeline.System(name, paths), opts, sys_dir)
         except Exception as exc:
             print(f"[ERR] {name}: {exc}")
             rc = 1
             continue
 
-        for w in pipeline.apply_va_edits(ctx, va_path):
+        for w in pipeline.apply_va_edits(ctx, vas):
             print(f"  [WARN] {w}")
+
+        if not args.no_audit_read:
+            n = _apply_audit_edits(ctx, sys_dir)
+            if n:
+                print(f"  [OK] đọc lại Checklist từ {n} file _Audit.xlsx")
 
         if not args.no_master:
             print("[1/3] Đồng bộ Master …")
-            from ncs import build_master
-            res = build_master.build(ctx, va_path.parent / f"{name}_Master.xlsx",
+            from src import build_master
+            res = build_master.build(ctx, sys_dir / f"{name}_Master.xlsx",
                                      template=Path(args.master))
             print(f"      {res['path']}")
 
-        pipeline.write_report(ctx, out_dir, opts, no_pdf=args.no_pdf)
-        print(f"\nXong: {out_dir}")
+        pipeline.write_report(ctx, sys_dir, opts, no_pdf=args.no_pdf)
+        print(f"\nXong: {sys_dir}")
     return rc
+
+
+def _apply_audit_edits(ctx: dict, sys_dir: Path) -> int:
+    """Đọc lại sheet Checklist của mọi `*/*_Audit.xlsx` → cập nhật kết quả audit."""
+    by_ip = {h.ip: h for h in ctx["hosts"]}
+    n = 0
+    for f in sorted(sys_dir.glob("*/*_Audit.xlsx")):
+        data = audit_read.read(f)
+        for w in data.get("warn") or []:
+            print(f"  [WARN] {f.name}: {w}")
+        rows = data.get("rows") or []
+        if not rows:
+            continue
+        ip = _ip_from_name(f)
+        host = by_ip.get(ip) or next((h for h in ctx["hosts"]
+                                      if h.ip in f.name), None)
+        if host is None:
+            print(f"  [WARN] {f.name}: không khớp được host nào")
+            continue
+        audit_read.apply_to_audits(host, rows)
+        n += 1
+    return n
+
+
+def _ip_from_name(path: Path) -> str:
+    """`WEB-01-192.0.2.10_Audit.xlsx` → `192.0.2.10`."""
+    m = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})", path.stem)
+    return m.group(1) if m else ""
 
 
 if __name__ == "__main__":

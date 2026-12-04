@@ -131,7 +131,7 @@ def build(ctx: dict, out_path: Path) -> dict:
     rows = ctx["rows"]
     counters = ctx.get("counters", {})
     note = ctx.get("note", "")
-    fallback = ctx.get("fallback_zone", "LAN")
+    fallback = ctx.get("fallback_zone", "") or ""
     extra = bool(config.get("va", "extra_sheets", False))
 
     # tính lại 1 lần cho mọi dòng (vector đã tự fill từ .nessus) — dùng để seed
@@ -321,7 +321,16 @@ def _sheet_groups(ws, project, date, groups, note, last_detail=0):
 
         zebra(ws, r, len(GROUP_HDR))
         _sev_fill(ws.cell(r, 3), g["severity"])
-        _sev_fill(ws.cell(r, 4), g.get("report_level", ""))
+        # mức đã review: thiếu CVSS → cảnh báo nhập tay; thiếu Exposure → để trống + vàng
+        rep = g.get("report_level", "")
+        if rep:
+            _sev_fill(ws.cell(r, 4), rep)
+        elif all(m.get("manual") for m in g["members"]):
+            ws.cell(r, 4, "⚠ nhập tay")
+            ws.cell(r, 4).fill = P(YELLOW)
+            ws.cell(r, 4).font = F(10, True, "FF9C0006")
+        else:
+            ws.cell(r, 4).fill = P(YELLOW)
         ws.cell(r, 25).fill = P(YELLOW)
         autoheight(ws, r, (5, 7, 11, 12, 13, 14, 15, 16, 17, 18, 25), widths, cap=340)
         r += 1
@@ -396,6 +405,9 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
         if m.get("manual"):
             ws.cell(r, 16).fill = P(YELLOW)
             ws.cell(r, 16).font = F(9, True, "FF9C0006")
+        elif not (m.get("re") or {}).get("exposure"):
+            # thiếu vùng mạng → Exposure để trống + vàng, người dùng tự chọn
+            ws.cell(r, 32).fill = P(YELLOW)
         autoheight(ws, r, (3, 8, 13, 20, 21), widths, cap=200)
         r += 1
 

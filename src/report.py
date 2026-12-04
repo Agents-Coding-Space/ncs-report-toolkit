@@ -113,11 +113,12 @@ def _proto_rpr(cell):
 
 
 def set_cell(cell, text, bold=None, size=None, align=None, color=None,
-             italic=None, keep_fmt=True):
+             italic=None, keep_fmt=True, highlight=False):
     """Ghi text vào ô, GIỮ NGUYÊN font/size/màu của template.
 
     keep_fmt=True  → sao chép rPr của run gốc rồi chỉ ghi đè tham số được truyền.
     keep_fmt=False → dùng font mặc định của style (dùng cho ô trống trong template).
+    highlight=True → bật w:highlight yellow (ô thiếu dữ liệu, cần người review điền).
     """
     proto = _proto_rpr(cell) if keep_fmt else None
     if proto is not None:
@@ -150,7 +151,24 @@ def set_cell(cell, text, bold=None, size=None, align=None, color=None,
         run.font.italic = italic
     if color is not None:
         run.font.color.rgb = color
+    if highlight:
+        _apply_highlight(cell)
     return cell
+
+
+def _apply_highlight(cell) -> None:
+    """Bật w:highlight=darkYellow cho mọi run trong ô (đánh dấu thiếu dữ liệu)."""
+    for p in cell.paragraphs:
+        for r in p.runs:
+            rpr = r._r.find(qn("w:rPr"))
+            if rpr is None:
+                rpr = OxmlElement("w:rPr")
+                r._r.insert(0, rpr)
+            for old in rpr.findall(qn("w:highlight")):
+                rpr.remove(old)
+            hl = OxmlElement("w:highlight")
+            hl.set(qn("w:val"), "yellow")
+            rpr.append(hl)
 
 
 def _text_color(cell, hex_color: str | None) -> None:
@@ -274,9 +292,14 @@ def ensure_rows(tbl: Table, n: int, keep: int = 1, template_idx: int = -1):
 
 
 def replace_text_everywhere(doc, mapping: dict[str, str]) -> int:
-    """Thay token trong mọi paragraph + table cell, giữ định dạng run."""
+    """Thay token trong mọi paragraph + table cell, giữ định dạng run.
+
+    Highlight vàng của template được xoá trước khi thay; sau khi thay, run nào còn
+    chứa token `[Cần điền ...]` sẽ được bật lại highlight để người review thấy ngay.
+    """
     n = 0
     pat = re.compile("|".join(re.escape(k) for k in sorted(mapping, key=len, reverse=True)))
+    mark = theme.MISSING_TMPL.split("{")[0]
 
     def sub_runs(paragraph):
         nonlocal n
@@ -287,7 +310,10 @@ def replace_text_everywhere(doc, mapping: dict[str, str]) -> int:
             if new != run.text:
                 run.text = new
                 n += 1
+            if mark in new:
+                _highlight_run(run)
 
+    _clear_highlights(doc)
     for p in doc.paragraphs:
         sub_runs(p)
     for t in doc.tables:
@@ -304,8 +330,25 @@ def replace_text_everywhere(doc, mapping: dict[str, str]) -> int:
         if t.text and pat.search(t.text):
             t.text = pat.sub(lambda m: mapping[m.group(0)], t.text)
             n += 1
-    _clear_highlights(doc)
+            if mark in t.text:
+                r = t.getparent()
+                if r is not None and r.tag == qn("w:r"):
+                    _highlight_run(r)
     return n
+
+
+def _highlight_run(run) -> None:
+    """Bật w:highlight yellow cho 1 run (nhận cả docx Run và element w:r)."""
+    el = run._r if hasattr(run, "_r") else run
+    rpr = el.find(qn("w:rPr"))
+    if rpr is None:
+        rpr = OxmlElement("w:rPr")
+        el.insert(0, rpr)
+    for old in rpr.findall(qn("w:highlight")):
+        rpr.remove(old)
+    hl = OxmlElement("w:highlight")
+    hl.set(qn("w:val"), "yellow")
+    rpr.append(hl)
 
 
 def _clear_highlights(doc) -> None:
@@ -427,65 +470,113 @@ def build(ctx: dict, out_docx: Path, template: Path) -> dict:
 
 
 # ---------------------------------------------------------------- 1. metadata
-def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
-    tbls = find_tables(doc, "Tên tài liệu")
-    if tbls:
-        t = tbls[0]
-        mapping = {
-            "Hệ thống thông tin": meta.get("system") or project,
-            "Khách hàng / đơn vị sử dụng": meta.get("customer") or "[Khách hàng]",
-            "Thời gian đánh giá thực tế": meta.get("period") or date,
-            "Nhân sự thực hiện": meta.get("staff") or "NCS",
-            "Phiên bản": f"{meta.get('version') or '1.0'} / {meta.get('issued') or date}",
-            "Đối tượng đánh giá": f"{len(hosts)} máy chủ trong phạm vi (xem Mục 1.4)",
-            "Căn cứ thực hiện": meta.get("contract") or "Hợp đồng giữa Khách hàng và NCS",
-            "Độ mật / phạm vi lưu hành": meta.get("classification") or "Hạn chế truy cập – chỉ lưu hành nội bộ",
-        }
-        for row in t.rows:
-            key = (row.cells[0].text or "").strip()
-            if key in mapping and len(row.cells) > 1:
-                set_cell(row.cells[1], mapping[key])
+def _need(label: str) -> str:
+    return theme.need(label)
 
+
+def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
+    """Điền metadata từ Master. Thiếu trường nào → token `[Cần điền ...]` + vàng.
+
+    KHÔNG fallback về ngày chạy script, KHÔNG bịa tên khách hàng / hợp đồng /
+    tiêu chuẩn / công cụ. Người review nhìn thấy ngay ô vàng cần điền.
+    """
+    customer = (meta.get("customer") or "").strip()
+    system = (meta.get("system") or project or "").strip()
+    period = (meta.get("period") or "").strip()
+    staff = (meta.get("staff") or "").strip()
+    version = (meta.get("version") or "").strip()
+    issued = (meta.get("issued") or "").strip()
+    contract = (meta.get("contract") or "").strip()
+    contract_no = (meta.get("contract_no") or "").strip()
+    contract_date = (meta.get("contract_date") or "").strip()
+    approval_doc = (meta.get("approval_doc") or "").strip()
+    approval_date = (meta.get("approval_date") or "").strip()
+    classification = (meta.get("classification") or "").strip()
+    benchmark = (meta.get("benchmark") or "").strip()
+    va_tool = (meta.get("va_tool") or "").strip()
+    doc_name = (meta.get("doc_name") or "").strip()
+    author = (meta.get("author") or "").strip()
+    reviewer = (meta.get("reviewer") or "").strip()
+    approver = (meta.get("approver") or "").strip()
+
+    # 1) thay token trong toàn tài liệu TRƯỚC (hàm này xoá mọi highlight cũ)
     replace_text_everywhere(doc, {
-        "[Khách hàng]": meta.get("customer") or "Khách hàng",
-        "[Đơn vị được đánh giá]": meta.get("customer") or "Khách hàng",
-        "[Tên hệ thống]": meta.get("system") or project,
-        "[Tên hệ thống thông tin của đơn vị]": meta.get("system") or project,
-        "[Số hợp đồng]": meta.get("contract_no") or "…",
-        "[Ngày ký hợp đồng]": meta.get("contract_date") or "…",
-        "[Thời gian đánh giá]": meta.get("period") or date,
-        "[Văn bản phê duyệt phạm vi]": meta.get("approval_doc") or "Biên bản thống nhất phạm vi",
-        "[Ngày phê duyệt]": meta.get("approval_date") or date,
+        "[Khách hàng]": customer or _need("Khách hàng"),
+        "[Đơn vị được đánh giá]": customer or _need("Khách hàng"),
+        "[Tên hệ thống]": system,
+        "[Tên hệ thống thông tin của đơn vị]": system,
+        "[Số hợp đồng]": contract_no or _need("Số hợp đồng"),
+        "[Ngày ký hợp đồng]": contract_date or _need("Ngày ký hợp đồng"),
+        "[Thời gian đánh giá]": period or _need("Thời gian đánh giá"),
+        "[Văn bản phê duyệt phạm vi]": approval_doc or _need("Văn bản phê duyệt phạm vi"),
+        "[Ngày phê duyệt]": approval_date or _need("Ngày phê duyệt"),
         "CIS Benchmark [Tên bộ tiêu chuẩn, phiên bản, mức áp dụng]":
-            "Bộ tiêu chuẩn TCVN 11930:2017",
+            benchmark or _need("Bộ tiêu chuẩn đánh giá"),
         "CVSS [Phiên bản áp dụng]": cvss_label,
         "CVSS v3.1": cvss_label,        # câu phương pháp luận trong SAMPLE
-        "[Tên bộ tiêu chuẩn, phiên bản, mức áp dụng]": "TCVN 11930:2017",
+        "[Tên bộ tiêu chuẩn, phiên bản, mức áp dụng]":
+            benchmark or _need("Bộ tiêu chuẩn đánh giá"),
         "[Phiên bản áp dụng]": cvss_label,
-        "[Nessus Professional]": "Nessus Professional",
-        "[CIS Benchmark cho hệ điều hành máy chủ]": "TCVN 11930:2017",
+        "[Nessus Professional]": va_tool or _need("Công cụ rà quét"),
+        "[CIS Benchmark cho hệ điều hành máy chủ]":
+            benchmark or _need("Bộ tiêu chuẩn đánh giá"),
         "[Số lượng thiết bị/máy chủ]": str(len(hosts)),
-        "[Danh sách giới hạn hoặc ngoại lệ]": "Không có ngoại lệ",
-        "[công cụ rà quét lỗ hổng]": "Nessus Professional",
+        "[Danh sách giới hạn hoặc ngoại lệ]": _need("Danh sách ngoại lệ"),
+        "[công cụ rà quét lỗ hổng]": va_tool or _need("Công cụ rà quét"),
         "[Liệt kê máy chủ theo Phụ lục 01 Hợp đồng: tên – hostname – IP – vai trò]":
             f"{len(hosts)} máy chủ (xem Mục 1.4)",
         "[Liệt kê máy chủ theo Phụ lục 01 Hợp đồng: tên – hostname – IP – vai trò – HĐH]":
             f"{len(hosts)} máy chủ (xem Mục 1.4)",
-        "[Số, ngày hợp đồng]": meta.get("contract") or "…",
-        "[Tên khách hàng / đơn vị được đánh giá]": meta.get("customer") or "Khách hàng",
-        "[tháng/năm]": _month_year(date),
-        "[Từ ngày … đến ngày …] (theo Biên bản làm việc)": meta.get("period") or date,
-        "[Danh sách nhân sự thực hiện từng nội dung]": meta.get("staff") or "NCS",
-        "[Phiên bản] / [ngày phát hành]": f"{meta.get('version') or '1.0'} / {meta.get('issued') or date}",
-        "[Người lập]": meta.get("author") or "…",
-        "[Người soát xét]": meta.get("reviewer") or "…",
-        "[Người phê duyệt]": meta.get("approver") or "…",
-        "[Tên tài liệu]": meta.get("doc_name") or "Báo cáo đánh giá an toàn thông tin",
-        "[Phiên bản]": meta.get("version") or "1.0",
-        "[Ngày phát hành]": meta.get("issued") or date,
-        "[Công cụ rà quét lỗ hổng]": meta.get("va_tool") or "Nessus Professional",
+        "[Số, ngày hợp đồng]": contract or _need("Số, ngày hợp đồng"),
+        "[Tên khách hàng / đơn vị được đánh giá]": customer or _need("Khách hàng"),
+        "[tháng/năm]": _month_year(issued) or _need("tháng/năm"),
+        "[Từ ngày … đến ngày …] (theo Biên bản làm việc)":
+            period or _need("Thời gian đánh giá"),
+        "[Danh sách nhân sự thực hiện từng nội dung]": staff or _need("Nhân sự thực hiện"),
+        "[Phiên bản] / [ngày phát hành]":
+            f"{version or _need('Phiên bản')} / {issued or _need('Ngày phát hành')}",
+        "[Người lập]": author or _need("Người lập"),
+        "[Người soát xét]": reviewer or _need("Người soát xét"),
+        "[Người phê duyệt]": approver or _need("Người phê duyệt"),
+        "[Tên tài liệu]": doc_name or _need("Tên tài liệu"),
+        "[Phiên bản]": version or _need("Phiên bản"),
+        "[Ngày phát hành]": issued or _need("Ngày phát hành"),
+        "[Công cụ rà quét lỗ hổng]": va_tool or _need("Công cụ rà quét"),
         "[Hệ điều hành máy chủ]": ", ".join(sorted({h.os or "—" for h in hosts}))[:200],
     })
+
+    # 2) bảng "Tên tài liệu" — điền ô + highlight vàng khi thiếu
+    tbls = find_tables(doc, "Tên tài liệu")
+    if not tbls:
+        return
+    t = tbls[0]
+    mapping = {
+        "Hệ thống thông tin": (system, False),
+        "Khách hàng / đơn vị sử dụng": (customer, True),
+        "Thời gian đánh giá thực tế": (period, True),
+        "Nhân sự thực hiện": (staff, True),
+        "Phiên bản": (f"{version or _need('Phiên bản')} / "
+                       f"{issued or _need('Ngày phát hành')}", not (version and issued)),
+        "Đối tượng đánh giá": (f"{len(hosts)} máy chủ trong phạm vi (xem Mục 1.4)", False),
+        "Căn cứ thực hiện": (contract, True),
+        "Độ mật / phạm vi lưu hành": (classification, True),
+    }
+    labels = {
+        "Khách hàng / đơn vị sử dụng": "Khách hàng",
+        "Thời gian đánh giá thực tế": "Thời gian đánh giá",
+        "Nhân sự thực hiện": "Nhân sự thực hiện",
+        "Căn cứ thực hiện": "Căn cứ thực hiện",
+        "Độ mật / phạm vi lưu hành": "Độ mật / phạm vi lưu hành",
+    }
+    for row in t.rows:
+        key = (row.cells[0].text or "").strip()
+        if key not in mapping or len(row.cells) < 2:
+            continue
+        val, yellow = mapping[key]
+        if not val:
+            set_cell(row.cells[1], _need(labels.get(key, key)), highlight=True)
+        else:
+            set_cell(row.cells[1], val, highlight=yellow and not val.strip())
 
 
 def _month_year(date: str) -> str:
@@ -505,15 +596,18 @@ def _fill_scope(doc, hosts):
             set_cell(row.cells[0], i, align=WD_ALIGN_PARAGRAPH.CENTER)
             set_cell(row.cells[1], h.label)
             set_cell(row.cells[2], h.ip, align=WD_ALIGN_PARAGRAPH.CENTER)
-            set_cell(row.cells[3], h.role or h.device or
-                     ("Máy chủ" if h.os_family else "Thiết bị"))
-    # bảng ngoại lệ: để 1 dòng "Không có"
+            role = (h.role or h.device or "").strip()
+            if role:
+                set_cell(row.cells[3], role)
+            else:
+                set_cell(row.cells[3], _need("Vai trò thiết bị"), highlight=True)
+    # bảng ngoại lệ: KHÔNG bịa "Không có ngoại lệ" — để trống + vàng
     if len(tbls) >= 2:
         t = tbls[1]
         rows = ensure_rows(t, 1, keep=1, template_idx=1)
         if rows:
             set_cell(rows[0].cells[0], "—", align=WD_ALIGN_PARAGRAPH.CENTER)
-            set_cell(rows[0].cells[1], "Không có ngoại lệ")
+            set_cell(rows[0].cells[1], _need("Danh sách ngoại lệ"), highlight=True)
             set_cell(rows[0].cells[2], "—")
             set_cell(rows[0].cells[3], "—")
 
@@ -589,6 +683,8 @@ def _fill_va_list(doc, groups):
         return
     t = tbls[0]
     rows = ensure_rows(t, len(groups), keep=1, template_idx=1)
+    if not groups:
+        return
     for row, g in zip(rows, groups):
         # SAMPLE dùng hostname ở cột "Đối tượng ảnh hưởng" (không phải IP)
         names = g.get("host_names") or g["hosts"]
@@ -605,6 +701,8 @@ def _fill_va_list(doc, groups):
 # ---------------------------------------------------------------- 6. finding cards
 def _fill_finding_cards(doc, groups):
     """Nhân bản cụm MC-01: Mini-title + bảng 3x4 + Mô tả + Ảnh hưởng + Khuyến nghị."""
+    if not groups:
+        return
     body = doc.element.body
     children = list(body)
     start = None
@@ -681,22 +779,29 @@ def _fill_one_card(doc, els, g):
     _set_para_text(Paragraph(els[4], doc), " ".join([desc] + extra))
     _keep_with_next(Paragraph(els[3], doc))
 
-    _set_para_text(Paragraph(els[6], doc), _impact_text(g))
+    _set_para_text(Paragraph(els[6], doc), _impact_text(g),
+                   highlight=not (g.get("impact") or "").strip())
     _keep_with_next(Paragraph(els[5], doc))
 
-    rec = _squash(g["solutions"]) or "Cập nhật bản vá và cấu hình theo khuyến nghị của nhà sản xuất."
-    if g["n_solution"]:
-        rec += f" (còn {g['n_solution']} khuyến nghị khác trong tệp đính kèm)."
-    _set_para_text(Paragraph(els[8], doc), rec)
+    rec = _squash(g["solutions"])
+    if rec and rec != "—":
+        if g["n_solution"]:
+            rec += f" (còn {g['n_solution']} khuyến nghị khác trong tệp đính kèm)."
+        _set_para_text(Paragraph(els[8], doc), rec)
+    else:
+        _set_para_text(Paragraph(els[8], doc), _need("Khuyến nghị khắc phục"),
+                       highlight=True)
     _keep_with_next(Paragraph(els[7], doc))
 
 
-def _set_para_text(p: Paragraph, text: str):
+def _set_para_text(p: Paragraph, text: str, highlight: bool = False):
     """Thay text nhưng giữ nguyên font/size/màu của run ĐẦU TIÊN.
 
     Chỉ lấy rPr của run đầu (không lấy run sau) để không kéo size của token
     highlight sang toàn đoạn — vd "5.3.1. Máy chủ [hostname] – [IP]" có run
     giữa là 10.5pt, còn phần đầu kế thừa style Normal.
+
+    highlight=True → bật w:highlight yellow (đoạn thiếu dữ liệu cần người điền).
     """
     proto = None
     runs = p.runs
@@ -715,6 +820,8 @@ def _set_para_text(p: Paragraph, text: str):
         if old is not None:
             run._r.remove(old)
         run._r.insert(0, copy.deepcopy(proto))
+    if highlight:
+        _highlight_run(run)
     return run
 
 
@@ -742,13 +849,13 @@ def _kb_list(mskb: str) -> str:
 
 
 def _prio_label(sev: str) -> str:
-    """Nhãn ưu tiên KHÔNG kèm thời hạn (báo cáo không ghi ngày)."""
-    return PRIO_LABEL.get(sev, "P3 – Trung bình")
+    """Nhãn ưu tiên KHÔNG kèm thời hạn (báo cáo không ghi ngày). Rỗng = không xác định."""
+    return PRIO_LABEL.get(sev, "") if sev else ""
 
 
 def _prio_font(sev: str) -> str:
-    """Màu chữ nhãn ưu tiên theo mức độ (P1..P4)."""
-    return PRIO_FONT.get(_prio_key(sev), "C00000")
+    """Màu chữ nhãn ưu tiên theo mức độ (P1..P4); '' = giữ màu mặc định."""
+    return PRIO_FONT.get(_prio_key(sev), "") if sev else ""
 
 
 def _prio_key(sev: str) -> str:
@@ -757,18 +864,11 @@ def _prio_key(sev: str) -> str:
             "Thấp": "P4"}.get(sev, "")
 
 
-def _exposure_note(g) -> str:
-    exps = Counter(m.get("exposure") or "Chưa xác định" for m in g["members"])
-    if not exps:
-        return ""
-    return ", ".join(f"{k}: {v}" for k, v in exps.most_common())
-
-
 def _impact_text(g) -> str:
     """Mục "Ảnh hưởng" — lấy nguyên văn người dùng nhập ở cột cuối _VA.xlsx.
 
     Chưa nhập → theo `impact.fallback` trong Assets/config/ncs_config.json:
-      "placeholder" (in câu mẫu) hoặc "blank" (để trống).
+      "placeholder" (in token [Cần điền Ảnh hưởng] + vàng) hoặc "blank" (để trống).
     Script KHÔNG tự suy diễn ảnh hưởng từ metric CVSS.
     """
     txt = (g.get("impact") or "").strip()
@@ -777,21 +877,6 @@ def _impact_text(g) -> str:
     if theme.IMPACT_FALLBACK == "blank":
         return ""
     return theme.IMPACT_PLACEHOLDER
-
-
-def _risk_note(g) -> str:
-    """Mức độ rủi ro thực tế = ma trận CVSS × Exposure (lấy mức cao nhất trong nhóm)."""
-    risks = Counter(m.get("risk_actual") or "Chưa xác định" for m in g["members"])
-    order = {"Nghiêm trọng": 0, "Cao": 1, "Trung bình": 2, "Thấp": 3,
-             "Chưa xác định": 8, "—": 9}
-    top = sorted(risks, key=lambda k: order.get(k, 9))[0]
-    if top == "Chưa xác định":
-        return "Chưa xác định (thiếu vùng mạng)"
-    manual = sum(1 for m in g["members"] if m.get("manual"))
-    txt = f"{top} ({risks[top]}/{len(g['members'])} phát hiện)"
-    if manual:
-        txt += f" — {manual} dòng ⚠ nhập tay"
-    return txt
 
 
 # ---------------------------------------------------------------- 7. audit overview
@@ -871,6 +956,8 @@ def _fill_group_stats(doc, hosts, checklist):
 # ---------------------------------------------------------------- 9. per-host 5.3
 def _fill_per_host_blocks(doc, hosts, checklist, stats):
     """§5.3: 3 khối mẫu. Dùng đúng số host, xoá/thêm khối."""
+    if not hosts:
+        return
     body = doc.element.body
     children = list(body)
     # tìm paragraph "5.3.1. Máy chủ"
@@ -920,7 +1007,11 @@ def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_o
     p.add_run(f"{host.label} – {host.ip}")
     if len(els) > 1:
         note = Paragraph(els[1], doc)
-        _set_para_text(note, f"Ghi chú: Xem chi tiết tại phụ lục {appendix_of.get(host.ip, 'A.1')}")
+        apx = appendix_of.get(host.ip, "")
+        if apx:
+            _set_para_text(note, f"Ghi chú: Xem chi tiết tại phụ lục {apx}")
+        else:
+            delete_element(els[1])
 
     tbl = Table(els[2], doc)
     idx = checklist.index(host.os_family)
@@ -965,6 +1056,8 @@ def _fill_roadmap(doc, groups):
         return
     t = tbls[0]
     rows = ensure_rows(t, len(groups), keep=1, template_idx=1)
+    if not groups:
+        return
     for row, g in zip(rows, groups):
         vals = [_prio_label(_level(g)), g["code"], g["title"],
                 ", ".join(g["hosts"][:5]) + (f" (+{len(g['hosts']) - 5})" if len(g["hosts"]) > 5 else ""),
@@ -978,16 +1071,6 @@ def _fill_roadmap(doc, groups):
 
 
 # ---------------------------------------------------------------- 12. phụ lục
-APPENDIX_HEADINGS = [
-    "Nhóm 1: Kiểm tra, đánh giá tổng quan máy chủ",
-    "Nhóm 2: Chính sách an toàn",
-    "Nhóm 3: Chính sách tài khoản",
-    "Nhóm 4: Quản trị qua kênh truyền an toàn",
-    "Nhóm 5: Cấu hình AV/Host Firewall",
-    "Nhóm 6: Giám sát log",
-]
-
-
 def _is_toc(p) -> bool:
     return p.style is not None and (p.style.name or "").lower().startswith("toc")
 
