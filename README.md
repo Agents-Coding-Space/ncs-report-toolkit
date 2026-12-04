@@ -1,13 +1,14 @@
 # NCS Report Toolkit
 
-`.nessus` + Checklist Excel → **VA / Audit / Master (xlsx)** → review trên Excel → **Báo cáo DOCX + PDF**.
-
-Chia **2 bước độc lập** để không ghi đè dữ liệu đã chỉnh:
+`.nessus` + Checklist Excel → **VA / Audit / Master (xlsx)** → review trên Excel → **DOCX + PDF**.
 
 ```text
-inputs/  ──parse_nessus.py──▶  outputs/<HeThong>/xlsx/*.xlsx  ──(Excel: dropdown + Ctrl+S)──▶
-         ──generate_report.py──▶  outputs/<HeThong>/<HeThong>_Report.docx|pdf
+inputs/ ──① parse_nessus.py──▶ outputs/<HT>/xlsx/*.xlsx
+                                     │  (Excel: dropdown + cột Ảnh hưởng + Ctrl+S)
+                              ──② generate_report.py──▶ outputs/<HT>/<HT>_Report.docx|pdf
 ```
+
+Hai bước tách rời để **không ghi đè** phần đã review tay.
 
 ## Cài đặt
 
@@ -15,85 +16,70 @@ inputs/  ──parse_nessus.py──▶  outputs/<HeThong>/xlsx/*.xlsx  ──(E
 pip install python-docx openpyxl pywin32
 ```
 
-- Python 3.10+
-- Windows + Microsoft Word (cập nhật Mục lục + xuất PDF). Dùng `--no-pdf` nếu không có Word.
-- Excel 2019 trở lên (công thức `MAXIFS/MINIFS`).
+Python 3.10+ · Windows + Word (xuất PDF; không có Word dùng `--no-pdf`) · Excel 2019+.
 
-## Bước 1 — `parse_nessus.py`
+## Bước 1 — Sinh Excel
 
 ```bash
-# Menu chọn hệ thống (1,2,3 / 1-4 / all)
-python parse_nessus.py
-
-# Không hỏi
-python parse_nessus.py --all
-python parse_nessus.py --system 1.DEMO_SYSTEM
-
-# Chỉ định nguồn cụ thể
-python parse_nessus.py --nessus "Evidence/.nessus/1.DEMO_SYSTEM" --name DEMO
-
-# Chỉ kiểm tra dữ liệu, không ghi file
-python parse_nessus.py --all --qa-only
+python parse_nessus.py                                # menu chọn hệ thống
+python parse_nessus.py --all                          # tất cả, không hỏi
+python parse_nessus.py --system 1.DEMO_SYSTEM   # 1 hệ thống
+python parse_nessus.py --nessus "D:\scan\abc.nessus" --name DEMO
+python parse_nessus.py --all --qa-only                # chỉ in đối soát, không ghi file
 ```
 
-Đầu ra: `outputs/<HeThong>/xlsx/<HeThong>_{VA,Audit,Master}.xlsx`.
-Thư mục đã tồn tại → tự tạo `<HeThong>_v2`, `_v3`… (`--overwrite` để ghi đè).
+Ra `outputs/<HT>/xlsx/<HT>_{VA,Audit,Master}.xlsx`. Thư mục đã có → tự tạo `_v2`, `_v3`… (`--overwrite` để ghi đè).
 
-## Bước 2 — `generate_report.py`
+## Bước 2 — Sinh báo cáo
 
-Trước khi chạy: mở `<HeThong>_VA.xlsx`, chỉnh dropdown CVSS/Exposure, nhập cột `Ảnh hưởng`, **Ctrl+S**.
+Mở `<HT>_VA.xlsx` → chỉnh dropdown CVSS/Exposure, nhập cột **Ảnh hưởng** → **Ctrl+S**, rồi:
 
 ```bash
-python generate_report.py                       # menu
-python generate_report.py --all
+python generate_report.py                             # menu
 python generate_report.py --system 1.DEMO_SYSTEM
 python generate_report.py --va "outputs/X/xlsx/X_VA.xlsx" --no-pdf
 ```
 
-Đầu ra: `outputs/<HeThong>/<HeThong>_Report.docx` + `.pdf`, đồng bộ lại `Master.xlsx`.
+Ra `outputs/<HT>/<HT>_Report.docx` + `.pdf`, đồng thời đồng bộ lại `Master.xlsx`.
 
-Chưa mở Excel/Ctrl+S (ô công thức chưa có cached value) → script in `[WARN]` và **tự tính lại bằng Python** từ 8 cột vector, vẫn xuất báo cáo.
+Chưa mở Excel/Ctrl+S → script in `[WARN]` rồi **tự tính lại bằng Python** từ 8 cột vector, vẫn xuất báo cáo.
 
-## Cấu trúc `_VA.xlsx` — 4 sheet
+## `_VA.xlsx` — 4 sheet
 
 | Sheet | Nội dung |
 |---|---|
-| `Thông tin chung` | Trạng thái quét từng máy; số liệu đếm theo **nguyên token IP** + cột **W (Mức độ tính lại)**, fallback cột C khi W trống → tự nhảy |
-| `Tổng hợp theo nhóm` | 1 dòng / nhóm `MC-xx`; cột 20–24 là công thức (`MAXIFS/MINIFS` + ma trận rủi ro); cột 25 `Ảnh hưởng` **người dùng nhập** |
-| `Chi tiết lỗ hổng` | 1 dòng / (host, plugin). Cột A–U dữ liệu gốc Nessus (khoá). Cột V–AC: 8 metric CVSS (dropdown, **mở khoá**). Cột AD–AE: điểm/mức CVSS **công thức, khoá**. AF: Exposure (dropdown, mở khoá). AG–AI: rủi ro / mức báo cáo / ưu tiên (công thức) |
-| `_CVSS` | `veryHidden` — bảng tra hệ số v3.1, ngưỡng mức độ, danh sách Exposure, ma trận `Mức CVSS × Exposure`, ánh xạ ưu tiên |
+| `Thông tin chung` | Trạng thái quét từng máy; đếm theo **nguyên token IP** + cột **W**, fallback cột C |
+| `Tổng hợp theo nhóm` | 1 dòng / nhóm `MC-xx`; cột 20–24 công thức; cột 25 `Ảnh hưởng` **người dùng nhập** |
+| `Chi tiết lỗ hổng` | 1 dòng / (host, plugin): A–U gốc (khoá) · V–AC 8 metric CVSS (dropdown) · AD–AE điểm/mức (công thức, khoá) · AF Exposure (dropdown) · AG–AI rủi ro / mức báo cáo / ưu tiên |
+| `_CVSS` | `veryHidden` — hệ số, ngưỡng, ma trận `Mức CVSS × Exposure`, bảng ưu tiên |
 
-Bật lại 2 sheet cũ (`Dữ liệu gốc Nessus`, `Đối soát dữ liệu`) bằng `"va": {"extra_sheets": true}`.
+Bật lại 2 sheet cũ (`Dữ liệu gốc Nessus`, `Đối soát dữ liệu`): `"va": {"extra_sheets": true}`.
 
-### Công thức Excel thuần (không VBA, không macro)
-
-Đổi dropdown ở `Chi tiết lỗ hổng` → điểm / mức / rủi ro / ưu tiên nhảy ngay, kéo theo `Tổng hợp theo nhóm` và `Thông tin chung`:
+**Công thức Excel thuần** (không VBA) — đổi dropdown là điểm/mức/ưu tiên nhảy ngay:
 
 ```text
-AD Điểm CVSS        = ROUNDUP(ROUND(Base,5),1)        (Base dựng từ V..AC qua bảng tra _CVSS)
-AE Mức CVSS         ngưỡng 9.0 / 7.0 / 4.0
-AG Rủi ro thực tế   INDEX/MATCH ma trận [Mức CVSS × Exposure]
-AH Mức độ báo cáo   = AG
-AI Ưu tiên          INDEX/MATCH bảng P1..P4
+AD Điểm CVSS       = ROUNDUP(ROUND(Base,5),1)     Base dựng từ V..AC qua _CVSS
+AE Mức CVSS        ngưỡng 9.0 / 7.0 / 4.0
+AG Rủi ro thực tế  INDEX/MATCH [Mức CVSS × Exposure]
+AH Mức độ báo cáo  = AG
+AI Ưu tiên         INDEX/MATCH P1..P4
 ```
 
-Sai số dấu phẩy động được xử lý bằng `ROUND(x,5)` trước `ROUNDUP(...,1)` → khớp `math.ceil(x*10)/10` của Python.
+Impact tự chọn v3.0 / v3.1 theo tiền tố vector cột M → khớp `cvss.version_of()`.
 
-Khoá sheet (không mật khẩu): chỉ mở `V7:AC<last>` (8 metric) + `AF7:AF<last>` (Exposure) và `Y7:Y<last>` (Ảnh hưởng); AD/AE là công thức nên **luôn khoá**. Tắt bằng `"va": {"protect": false}`.
+Khoá sheet (không mật khẩu): mở `V7:AC<last>` + `AF7:AF<last>` + `Y7:Y<last>`; AD/AE luôn khoá. Tắt: `"va": {"protect": false}`.
 
 ## Nhập tay ở đâu
 
 | File | Vị trí | Dùng cho |
 |---|---|---|
-| `Assets/Master.xlsx` | `1. Thông tin khách hàng` cột B từ dòng 4 | Khách hàng, hệ thống, hợp đồng, thời gian, nhân sự… |
+| `Assets/Master.xlsx` | `1. Thông tin khách hàng` cột B từ dòng 4 | Khách hàng, hệ thống, hợp đồng, nhân sự |
 | `Assets/Master.xlsx` | `2. Danh mục tài sản` dòng 7+, cột A–O | IP, hostname, vai trò, vùng mạng (cột K), owner |
-| `<HeThong>_VA.xlsx` | `Tổng hợp theo nhóm` cột `Ảnh hưởng` | Nội dung mục "Ảnh hưởng" của card MC-xx trong báo cáo |
-| `<HeThong>_VA.xlsx` | `Chi tiết lỗ hổng` cột V–AC + AF | Điều chỉnh metric CVSS + Exposure theo bối cảnh |
+| `<HT>_VA.xlsx` | `Tổng hợp theo nhóm` cột `Ảnh hưởng` | Nội dung mục "Ảnh hưởng" của card MC-xx |
+| `<HT>_VA.xlsx` | `Chi tiết lỗ hổng` V–AC + AF | Chỉnh metric CVSS + Exposure theo bối cảnh |
 
-`Master.xlsx` **chỉ đọc**. Thiếu input → `[WARN]`, vẫn chạy, ô tương ứng để trống.
-
-`Ảnh hưởng` để trống → theo `impact.fallback` trong `Assets/config/ncs_config.json`:
-`"placeholder"` (in `[Ảnh hưởng tới máy chủ....]`) hoặc `"blank"` (để trống).
+`Master.xlsx` **chỉ đọc**. Thiếu input → `[WARN]`, vẫn chạy, ô để trống.
+`Ảnh hưởng` trống → theo `impact.fallback`: `"placeholder"` (in `[Ảnh hưởng tới máy chủ....]`) hoặc `"blank"`.
 
 ## Tham số
 
@@ -101,16 +87,15 @@ Khoá sheet (không mật khẩu): chỉ mở `V7:AC<last>` (8 metric) + `AF7:AF
 
 | Tham số | Ý nghĩa |
 |---|---|
-| `--inputs DIR` | Thư mục dữ liệu vào (mặc định `inputs/`, fallback `Evidence/.nessus/`) |
+| `--inputs DIR` | Thư mục vào (mặc định `inputs/`, fallback `Evidence/.nessus/`) |
 | `--out DIR` | Thư mục xuất (mặc định `outputs/`) |
 | `--nessus PATH` | File/thư mục `.nessus` cụ thể (lặp lại được) |
 | `--name NAME` | Tên hệ thống khi dùng `--nessus` |
 | `--system NAME` / `--all` | Chọn theo tên / toàn bộ, bỏ qua menu |
-| `--checklist` / `--master` / `--config` | Đường dẫn tài nguyên (mặc định trong `Assets/`) |
-| `--assets XLSX` / `--zones JSON` / `--zone-default ZONE` | Bổ sung thông tin tài sản, vùng mạng |
-| `--customer / --system-name / --period / --staff / --date` | Ghi đè metadata (mặc định đọc từ Master) |
-| `--qa-only` | Chỉ in đối soát + QA |
-| `--overwrite` | Ghi vào `outputs/<name>` kể cả khi đã tồn tại |
+| `--checklist` / `--master` / `--config` | Tài nguyên (mặc định trong `Assets/`) |
+| `--assets XLSX` / `--zones JSON` / `--zone-default ZONE` | Bổ sung tài sản, vùng mạng |
+| `--customer / --system-name / --period / --staff / --date` | Ghi đè metadata (mặc định đọc Master) |
+| `--qa-only` / `--overwrite` | Chỉ in đối soát / ghi đè thư mục đã có |
 
 ### `generate_report.py`
 
@@ -118,20 +103,19 @@ Khoá sheet (không mật khẩu): chỉ mở `V7:AC<last>` (8 metric) + `AF7:AF
 |---|---|
 | `--out DIR` | Thư mục chứa kết quả parse (mặc định `outputs/`) |
 | `--va XLSX` | File `_VA.xlsx` cụ thể (bỏ qua menu) |
+| `--nessus PATH` | Nguồn `.nessus` ngoài `inputs/`/`Evidence/.nessus/` |
 | `--system NAME` / `--all` | Chọn theo tên / toàn bộ |
-| `--nessus PATH` | Nguồn `.nessus` ngoài `inputs/`/`Evidence/.nessus/` (lặp lại được) |
 | `--template DOCX` | Mẫu báo cáo (mặc định `Assets/SAMPLE.docx`) |
-| `--no-pdf` | Chỉ xuất DOCX |
-| `--no-master` | Không đồng bộ lại `Master.xlsx` |
+| `--no-pdf` / `--no-master` | Không xuất PDF / không đồng bộ Master |
 
 ## Quy tắc nghiệp vụ
 
-**Gom nhóm VA** — `Group_Key = [Sản phẩm/HĐH] + [Loại xử lý]`, 3 loại: Nâng cấp/Vá · Chỉnh cấu hình · Lỗ hổng đặc thù.
-Bóc sản phẩm theo **metadata có cấu trúc của Nessus**, không đoán theo tên: CPE `cpe:/a:` trước (rank theo `plugin_name`, phạt tên chung), fallback `cpe:/o:`; ngoài bảng thương hiệu → tự ghép `vendor + product`. Loại xử lý: `patch_publication` / `fixed_pkg` / `installed_pkg` / EoL / `mskb` / `usn` / xref advisory / family `… Local Security Checks` / solution mở đầu *Upgrade-Update-Apply the patch* → **Patch**; solution *Configure/Disable/Enable/Restrict* → **Config**; còn lại → **Specific**. Giao thức lấy `svc_name` trước, regex sau.
+**Gom nhóm** — `Group_Key = [Sản phẩm/HĐH] + [Loại xử lý]`; 3 loại: Nâng cấp/Vá · Chỉnh cấu hình · Lỗ hổng đặc thù.
+Sản phẩm bóc từ **metadata có cấu trúc** của Nessus: CPE `cpe:/a:` trước (rank theo `plugin_name`), fallback `cpe:/o:`; ngoài bảng thương hiệu → tự ghép `vendor + product`. Loại xử lý: `patch_publication` / `fixed_pkg` / EoL / `mskb` / `usn` / xref advisory / family `… Local Security Checks` / solution *Upgrade-Update-Apply the patch* → **Patch**; solution *Configure/Disable/Enable/Restrict* → **Config**; còn lại → **Specific**.
 
-**3 chốt an toàn:** mức độ nhóm = MAX (không trộn tầng) · chuỗi phân rã tự sinh trên tiêu đề · Zero-Miss Check dừng ngay nếu `SUM(Crit/High trong nhóm) ≠ tổng gốc`.
+**3 chốt an toàn:** mức nhóm = MAX · chuỗi phân rã tự sinh trên tiêu đề · Zero-Miss dừng ngay nếu `SUM(Crit/High trong nhóm) ≠ tổng gốc`.
 
-**Exposure & Rủi ro thực tế:**
+**Exposure & Rủi ro:**
 
 | Điều kiện | Exposure |
 |---|---|
@@ -139,21 +123,28 @@ Bóc sản phẩm theo **metadata có cấu trúc của Nessus**, không đoán 
 | Vùng DMZ / Public / Internet | Cao |
 | Vùng LAN / Nội bộ | Trung bình |
 | Vùng MGMT / Cô lập | Thấp |
-| Chưa khai báo vùng | lấy `--zone-default` (mặc định `LAN` → Trung bình) |
+| Chưa khai báo | `--zone-default` (mặc định `LAN` → Trung bình) |
 
 `Rủi ro thực tế = MATRIX[Mức CVSS][Exposure]` · thiếu CVSS → `⚠ nhập tay`.
 
-**Nguồn vùng mạng** (ưu tiên giảm dần): `--zones` → `--assets` (`vlan`/`zone`) → cột K `2. Danh mục tài sản` của `<HeThong>_Master.xlsx` → `Assets/Master.xlsx` → `--zone-default` (`LAN`).
+**Nguồn vùng mạng** (giảm dần): `--zones` → `--assets` (`vlan`/`zone`) → cột K `2. Danh mục tài sản` của `<HT>_Master.xlsx` → `Assets/Master.xlsx` → `--zone-default`.
 
-**Cấu hình ngoài script** — `Assets/config/ncs_config.json`: `risk` (fallback zone, `cvss_version`, ngưỡng CVSS, `zone_map`, ma trận, ánh xạ ưu tiên), `labels`, `style`, `impact`, `va`, **`overrides`** (`cpe_brand`, `product_alias`, `by_plugin_id`, `svc_alias` — bổ sung 1 dòng JSON là xong, không sửa Python). Thiếu file hoặc thiếu khoá → dùng mặc định trong `ncs/config.py` + `[WARN]`, **vẫn chạy**.
+**Cấu hình ngoài script** — `Assets/config/ncs_config.json`: `risk` (fallback zone, `cvss_version`, ngưỡng, `zone_map`, ma trận, ưu tiên), `labels`, `style`, `impact`, `va`, **`overrides`**. Thiếu file/khoá → mặc định trong `ncs/config.py` + `[WARN]`, **vẫn chạy**.
 
-**Báo cáo DOCX** — mức độ + ưu tiên lấy theo **cột W/X đã review trong `_VA.xlsx`** (`report_level`), fallback severity gốc khi Excel trống → DOCX và Excel luôn đồng bộ. Nhãn `CVSS vX.Y` tự nhận theo vector thực tế. `Ảnh hưởng` và `CVSS cao nhất` lấy từ Excel.
+Khi QA báo plugin rơi vào `Khác`, thêm 1 dòng JSON là xong:
 
-**Font/màu báo cáo** — mọi run chèn vào bảng/đoạn đều kế thừa `rPr` của ô/đoạn mẫu trong `SAMPLE.docx`; script **không hardcode cỡ chữ**. Màu `Ưu tiên` (P1 `C00000` · P2 `FFC000` · P3 `FFFF00` · P4 `92D050`) và `Kết quả` (`Đạt` `E2EFDA`/`375623` · `Không đạt` `FBE2D5`/`C00000` · `Cần kiểm tra thủ công` `FFF2CC`/`9C6500` · `Lỗi thực thi` `F8CBAD`/`833C00`) theo SAMPLE.
+```json
+"overrides": {
+  "by_plugin_id": { "12345": { "product": "Oracle HTTP Server", "action": "Patch" } },
+  "product_alias": { "http_server": "HTTP Server" }
+}
+```
 
-**Audit** — map `Mã kiểm tra` (WIN-*/LNX-*) ↔ `compliance-check-name` trong `.nessus`; nhiều sub-control cùng mã → roll-up theo mức xấu nhất (`ERROR > FAILED > WARNING > PASSED`), bằng chứng gắn tiền tố `[tên check]`. Mã không có trong kết quả quét → **để trống**, chỉ báo ở sheet `Đối soát mã` và QA.
+**DOCX** — mức độ + ưu tiên lấy theo **cột W/X đã review** (`report_level`), fallback severity gốc khi Excel trống → DOCX và Excel luôn đồng bộ. Nhãn `CVSS vX.Y` tự nhận theo vector thực tế. Mọi run chèn vào đều kế thừa `rPr` của ô/đoạn mẫu trong `SAMPLE.docx` — script **không hardcode cỡ chữ**.
 
-**Master (file xuất)** — `2. Danh mục tài sản` là nguồn chuẩn, khoá chính `Asset_ID`; đối soát `Asset_ID → IP → Hostname`; chỉ ghi vùng kết quả, không sửa sheet khảo sát 0–5; tự backup `Master_backup_<timestamp>.xlsx`.
+**Audit** — map `Mã kiểm tra` (WIN-*/LNX-*) ↔ `compliance-check-name`; nhiều sub-control cùng mã → roll-up mức xấu nhất (`ERROR > FAILED > WARNING > PASSED`). Mã không có trong kết quả quét → để trống, chỉ báo ở sheet `Đối soát mã` + QA.
+
+**Master (file xuất)** — `2. Danh mục tài sản` là nguồn chuẩn, khoá `Asset_ID`; đối soát `Asset_ID → IP → Hostname`; chỉ ghi vùng kết quả, không sửa sheet 0–5; tự backup `Master_backup_<timestamp>.xlsx`.
 
 ## Cấu trúc
 
@@ -163,32 +154,28 @@ scripts/
 ├── generate_report.py       # Bước 2: _VA.xlsx đã review → DOCX/PDF + Master
 ├── ncs/
 │   ├── pipeline.py          # Lõi dùng chung: discover, load_system, QA, write_*
-│   ├── menu.py              # Menu CLI đánh số (1,3 / 1-4 / all)
-│   ├── cvss_excel.py        # Sheet _CVSS + công thức Excel thuần
-│   ├── va_read.py           # Đọc ngược _VA.xlsx (cached value / fallback Python)
+│   ├── menu.py              # Menu CLI (1,3 / 1-4 / all)
 │   ├── nessus.py            # Parser streaming .nessus (Vuln + Audit)
 │   ├── grouping.py          # Gom nhóm + Zero-Miss
+│   ├── cvss.py              # Tách vector + Base Score (3.0/3.1)
+│   ├── cvss_excel.py        # Sheet _CVSS + công thức Excel thuần
 │   ├── risk.py              # Exposure / Rủi ro / Ưu tiên
-│   ├── cvss.py              # Tách vector CVSS v3 + Base Score
-│   ├── config.py            # Nạp Assets/config/ncs_config.json
+│   ├── config.py            # Nạp ncs_config.json
 │   ├── checklist.py         # Đọc checklist gốc
-│   ├── master_input.py      # Đọc metadata + danh mục tài sản từ Master
-│   ├── build_va.py          # Xuất <HeThong>_VA.xlsx (4 sheet)
-│   ├── build_audit.py       # Xuất <HeThong>_Audit.xlsx
-│   ├── build_master.py      # Xuất <HeThong>_Master.xlsx
-│   ├── report.py            # Sinh DOCX từ SAMPLE.docx + xuất PDF
-│   ├── xlsx_util.py         # Helper định dạng Excel (wrap + auto row height)
+│   ├── master_input.py      # Metadata + danh mục tài sản từ Master
+│   ├── build_va.py          # <HT>_VA.xlsx (4 sheet)
+│   ├── build_audit.py       # <HT>_Audit.xlsx
+│   ├── build_master.py      # <HT>_Master.xlsx
+│   ├── va_read.py           # Đọc ngược _VA.xlsx
+│   ├── report.py            # DOCX từ SAMPLE.docx + PDF
+│   ├── xlsx_util.py         # Wrap + auto row height
 │   └── theme.py             # Màu, font, hằng số
-├── Assets/
-│   ├── Checklists/Checklist_Danh_gia_Goc.xlsx
-│   ├── Master.xlsx
-│   ├── SAMPLE.docx
-│   ├── config/ncs_config.json
-│   └── _Reference/
+├── Assets/                  # Checklists, Master.xlsx, SAMPLE.docx, config/
 ├── Docs/                    # Đặc tả nghiệp vụ
-├── inputs/                  # Dữ liệu quét đầu vào (.nessus)
-├── outputs/                 # Sản phẩm
-└── tests/test_smoke.py
+├── inputs/ · outputs/       # Vào / ra
+└── tests/
+    ├── test_smoke.py
+    └── fixtures/fixture_small.nessus
 ```
 
 ## Test
@@ -197,4 +184,4 @@ scripts/
 python tests/test_smoke.py
 ```
 
-Smoke test chạy **offline** trên `tests/fixtures/fixture_small.nessus` (2 host · 6 lỗ hổng · 3 compliance item), không cần dữ liệu dự án thật.
+Chạy **offline** trên `tests/fixtures/fixture_small.nessus` (2 host · 6 lỗ hổng · 3 compliance item), không cần dữ liệu thật.
