@@ -1,0 +1,120 @@
+<?xml version="1.0" ?>
+<NessusClientData_v2>
+  <Policy>
+    <policyName>fixture</policyName>
+    <Preferences><ServerPreferences><preference><name>x</name><value>y</value></preference></ServerPreferences></Preferences>
+  </Policy>
+  <Report name="fixture-scan">
+    <ReportHost name="10.0.0.1">
+      <HostProperties>
+        <tag name="host-ip">10.0.0.1</tag>
+        <tag name="hostname">fixture-lnx-01</tag>
+        <tag name="operating-system">Linux Kernel 5.15 on Ubuntu 22.04</tag>
+        <tag name="Credentialed_Scan">true</tag>
+        <tag name="mac-address">00:11:22:33:44:55</tag>
+        <tag name="HOST_START">Mon Dec 01 09:00:00 2025</tag>
+        <tag name="HOST_END">Mon Dec 01 10:00:00 2025</tag>
+        <tag name="cpe-0">cpe:/o:canonical:ubuntu_linux:22.04</tag>
+      </HostProperties>
+      <ReportItem port="22" svc_name="ssh" protocol="tcp" severity="4" pluginID="900001" pluginName="Ubuntu 22.04 LTS : OpenSSH vulnerability (USN-9001-1)" pluginFamily="Ubuntu Local Security Checks">
+        <cvss3_base_score>9.8</cvss3_base_score>
+        <cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</cvss3_vector>
+        <risk_factor>Critical</risk_factor>
+        <cve>CVE-2025-9001</cve>
+        <xref>USN-9001-1</xref>
+        <solution>Update the affected openssh package.</solution>
+        <synopsis>The remote host is missing a security patch.</synopsis>
+        <description>The remote Ubuntu host is missing a security update for OpenSSH.</description>
+        <plugin_output>Installed package : openssh-server 1:8.9p1-3
+Fixed package : openssh-server 1:8.9p1-3ubuntu0.1</plugin_output>
+        <plugin_type>local</plugin_type>
+        <plugin_publication_date>2025-11-01T00:00:00Z</plugin_publication_date>
+        <patch_publication_date>2025-11-02T00:00:00Z</patch_publication_date>
+        <usn>USN-9001-1</usn>
+        <cpe>cpe:/a:openbsd:openssh:8.9p1</cpe>
+      </ReportItem>
+      <ReportItem port="443" svc_name="www" protocol="tcp" severity="2" pluginID="900002" pluginName="SSL Medium Strength Cipher Suites Supported (SWEET32)" pluginFamily="General">
+        <cvss3_base_score>5.3</cvss3_base_score>
+        <cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N</cvss3_vector>
+        <risk_factor>Medium</risk_factor>
+        <solution>Reconfigure the service to disable medium strength ciphers.</solution>
+        <synopsis>The remote service supports medium strength ciphers.</synopsis>
+        <description>The remote host supports the use of SSL ciphers that offer medium strength encryption.</description>
+        <plugin_type>remote</plugin_type>
+        <plugin_publication_date>2016-10-01T00:00:00Z</plugin_publication_date>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="1" pluginID="900003" pluginName="ICMP Timestamp Request Remote Date Disclosure" pluginFamily="General">
+        <cvss3_base_score>2.1</cvss3_base_score>
+        <cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N</cvss3_vector>
+        <risk_factor>Low</risk_factor>
+        <solution>Filter out the ICMP timestamp requests (13), and the outgoing ICMP timestamp replies (14).</solution>
+        <synopsis>It is possible to determine the exact time of the remote host.</synopsis>
+        <description>The remote host answers to ICMP timestamp requests.</description>
+        <plugin_type>remote</plugin_type>
+        <plugin_publication_date>1999-06-01T00:00:00Z</plugin_publication_date>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="900004" pluginName="Nessus Scan Information" pluginFamily="Settings">
+        <description>This plugin displays information about the Nessus scan.</description>
+        <plugin_type>mixed</plugin_type>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="900101" pluginName="LNX-AUTH-01 (Cấp độ 1) Đổi tên tài khoản root" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">LNX-AUTH-01 (Cấp độ 1) Đổi tên tài khoản root</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">FAILED</cm:compliance-result>
+        <cm:compliance-actual-value xmlns:cm="http://www.nessus.org/cm">root</cm:compliance-actual-value>
+        <cm:compliance-policy-value xmlns:cm="http://www.nessus.org/cm">not root</cm:compliance-policy-value>
+        <cm:compliance-info xmlns:cm="http://www.nessus.org/cm">Tài khoản root mặc định vẫn tồn tại.</cm:compliance-info>
+        <cm:compliance-solution xmlns:cm="http://www.nessus.org/cm">Đổi tên tài khoản root.</cm:compliance-solution>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">lnx.audit</cm:compliance-audit-file>
+        <cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">CIS</cm:compliance-benchmark-name>
+        <cm:compliance-benchmark-version xmlns:cm="http://www.nessus.org/cm">1.0</cm:compliance-benchmark-version>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="900102" pluginName="LNX-AUTH-02 (Cấp độ 1) Khóa tài khoản sau 5 lần đăng nhập sai" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">LNX-AUTH-02 (Cấp độ 1) Khóa tài khoản sau 5 lần đăng nhập sai</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">PASSED</cm:compliance-result>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">lnx.audit</cm:compliance-audit-file>
+      </ReportItem>
+    </ReportHost>
+    <ReportHost name="10.0.0.2">
+      <HostProperties>
+        <tag name="host-ip">10.0.0.2</tag>
+        <tag name="hostname">fixture-win-01</tag>
+        <tag name="operating-system">Microsoft Windows Server 2022 Standard Build 20348</tag>
+        <tag name="Credentialed_Scan">true</tag>
+        <tag name="HOST_END">Mon Dec 01 10:05:00 2025</tag>
+        <tag name="cpe-0">cpe:/o:microsoft:windows_server_2022</tag>
+      </HostProperties>
+      <ReportItem port="445" svc_name="cifs" protocol="tcp" severity="3" pluginID="900005" pluginName="SMB Signing not required" pluginFamily="Misc.">
+        <cvss3_base_score>7.5</cvss3_base_score>
+        <cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N</cvss3_vector>
+        <risk_factor>High</risk_factor>
+        <solution>Configure the SMB server to require message signing.</solution>
+        <synopsis>Signing is not required on the remote SMB server.</synopsis>
+        <description>Message signing is disabled on the remote SMB server.</description>
+        <plugin_type>remote</plugin_type>
+        <plugin_publication_date>2015-05-01T00:00:00Z</plugin_publication_date>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="4" pluginID="900006" pluginName="Microsoft Windows Server 2022 Security Updates (KB5099999)" pluginFamily="Windows : Microsoft Bulletins">
+        <cvss3_base_score>9.1</cvss3_base_score>
+        <cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N</cvss3_vector>
+        <risk_factor>Critical</risk_factor>
+        <cve>CVE-2025-9002</cve>
+        <mskb>5099999</mskb>
+        <solution>Apply the cumulative update KB5099999.</solution>
+        <synopsis>The remote Windows host is missing a security update.</synopsis>
+        <description>The remote Windows host is missing security update KB5099999.</description>
+        <plugin_type>local</plugin_type>
+        <plugin_publication_date>2025-11-10T00:00:00Z</plugin_publication_date>
+        <patch_publication_date>2025-11-11T00:00:00Z</patch_publication_date>
+        <cpe>cpe:/a:microsoft:windows_server_2022</cpe>
+      </ReportItem>
+      <ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="900103" pluginName="WIN-AUTH-01 (Cấp độ 1) Đổi tên tài khoản Administrator mặc định" pluginFamily="Policy Compliance">
+        <compliance>true</compliance>
+        <cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">WIN-AUTH-01 (Cấp độ 1) Đổi tên tài khoản Administrator mặc định</cm:compliance-check-name>
+        <cm:compliance-result xmlns:cm="http://www.nessus.org/cm">FAILED</cm:compliance-result>
+        <cm:compliance-audit-file xmlns:cm="http://www.nessus.org/cm">win.audit</cm:compliance-audit-file>
+      </ReportItem>
+    </ReportHost>
+  </Report>
+</NessusClientData_v2>

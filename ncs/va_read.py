@@ -105,6 +105,7 @@ def _from_detail(path: Path, res: dict) -> int:
     hdr = _header_map(ws)
     c_code = hdr.get("Mã nhóm")
     c_edit_exp = hdr.get("Exposure (tính lại)") or hdr.get("Exposure")
+    c_vec = hdr.get("Vector")
     vec_cols = {k: hdr.get(k) for k in COLS}
     if not c_code or any(v is None for v in vec_cols.values()):
         wb.close()
@@ -121,7 +122,8 @@ def _from_detail(path: Path, res: dict) -> int:
         code = str(code).strip()
         vals = {k: str(ws.cell(r, col).value or "").strip() for k, col in vec_cols.items()}
         parts = {k: vals[k] for k in COLS}
-        score = cvss.base_score(parts)
+        vector = str(ws.cell(r, c_vec).value or "") if c_vec else ""
+        score = cvss.base_score(parts, cvss.version_of(vector))
         exp = str(ws.cell(r, c_edit_exp).value or "").strip() if c_edit_exp else ""
         rk, rep = risk.risk_of(score, exp)
         item = {"score": score, "exposure": exp, "risk": rk, "report": rep,

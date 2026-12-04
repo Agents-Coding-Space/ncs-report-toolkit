@@ -17,6 +17,7 @@ Evidence/
 Outputs/
 outputs/
 *.nessus
+!tests/fixtures/*.nessus
 *.pdf
 
 # Tạm

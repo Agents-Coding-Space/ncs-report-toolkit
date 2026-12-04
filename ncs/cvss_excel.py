@@ -7,10 +7,13 @@ Vì sao dùng công thức thay vì ghi giá trị tĩnh:
 
 Sai số dấu phẩy động: bọc `ROUND(x,5)` trước `ROUNDUP(...,1)` để khớp tuyệt đối
 với `math.ceil(x*10)/10` của Python (đã đối soát 85/85 dòng).
+
+Phạm vi công thức (`last_row`) do nơi gọi truyền vào = số dòng dữ liệu thật,
+KHÔNG dùng hằng số cứng → hệ thống lớn không bị bỏ sót dòng.
 """
 from __future__ import annotations
 
-from . import risk, theme
+from . import cvss, risk, theme
 
 SHEET = "_CVSS"
 
@@ -50,12 +53,13 @@ PRIO_FIRST = 17
 PRIO_LAST = PRIO_FIRST + len(MTX_GRADES) - 1     # 21
 
 DET = "'Chi tiết lỗ hổng'"
-R_MAX = 2000          # chặn trên vùng dữ liệu (đủ cho mọi dự án thực tế)
+GRP = "'Tổng hợp theo nhóm'"
+HDR_ROW = 6
 
 
 def write_sheet(ws) -> None:
     """Ghi toàn bộ bảng tra. Mọi nhãn lấy từ config → đổi JSON là đổi cả file."""
-    ws["A1"] = "BẢNG TRA CVSS v3.1 — KHÔNG SỬA (script tự sinh)"
+    ws["A1"] = f"BẢNG TRA CVSS v{cvss.VERSION} — KHÔNG SỬA (script tự sinh)"
     ws["A1"].font = theme.F(11, True, theme.NAVY)
 
     ws[f"{KEY_COL}3"] = "Khóa metric"
@@ -100,6 +104,17 @@ def _key_range() -> str:
     return f"{SHEET}!${KEY_COL}${KEY_FIRST}:${VAL_COL}${KEY_LAST}"
 
 
+def _impact_expr(isc: str, r: int) -> str:
+    """Công thức Impact cho CẢ 2 phiên bản — chọn theo tiền tố vector ở cột M.
+
+    Nhờ vậy: vector `CVSS:3.1/...` dùng công thức v3.1; vector `CVSS:3.0/...`
+    (Nessus xuất mặc định) vẫn khớp tuyệt đối điểm Base Score gốc.
+    """
+    v30 = f"7.52*({isc}-0.029)-3.25*({isc}-0.02)^15"
+    v31 = f"7.52*({isc}-0.029)-3.25*({isc}*0.9731-0.02)^13"
+    return f'IF(ISNUMBER(SEARCH("CVSS:3.1",$M{r})),{v31},{v30})'
+
+
 def detail_formulas(row: int) -> dict[int, str]:
     """Cột 30..46 của sheet 'Chi tiết lỗ hổng' (AD..AT) cho dòng `row`."""
     r = row
@@ -117,7 +132,7 @@ def detail_formulas(row: int) -> dict[int, str]:
         40: (f'=IFERROR(1-(1-VLOOKUP("CIA:"&{c},{kr},2,FALSE))'
              f'*(1-VLOOKUP("CIA:"&{i_},{kr},2,FALSE))'
              f'*(1-VLOOKUP("CIA:"&{a},{kr},2,FALSE)),0)'),
-        41: f'=IF({s}="C",7.52*({isc}-0.029)-3.25*({isc}-0.02)^15,6.42*{isc})',
+        41: f'=IF({s}="C",{_impact_expr(isc, r)},6.42*{isc})',
         42: f"=8.22*{w_av}*{w_ac}*{w_pr}*{w_ui}",
         43: f'=IF({imp}<=0,0,IF({s}="C",MIN(1.08*({imp}+{exp_}),10),MIN({imp}+{exp_},10)))',
         44: f'=IF(COUNTA($V{r}:$AC{r})<8,"",ROUNDUP(ROUND({base},5),1))',
@@ -143,11 +158,15 @@ def detail_formulas(row: int) -> dict[int, str]:
     }
 
 
-def group_formulas(row: int) -> dict[int, str]:
-    """Cột 20..24 của sheet 'Tổng hợp theo nhóm' (T..X)."""
+def group_formulas(row: int, last_row: int) -> dict[int, str]:
+    """Cột 20..24 của sheet 'Tổng hợp theo nhóm' (T..X).
+
+    `last_row` = dòng cuối thật của sheet 'Chi tiết lỗ hổng' (6 + số dòng).
+    """
     r = row
     code = f"$B{r}"
-    rng = lambda col: f"{DET}!${col}$7:${col}${R_MAX}"      # noqa: E731
+    last = max(int(last_row or 0), HDR_ROW + 1)
+    rng = lambda col: f"{DET}!${col}$7:${col}${last}"      # noqa: E731
     return {
         20: f'=IFERROR(_xlfn.MAXIFS({rng("AD")},{rng("B")},{code}),"")',
         21: (f'=IFERROR(INDEX({SHEET}!$D${EXP_FIRST}:$D${EXP_LAST},'
@@ -159,3 +178,29 @@ def group_formulas(row: int) -> dict[int, str]:
         24: (f'=IF($W{r}="","",IFERROR(INDEX({SHEET}!$M${PRIO_FIRST}:$M${PRIO_LAST},'
              f'MATCH($W{r},{SHEET}!$L${PRIO_FIRST}:$L${PRIO_LAST},0)),""))'),
     }
+
+
+# ---------------------------------------------------------------- đếm theo host
+def host_count_formulas(col_ip: str, row: int, last_row: int,
+                        level_col: str = "W") -> dict[int, str]:
+    """4 công thức đếm số NHÓM theo từng mức độ cho 1 host (sheet 'Thông tin chung').
+
+    Vì sao không dùng COUNTIFS + wildcard `"*"&IP&"*"`:
+      IP `192.0.2.1` sẽ khớp cả `192.0.2.10`, `192.0.2.14`, `192.0.2.145` → đếm sai.
+    Cách đúng: bọc cả 2 vế bằng dấu phân cách `", "` rồi SEARCH → so khớp NGUYÊN TOKEN.
+    Cột mức độ dùng `level_col` = "W" (Mức độ tính lại) để Sheet 1 tự nhảy khi đổi dropdown.
+    """
+    last = max(int(last_row or 0), HDR_ROW + 1)
+    ips = f"{GRP}!$G$7:$G${last}"
+    lvls = f"{GRP}!${level_col}$7:${level_col}${last}"
+    raw = f"{GRP}!$C$7:$C${last}"
+    needle = f'", "&${col_ip}{row}&","'
+    hay = f'", "&{ips}&", "'
+    hit = f"--ISNUMBER(SEARCH({needle},{hay}))"
+    out = {}
+    for k, grade in enumerate((theme.SEV_CRIT, theme.SEV_HIGH, theme.SEV_MED, theme.SEV_LOW)):
+        # ưu tiên cột tính lại; ô trống (thiếu CVSS) → fallback mức gốc để không mất nhóm
+        cond = f'--((({lvls}="{grade}")+(({lvls}="")*({raw}="{grade}")))>0)'
+        out[7 + k] = f"=SUMPRODUCT({hit},{cond})"
+    out[11] = f"=SUMPRODUCT({hit})"
+    return out

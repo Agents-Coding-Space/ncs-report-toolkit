@@ -20,6 +20,8 @@ DEFAULT_PATH = ROOT / "Assets" / "config" / "ncs_config.json"
 DEFAULTS: dict = {
     "risk": {
         "fallback_zone": "LAN",
+        # "3.1" (mặc định, công thức Impact v3.1) hoặc "3.0" (khớp điểm Nessus cũ)
+        "cvss_version": "3.1",
         "cvss_thresholds": {"critical": 9.0, "high": 7.0, "medium": 4.0},
         "zone_map": {
             "dmz": "Cao", "public": "Cao", "internet": "Cao", "external": "Cao",
@@ -79,6 +81,18 @@ DEFAULTS: dict = {
         "extra_sheets": False,
         "protect": True,
     },
+    # Ghi đè nhận diện sản phẩm / loại xử lý / giao thức khi heuristic sai.
+    # Khoá là chuỗi; rỗng = dùng thuật toán tự động trong ncs/grouping.py.
+    "overrides": {
+        # "vendor|product" → tên hiển thị đẹp (chỉ làm đẹp, KHÔNG dùng để detect)
+        "cpe_brand": {},
+        # "vendor:product" → tên sản phẩm chuẩn hoá (gom các biến thể về 1 nhóm)
+        "product_alias": {},
+        # plugin_id → {"product": "...", "action": "Patch|Config|Specific"}
+        "by_plugin_id": {},
+        # svc_name của Nessus → nhãn giao thức
+        "svc_alias": {},
+    },
 }
 
 CFG: dict = deepcopy(DEFAULTS)
@@ -129,9 +143,10 @@ def get(section: str, key: str, default=None):
 
 def apply() -> None:
     """Đẩy cấu hình vào các dict dùng chung (mutate in-place để giữ reference)."""
-    from . import risk, theme
+    from . import cvss, grouping, risk, theme
 
     r = CFG["risk"]
+    cvss.VERSION = str(r.get("cvss_version") or "3.1")
     risk.ZONE_MAP.clear()
     risk.ZONE_MAP.update(r["zone_map"])
     risk.RISK_MATRIX.clear()
@@ -171,3 +186,19 @@ def apply() -> None:
     theme.RESULT_FILL.clear()
     theme.RESULT_FILL.update({k: tuple(v) for k, v in st["result_fill"].items()})
     theme.MAX_CELL = int(st["max_cell"])
+
+    ov = CFG.get("overrides") or {}
+    grouping.CPE_BRAND.clear()
+    grouping.CPE_BRAND.update({tuple(k.split("|", 1)): v
+                               for k, v in (ov.get("cpe_brand") or {}).items()
+                               if "|" in k})
+    grouping.PRODUCT_ALIAS.clear()
+    grouping.PRODUCT_ALIAS.update({k.lower(): v
+                                   for k, v in (ov.get("product_alias") or {}).items()})
+    grouping.PLUGIN_OVERRIDE.clear()
+    grouping.PLUGIN_OVERRIDE.update({str(k): v
+                                     for k, v in (ov.get("by_plugin_id") or {}).items()})
+    grouping.SVC_ALIAS.clear()
+    grouping.SVC_ALIAS.update(grouping.SVC_ALIAS_DEFAULT)
+    grouping.SVC_ALIAS.update({k.lower(): v
+                               for k, v in (ov.get("svc_alias") or {}).items()})

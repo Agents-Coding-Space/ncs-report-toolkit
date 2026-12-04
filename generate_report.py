@@ -40,6 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Thư mục chứa kết quả parse (mặc định outputs/).")
     p.add_argument("--va", action="append", metavar="XLSX",
                    help="File _VA.xlsx cụ thể (bỏ qua menu).")
+    p.add_argument("--nessus", action="append", metavar="PATH",
+                   help="Nguồn .nessus (file/thư mục) cho hệ thống đang xuất — "
+                        "dùng khi nguồn không nằm trong inputs/ hay Evidence/.nessus/.")
     p.add_argument("--system", metavar="NAME", help="Tên hệ thống cần xuất báo cáo.")
     p.add_argument("--all", action="store_true", help="Xuất mọi hệ thống, không hỏi.")
     p.add_argument("--checklist", default=str(pipeline.DEFAULT_CHECKLIST), metavar="XLSX")
@@ -120,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{'=' * 70}\n### {name}  ({va_path})\n{'=' * 70}")
 
         paths = find_source(name)
+        if not paths and args.nessus:
+            paths = [p for raw in args.nessus for p in
+                     (sorted(Path(raw).rglob("*.nessus")) if Path(raw).is_dir()
+                      else [Path(raw)] if Path(raw).exists() else [])]
         if not paths:
             print(f"[ERR] không tìm thấy .nessus nguồn cho '{name}' trong "
                   f"{pipeline.INPUTS} / {pipeline.INPUTS_LEGACY}")

@@ -11,11 +11,9 @@ from __future__ import annotations
 import copy
 import re
 from collections import Counter, defaultdict
-from datetime import datetime
 from pathlib import Path
 
 from docx import Document
-from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -23,9 +21,8 @@ from docx.shared import Pt, RGBColor
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-from . import theme
-from .theme import (PRIO_FILL, PRIO_FONT, PRIO_LABEL, RESULT_RANK, RESULT_VI,
-                    SEV_INT, SEV_ORDER)
+from . import cvss, theme
+from .theme import (PRIO_FILL, PRIO_FONT, PRIO_LABEL, RESULT_RANK, RESULT_VI)
 
 # ---------------------------------------------------------------- helpers
 def _iter_body(doc):
@@ -342,6 +339,15 @@ def clone_block(elements: list, after=None) -> list:
 
 
 # ---------------------------------------------------------------- dữ liệu phụ trợ
+def _level(g: dict) -> str:
+    """Mức độ dùng cho DOCX = giá trị đã review trong _VA.xlsx.
+
+    Ưu tiên `report_level` (Excel cột W / Mức độ tính lại) → fallback `severity`
+    (MAX severity gốc Nessus) khi người dùng chưa review.
+    """
+    return (g.get("report_level") or g.get("severity") or "")
+
+
 def _host_stats(hosts, checklist, groups=None):
     """Thống kê theo host.
 
@@ -351,7 +357,7 @@ def _host_stats(hosts, checklist, groups=None):
     by_host = defaultdict(lambda: Counter())
     for g in (groups or []):
         for ip in g.get("hosts") or []:
-            by_host[ip][g["severity"]] += 1
+            by_host[ip][_level(g)] += 1
     out = {}
     for h in hosts:
         cnt = Counter(v.severity for v in h.vulns)
@@ -387,7 +393,6 @@ def build(ctx: dict, out_docx: Path, template: Path) -> dict:
     date = ctx["date"]
     hosts = ctx["hosts"]
     groups = ctx["groups"]
-    rows = ctx["rows"]
     checklist = ctx["checklist"]
     meta = ctx.get("meta", {})
 
@@ -400,11 +405,11 @@ def build(ctx: dict, out_docx: Path, template: Path) -> dict:
     # VA đếm theo nhóm nguyên nhân (1 nhóm = 1 dòng ở Mục 4.2), không cộng dồn per-host
     for g in groups:
         key = {"Nghiêm trọng": "crit", "Cao": "high", "Trung bình": "med",
-               "Thấp": "low", "Thông tin": "info"}.get(g["severity"])
+               "Thấp": "low", "Thông tin": "info"}.get(_level(g))
         if key:
             tot[key] += 1
 
-    _fill_metadata(doc, meta, project, date, hosts)
+    _fill_metadata(doc, meta, project, date, hosts, _cvss_label(groups))
     _fill_scope(doc, hosts)
     _fill_summary(doc, hosts, stats, tot)
     _fill_va_overview(doc, hosts, stats)
@@ -422,7 +427,7 @@ def build(ctx: dict, out_docx: Path, template: Path) -> dict:
 
 
 # ---------------------------------------------------------------- 1. metadata
-def _fill_metadata(doc, meta, project, date, hosts):
+def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
     tbls = find_tables(doc, "Tên tài liệu")
     if tbls:
         t = tbls[0]
@@ -453,9 +458,10 @@ def _fill_metadata(doc, meta, project, date, hosts):
         "[Ngày phê duyệt]": meta.get("approval_date") or date,
         "CIS Benchmark [Tên bộ tiêu chuẩn, phiên bản, mức áp dụng]":
             "Bộ tiêu chuẩn TCVN 11930:2017",
-        "CVSS [Phiên bản áp dụng]": "CVSS v3.1",
+        "CVSS [Phiên bản áp dụng]": cvss_label,
+        "CVSS v3.1": cvss_label,        # câu phương pháp luận trong SAMPLE
         "[Tên bộ tiêu chuẩn, phiên bản, mức áp dụng]": "TCVN 11930:2017",
-        "[Phiên bản áp dụng]": "CVSS v3.1",
+        "[Phiên bản áp dụng]": cvss_label,
         "[Nessus Professional]": "Nessus Professional",
         "[CIS Benchmark cho hệ điều hành máy chủ]": "TCVN 11930:2017",
         "[Số lượng thiết bị/máy chủ]": str(len(hosts)),
@@ -543,6 +549,14 @@ def _fill_summary(doc, hosts, stats, tot):
 
 
 # ---------------------------------------------------------------- 4. VA overview
+def _cvss_label(groups) -> str:
+    """Nhãn phiên bản CVSS khớp vector thực tế của dữ liệu (3.0 / 3.1)."""
+    vers = sorted({g.get("cvss_version") for g in (groups or []) if g.get("cvss_version")})
+    if not vers:
+        return f"CVSS v{cvss.VERSION or '3.1'}"
+    return "CVSS " + " / ".join(f"v{v}" for v in vers)
+
+
 def _fill_va_overview(doc, hosts, stats):
     tbls = find_tables(doc, "Hostname", "Địa chỉ IP", "Nghiêm trọng")
     if not tbls:
@@ -578,14 +592,14 @@ def _fill_va_list(doc, groups):
     for row, g in zip(rows, groups):
         # SAMPLE dùng hostname ở cột "Đối tượng ảnh hưởng" (không phải IP)
         names = g.get("host_names") or g["hosts"]
-        vals = [g["code"], g["title"], g["severity"],
+        vals = [g["code"], g["title"], _level(g),
                 round(g["cvss_max"], 1) if g["cvss_max"] else "—",
                 "\n".join(names[:6]) + (f"\n(+{len(names) - 6})" if len(names) > 6 else "")]
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 2, 3) else None)
-        style_cell(row.cells[2], SEV_STYLE, g["severity"])
+        style_cell(row.cells[2], SEV_STYLE, _level(g))
 
 
 # ---------------------------------------------------------------- 6. finding cards
@@ -642,12 +656,16 @@ def _fill_one_card(doc, els, g):
     tbl = Table(els[1], doc)
     rows = tbl.rows
     if len(rows) >= 3:
-        set_cell(rows[0].cells[1], g["severity"], bold=True)
-        style_cell(rows[0].cells[1], SEV_STYLE, g["severity"])
+        lvl = _level(g)
+        set_cell(rows[0].cells[1], lvl, bold=True)
+        style_cell(rows[0].cells[1], SEV_STYLE, lvl)
+        ver = g.get("cvss_version")
+        if ver and "cvss" in (rows[0].cells[2].text or "").lower():
+            set_cell(rows[0].cells[2], f"CVSS v{ver}")
         set_cell(rows[0].cells[3], f"{g['cvss_max']:.1f}" if g["cvss_max"] else "—", bold=True)
         set_cell(rows[1].cells[1], ", ".join(g["hosts"][:4]))
-        set_cell(rows[1].cells[3], _prio_label(g["severity"]), bold=True)
-        _text_color(rows[1].cells[3], _prio_font(g["severity"]))
+        set_cell(rows[1].cells[3], _prio_label(lvl), bold=True)
+        _text_color(rows[1].cells[3], _prio_font(lvl))
         set_cell(rows[2].cells[1], g["cves"][:300])
 
     # Mô tả
@@ -948,14 +966,14 @@ def _fill_roadmap(doc, groups):
     t = tbls[0]
     rows = ensure_rows(t, len(groups), keep=1, template_idx=1)
     for row, g in zip(rows, groups):
-        vals = [_prio_label(g["severity"]), g["code"], g["title"],
+        vals = [_prio_label(_level(g)), g["code"], g["title"],
                 ", ".join(g["hosts"][:5]) + (f" (+{len(g['hosts']) - 5})" if len(g["hosts"]) > 5 else ""),
                 theme.ROADMAP_STATUS]
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 1, 4) else None)
-        style_cell(row.cells[0], _prio_style(), _prio_key(g["severity"]))
+        style_cell(row.cells[0], _prio_style(), _prio_key(_level(g)))
         _text_color(row.cells[4], theme.ROADMAP_STATUS_FONT)
 
 

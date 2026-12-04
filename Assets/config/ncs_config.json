@@ -2,6 +2,7 @@
   "_comment": "Cấu hình đồng nhất cho ncs_report.py — sửa file này thay vì sửa code. Mọi khoá đều tuỳ chọn; thiếu thì dùng mặc định trong ncs/config.py.",
   "risk": {
     "fallback_zone": "LAN",
+    "cvss_version": "3.1",
     "cvss_thresholds": {
       "critical": 9.0,
       "high": 7.0,
@@ -138,5 +139,20 @@
       "P4": "548235"
     },
     "roadmap_status_font": "7F7F7F"
+  },
+  "impact": {
+    "placeholder": "[Ảnh hưởng tới máy chủ....]",
+    "fallback": "placeholder"
+  },
+  "va": {
+    "extra_sheets": false,
+    "protect": true
+  },
+  "overrides": {
+    "_comment": "Bổ sung 1 dòng ở đây khi QA báo plugin rơi vào 'Khác'/'Specific' — KHÔNG cần sửa Python.",
+    "cpe_brand": {},
+    "product_alias": {},
+    "by_plugin_id": {},
+    "svc_alias": {}
   }
 }

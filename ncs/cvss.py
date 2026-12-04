@@ -1,12 +1,17 @@
-"""CVSS v3.0 — tách vector thành từng metric, tính lại Base Score.
+"""CVSS v3.1 — tách vector thành từng metric, tính lại Base Score.
 
-Dùng để: mỗi metric là 1 cột trong Excel (dropdown), và tính lại điểm khi người
-dùng đổi lựa chọn. Công thức khớp 100% với CVSS v3.0/3.1 của Nessus (đã đối soát
-85/85 dòng có vector).
+`VERSION` được `ncs.config.apply()` gán từ `risk.cvss_version` trong
+Assets/config/ncs_config.json:
+  · "3.1" (mặc định) — công thức Impact chuẩn v3.1:
+        S:C → 7.52*(ISC-0.029) - 3.25*(ISC*0.9731 - 0.02)^13
+  · "3.0" — công thức cũ (7.52*(ISC-0.029) - 3.25*(ISC-0.02)^15), khớp tuyệt đối
+    với điểm Base Score mà Nessus báo cho vector `CVSS:3.0/...`.
 """
 from __future__ import annotations
 
 import math
+
+VERSION = "3.1"
 
 # giá trị hợp lệ cho dropdown trong Excel
 VALUES = {
@@ -49,8 +54,28 @@ def valid(parts: dict) -> bool:
     return all(parts.get(k) in VALUES[k] for k in ORDER)
 
 
-def base_score(parts: dict) -> float | None:
-    """CVSS v3.0 Base Score; None nếu thiếu/sai metric."""
+def impact_of(iss: float, scope: str, version: str | None = None) -> float:
+    """Impact sub-score theo `version` (mặc định `VERSION` đang cấu hình)."""
+    if scope != "C":
+        return 6.42 * iss
+    ver = version or VERSION
+    if ver == "3.0":
+        return 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15
+    return 7.52 * (iss - 0.029) - 3.25 * (iss * 0.9731 - 0.02) ** 13
+
+
+def version_of(vector: str) -> str:
+    """Phiên bản CVSS ghi trong vector ('3.1' / '3.0'); không rõ → VERSION."""
+    v = (vector or "").upper()
+    if "CVSS:3.1" in v:
+        return "3.1"
+    if "CVSS:3.0" in v:
+        return "3.0"
+    return VERSION
+
+
+def base_score(parts: dict, version: str | None = None) -> float | None:
+    """CVSS v3.x Base Score; None nếu thiếu/sai metric."""
     if not valid(parts):
         return None
     s = parts["S"]
@@ -63,13 +88,16 @@ def base_score(parts: dict) -> float | None:
         prf = 0.62 if pr == "L" else 0.27
     cia = _W["CIA"]
     iss = 1 - (1 - cia[parts["C"]]) * (1 - cia[parts["I"]]) * (1 - cia[parts["A"]])
-    impact = 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15 if s == "C" else 6.42 * iss
-    expl = 8.22 * _W["AV"][parts["AV"]] * _W["AC"][parts["AC"]] * prf * _W["UI"][parts["UI"]]
+    if iss <= 0:
+        return 0.0
+    impact = impact_of(iss, s, version)
     if impact <= 0:
         return 0.0
+    expl = 8.22 * _W["AV"][parts["AV"]] * _W["AC"][parts["AC"]] * prf * _W["UI"][parts["UI"]]
     raw = min(1.08 * (impact + expl), 10) if s == "C" else min(impact + expl, 10)
     return math.ceil(raw * 10) / 10
 
 
 def score_of(vector: str) -> float | None:
-    return base_score(parse(vector))
+    """Điểm từ chuỗi vector — tự chọn công thức đúng phiên bản ghi trong vector."""
+    return base_score(parse(vector), version_of(vector))

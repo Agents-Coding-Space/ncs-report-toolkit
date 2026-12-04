@@ -58,9 +58,9 @@ Chưa mở Excel/Ctrl+S (ô công thức chưa có cached value) → script in `
 
 | Sheet | Nội dung |
 |---|---|
-| `Thông tin chung` | Trạng thái quét từng máy; số liệu là `COUNTIFS` trỏ sang sheet chi tiết → tự nhảy |
+| `Thông tin chung` | Trạng thái quét từng máy; số liệu đếm theo **nguyên token IP** + cột **W (Mức độ tính lại)**, fallback cột C khi W trống → tự nhảy |
 | `Tổng hợp theo nhóm` | 1 dòng / nhóm `MC-xx`; cột 20–24 là công thức (`MAXIFS/MINIFS` + ma trận rủi ro); cột 25 `Ảnh hưởng` **người dùng nhập** |
-| `Chi tiết lỗ hổng` | 1 dòng / (host, plugin). Cột A–U dữ liệu gốc Nessus (khoá). Cột V–AC: 8 metric CVSS (dropdown). Cột AD–AI: công thức tính lại. Cột AJ–AS: helper ẩn |
+| `Chi tiết lỗ hổng` | 1 dòng / (host, plugin). Cột A–U dữ liệu gốc Nessus (khoá). Cột V–AC: 8 metric CVSS (dropdown, **mở khoá**). Cột AD–AE: điểm/mức CVSS **công thức, khoá**. AF: Exposure (dropdown, mở khoá). AG–AI: rủi ro / mức báo cáo / ưu tiên (công thức) |
 | `_CVSS` | `veryHidden` — bảng tra hệ số v3.1, ngưỡng mức độ, danh sách Exposure, ma trận `Mức CVSS × Exposure`, ánh xạ ưu tiên |
 
 Bật lại 2 sheet cũ (`Dữ liệu gốc Nessus`, `Đối soát dữ liệu`) bằng `"va": {"extra_sheets": true}`.
@@ -79,7 +79,7 @@ AI Ưu tiên          INDEX/MATCH bảng P1..P4
 
 Sai số dấu phẩy động được xử lý bằng `ROUND(x,5)` trước `ROUNDUP(...,1)` → khớp `math.ceil(x*10)/10` của Python.
 
-Khoá sheet (không mật khẩu): chỉ mở `V7:AF<last>` (8 metric + Exposure) và `Y7:Y<last>` (Ảnh hưởng). Tắt bằng `"va": {"protect": false}`.
+Khoá sheet (không mật khẩu): chỉ mở `V7:AC<last>` (8 metric) + `AF7:AF<last>` (Exposure) và `Y7:Y<last>` (Ảnh hưởng); AD/AE là công thức nên **luôn khoá**. Tắt bằng `"va": {"protect": false}`.
 
 ## Nhập tay ở đâu
 
@@ -88,7 +88,7 @@ Khoá sheet (không mật khẩu): chỉ mở `V7:AF<last>` (8 metric + Exposure
 | `Assets/Master.xlsx` | `1. Thông tin khách hàng` cột B từ dòng 4 | Khách hàng, hệ thống, hợp đồng, thời gian, nhân sự… |
 | `Assets/Master.xlsx` | `2. Danh mục tài sản` dòng 7+, cột A–O | IP, hostname, vai trò, vùng mạng (cột K), owner |
 | `<HeThong>_VA.xlsx` | `Tổng hợp theo nhóm` cột `Ảnh hưởng` | Nội dung mục "Ảnh hưởng" của card MC-xx trong báo cáo |
-| `<HeThong>_VA.xlsx` | `Chi tiết lỗ hổng` cột V–AF | Điều chỉnh metric CVSS + Exposure theo bối cảnh |
+| `<HeThong>_VA.xlsx` | `Chi tiết lỗ hổng` cột V–AC + AF | Điều chỉnh metric CVSS + Exposure theo bối cảnh |
 
 `Master.xlsx` **chỉ đọc**. Thiếu input → `[WARN]`, vẫn chạy, ô tương ứng để trống.
 
@@ -119,6 +119,7 @@ Khoá sheet (không mật khẩu): chỉ mở `V7:AF<last>` (8 metric + Exposure
 | `--out DIR` | Thư mục chứa kết quả parse (mặc định `outputs/`) |
 | `--va XLSX` | File `_VA.xlsx` cụ thể (bỏ qua menu) |
 | `--system NAME` / `--all` | Chọn theo tên / toàn bộ |
+| `--nessus PATH` | Nguồn `.nessus` ngoài `inputs/`/`Evidence/.nessus/` (lặp lại được) |
 | `--template DOCX` | Mẫu báo cáo (mặc định `Assets/SAMPLE.docx`) |
 | `--no-pdf` | Chỉ xuất DOCX |
 | `--no-master` | Không đồng bộ lại `Master.xlsx` |
@@ -126,7 +127,7 @@ Khoá sheet (không mật khẩu): chỉ mở `V7:AF<last>` (8 metric + Exposure
 ## Quy tắc nghiệp vụ
 
 **Gom nhóm VA** — `Group_Key = [Sản phẩm/HĐH] + [Loại xử lý]`, 3 loại: Nâng cấp/Vá · Chỉnh cấu hình · Lỗ hổng đặc thù.
-Bóc sản phẩm theo thứ tự: CPE → giao thức (nếu là lỗi cấu hình) → tiền tố `plugin_name` → giao thức → `Khác`.
+Bóc sản phẩm theo **metadata có cấu trúc của Nessus**, không đoán theo tên: CPE `cpe:/a:` trước (rank theo `plugin_name`, phạt tên chung), fallback `cpe:/o:`; ngoài bảng thương hiệu → tự ghép `vendor + product`. Loại xử lý: `patch_publication` / `fixed_pkg` / `installed_pkg` / EoL / `mskb` / `usn` / xref advisory / family `… Local Security Checks` / solution mở đầu *Upgrade-Update-Apply the patch* → **Patch**; solution *Configure/Disable/Enable/Restrict* → **Config**; còn lại → **Specific**. Giao thức lấy `svc_name` trước, regex sau.
 
 **3 chốt an toàn:** mức độ nhóm = MAX (không trộn tầng) · chuỗi phân rã tự sinh trên tiêu đề · Zero-Miss Check dừng ngay nếu `SUM(Crit/High trong nhóm) ≠ tổng gốc`.
 
@@ -144,9 +145,9 @@ Bóc sản phẩm theo thứ tự: CPE → giao thức (nếu là lỗi cấu h�
 
 **Nguồn vùng mạng** (ưu tiên giảm dần): `--zones` → `--assets` (`vlan`/`zone`) → cột K `2. Danh mục tài sản` của `<HeThong>_Master.xlsx` → `Assets/Master.xlsx` → `--zone-default` (`LAN`).
 
-**Cấu hình ngoài script** — `Assets/config/ncs_config.json`: `risk` (fallback zone, ngưỡng CVSS, `zone_map`, ma trận, ánh xạ ưu tiên), `labels` (nhãn mức độ / ưu tiên / kết quả / trạng thái lộ trình), `style` (màu + giới hạn ô), `impact` (placeholder / fallback), `va` (`extra_sheets`, `protect`). Thiếu file hoặc thiếu khoá → dùng mặc định trong `ncs/config.py` + `[WARN]`, **vẫn chạy**.
+**Cấu hình ngoài script** — `Assets/config/ncs_config.json`: `risk` (fallback zone, `cvss_version`, ngưỡng CVSS, `zone_map`, ma trận, ánh xạ ưu tiên), `labels`, `style`, `impact`, `va`, **`overrides`** (`cpe_brand`, `product_alias`, `by_plugin_id`, `svc_alias` — bổ sung 1 dòng JSON là xong, không sửa Python). Thiếu file hoặc thiếu khoá → dùng mặc định trong `ncs/config.py` + `[WARN]`, **vẫn chạy**.
 
-**Báo cáo DOCX** — mức độ + ưu tiên trong báo cáo lấy theo **severity gốc của Nessus** (khớp mục 4.1); Excel có thêm bộ cột "tính lại" để phân tích theo bối cảnh. `Ảnh hưởng` và `CVSS cao nhất` lấy từ Excel.
+**Báo cáo DOCX** — mức độ + ưu tiên lấy theo **cột W/X đã review trong `_VA.xlsx`** (`report_level`), fallback severity gốc khi Excel trống → DOCX và Excel luôn đồng bộ. Nhãn `CVSS vX.Y` tự nhận theo vector thực tế. `Ảnh hưởng` và `CVSS cao nhất` lấy từ Excel.
 
 **Font/màu báo cáo** — mọi run chèn vào bảng/đoạn đều kế thừa `rPr` của ô/đoạn mẫu trong `SAMPLE.docx`; script **không hardcode cỡ chữ**. Màu `Ưu tiên` (P1 `C00000` · P2 `FFC000` · P3 `FFFF00` · P4 `92D050`) và `Kết quả` (`Đạt` `E2EFDA`/`375623` · `Không đạt` `FBE2D5`/`C00000` · `Cần kiểm tra thủ công` `FFF2CC`/`9C6500` · `Lỗi thực thi` `F8CBAD`/`833C00`) theo SAMPLE.
 
@@ -195,3 +196,5 @@ scripts/
 ```bash
 python tests/test_smoke.py
 ```
+
+Smoke test chạy **offline** trên `tests/fixtures/fixture_small.nessus` (2 host · 6 lỗ hổng · 3 compliance item), không cần dữ liệu dự án thật.

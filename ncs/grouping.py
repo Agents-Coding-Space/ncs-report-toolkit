@@ -3,6 +3,20 @@
 Group_Key = [Sản phẩm / Hệ điều hành] + [Loại xử lý]
 Loại xử lý chỉ có 3: Patch/Upgrade · Config · Specific.
 
+Nhận diện dùng METADATA CÓ CẤU TRÚC của Nessus (không đoán bằng tên phần mềm):
+  1. Sản phẩm  ← CPE, ưu tiên `cpe:/a:` (Application) trước `cpe:/o:` (OS).
+                 Ngoài bảng thương hiệu → tự ghép `vendor + product`.
+  2. Loại xử lý← patch_publication / fixed_pkg / installed_pkg / seol /
+                 unsupported / mskb / usn / xref advisory / family
+                 "… Local Security Checks"  → Patch;
+                 solution mở đầu "Configure/Disable/Enable/…" → Config;
+                 còn lại → Specific (để rà tay).
+  3. Giao thức ← `svc_name` của Nessus (bảng alias nhỏ), regex chỉ là dự phòng.
+
+Mọi bảng tra (thương hiệu, alias sản phẩm, override plugin, alias svc) đọc từ
+Assets/config/ncs_config.json mục `overrides` → bổ sung 1 dòng JSON là xong,
+không phải sửa Python.
+
 3 chốt an toàn:
   Chốt 1 — không trộn tầng ưu tiên; mức độ nhóm = MAX; giữ đếm riêng C/H/M/L.
   Chốt 2 — tiêu đề nhóm tự sinh chuỗi phân rã + CVSS cao nhất.
@@ -13,32 +27,25 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
+from . import cvss
 from .theme import SEV_CRIT, SEV_HIGH, SEV_INT, SEV_LOW, SEV_MED, SEV_ORDER
 
-# ---------------------------------------------------------------- CPE → tên đẹp
-CPE_BRAND = {
-    ("microsoft", ".net_core"): ".NET Core",
-    ("microsoft", "asp.net_core"): "ASP.NET Core",
-    ("microsoft", ".net_framework"): "Microsoft .NET Framework",
-    ("microsoft", "windows"): "Microsoft Windows",
-    ("microsoft", "windows_server"): "Microsoft Windows Server",
-    ("vmware", "tools"): "VMware Tools",
-    ("microsoft", "azure_stack_hci"): "Azure Stack HCI",
-    ("linux", "linux_kernel"): "Linux Kernel",
-    ("apache", "http_server"): "Apache HTTP Server",
-    ("apache", "tomcat"): "Apache Tomcat",
-    ("openbsd", "openssh"): "OpenSSH",
-    ("openssl", "openssl"): "OpenSSL",
-    ("php", "php"): "PHP",
-    ("python", "python"): "Python",
-    ("oracle", "mysql"): "MySQL",
-    ("postgresql", "postgresql"): "PostgreSQL",
-    ("isc", "bind"): "BIND",
-    ("nginx", "nginx"): "Nginx",
-    ("samba", "samba"): "Samba",
-    ("curl", "curl"): "curl",
-    ("gnu", "glibc"): "GNU C Library",
+# Các dict dưới đây bị `config.apply()` ghi đè in-place từ JSON.
+# CPE_BRAND chỉ dùng để LÀM ĐẸP TÊN, không dùng làm điều kiện nhận diện.
+CPE_BRAND: dict[tuple[str, str], str] = {}
+PRODUCT_ALIAS: dict[str, str] = {}          # "vendor:product" → tên chuẩn hoá
+PLUGIN_OVERRIDE: dict[str, dict] = {}       # plugin_id → {"product","action"}
+
+SVC_ALIAS_DEFAULT = {
+    "www": "HTTP", "http": "HTTP", "https": "HTTP", "http-alt": "HTTP",
+    "cifs": "SMB", "microsoft-ds": "SMB", "netbios-ssn": "SMB", "netbios-ns": "SMB",
+    "ssl": "TLS/SSL", "tls": "TLS/SSL", "https?": "TLS/SSL",
+    "ssh": "SSH", "rdp": "RDP", "ms-wbt-server": "RDP",
+    "snmp": "SNMP", "domain": "DNS", "dns": "DNS", "ntp": "NTP",
+    "ftp": "FTP", "smtp": "SMTP", "ldap": "LDAP", "ldaps": "LDAP",
+    "icmp": "ICMP", "general": "",
 }
+SVC_ALIAS: dict[str, str] = dict(SVC_ALIAS_DEFAULT)
 
 _BRAND_WORDS = {
     "php": "PHP", "ssl": "SSL", "tls": "TLS", "smb": "SMB", "ssh": "SSH",
@@ -75,7 +82,7 @@ def _brand_fix(text: str) -> str:
 
 def _pretty_tokens(text: str) -> str:
     out = []
-    for tok in re.split(r"[\s_]+", text.strip()):
+    for tok in re.split(r"[\s_]+", (text or "").strip()):
         if not tok:
             continue
         low = tok.lower()
@@ -98,6 +105,10 @@ _OS_PRIORITY = [
     ("linux_kernel", 4),
 ]
 
+# Product quá chung chung → chỉ chọn khi không còn ứng dụng nào cụ thể hơn
+_GENERIC_APP = {"ssl", "tls", "http_server", "web_server", "webserver", "web",
+                "server", "client", "runtime", "general", "any"}
+
 
 def _os_rank(product: str) -> int:
     for key, rank in _OS_PRIORITY:
@@ -116,9 +127,32 @@ def _split_cpes(cpes: list[str]) -> list[str]:
     return out
 
 
-def product_from_cpe(cpes: list[str]) -> str:
-    """cpe:/a:vendor:product[:ver] → tên sản phẩm. CPE hệ điều hành được ưu tiên."""
-    app, os_best, os_rank = "", "", 99
+def _vendor_product(vendor: str, product: str) -> str:
+    """`vendor + product` tự động; bỏ vendor nếu đã nằm trong product."""
+    pv = _pretty_tokens(product)
+    vv = _pretty_tokens(vendor)
+    if not vv or not pv or vv.lower() in pv.lower():
+        return _brand_fix(pv or vv)
+    return _brand_fix(f"{vv} {pv}")
+
+
+def _app_rank(vendor: str, product: str, name_low: str) -> float:
+    """Điểm càng thấp càng được ưu tiên (chọn ứng dụng 'cụ thể nhất')."""
+    score = 0.0
+    token = product.replace("_", " ")
+    if token and token in name_low:
+        score -= 20.0                     # xuất hiện trong tên plugin → tín hiệu mạnh
+    if product in _GENERIC_APP:
+        score += 10.0                     # ssl/http_server… chỉ là lớp vận chuyển
+    score -= len(product) * 0.01          # tie-break: tên dài hơn = cụ thể hơn
+    return score
+
+
+def product_from_cpe(cpes: list[str], name: str = "") -> str:
+    """cpe:/a:vendor:product → tên sản phẩm. Ứng dụng ưu tiên hơn hệ điều hành."""
+    name_low = (name or "").lower()
+    apps: list[tuple[float, str]] = []
+    os_best, os_rank = "", 99
     for cpe in _split_cpes(cpes):
         parts = cpe.split(":")
         if len(parts) < 4 or not parts[1].startswith("/"):
@@ -127,14 +161,20 @@ def product_from_cpe(cpes: list[str]) -> str:
         vendor, product = parts[2].lower(), parts[3].lower()
         if product in ("any", "*", "all", ""):
             continue
-        name = CPE_BRAND.get((vendor, product)) or _pretty_tokens(product)
-        if kind == "o":
+        if kind == "a":
+            alias = PRODUCT_ALIAS.get(f"{vendor}:{product}")
+            nm = alias or CPE_BRAND.get((vendor, product)) or _vendor_product(vendor, product)
+            apps.append((_app_rank(vendor, product, name_low), nm))
+        elif kind == "o":
             r = _os_rank(product)
             if r < os_rank:
-                os_best, os_rank = name, r
-        elif kind == "a" and not app:
-            app = name
-    return os_best or app
+                nm = (PRODUCT_ALIAS.get(f"{vendor}:{product}")
+                      or CPE_BRAND.get((vendor, product)) or _pretty_tokens(product))
+                os_best, os_rank = nm, r
+    if apps:
+        apps.sort(key=lambda x: (x[0], x[1]))
+        return apps[0][1]
+    return os_best
 
 
 # ---------------------------------------------------------------- plugin_name → product
@@ -169,7 +209,7 @@ def product_from_name(name: str) -> str:
     return _brand_fix(_pretty_tokens(n))
 
 
-# ---------------------------------------------------------------- protocol fallback
+# ---------------------------------------------------------------- giao thức
 PROTO_RULES = [
     (r"\bssl\b|\btls\b|cipher|certificate|sweet32|rc4|3des|renegotiation|hsts|ocsp",
      "TLS/SSL"),
@@ -187,28 +227,36 @@ PROTO_RULES = [
 ]
 
 
-def protocol_of(name: str, svcs: list[str] | None = None) -> str:
+def protocol_of(name: str, svcs: list[str] | None = None, svc_name: str = "") -> str:
+    """`svc_name` là nguồn CHÍNH; regex chỉ dùng khi svc_name rỗng/general."""
+    for s in ([svc_name] if svc_name else []) + list(svcs or []):
+        lab = SVC_ALIAS.get((s or "").lower().strip())
+        if lab:
+            return lab
     low = (name or "").lower()
     for pat, label in PROTO_RULES:
         if re.search(pat, low):
             return label
-    for s in svcs or []:
-        s = (s or "").lower()
-        if s in ("www", "http", "https"):
-            return "HTTP"
-        if s in ("ssl", "tls"):
-            return "TLS/SSL"
     return ""
 
 
 # ---------------------------------------------------------------- loại xử lý
+_ADVISORY_PREFIX = ("RHSA", "DSA", "CESA", "ALAS", "APSB", "VMSA", "USN", "ELSA",
+                    "SUSE-SU", "MDVSA", "GLSA", "HPSB", "JSA", "MSRC", "KB")
+
+_PATCH_SOLUTION = re.compile(
+    r"^(?:upgrade|update|apply\s+the\s+(?:latest\s+)?patch|"
+    r"install\s+the\s+(?:latest\s+)?(?:update|patch|service\s+pack))", re.I)
+_CONFIG_SOLUTION = re.compile(
+    r"^(?:configure|disable|enable|restrict|set\s|remove|change|ensure|use\s|"
+    r"rename|apply\s+(?:the\s+)?(?:group|policy|setting))", re.I)
+
+# Lớp dự phòng cuối (chỉ dùng khi metadata không kết luận được)
 PATCH_PAT = re.compile(
     r"end of life|unsupported|seol|\beol\b|obsolete|no longer supported|"
     r"security update|security updates|cumulative update|\bkb\d{5,}|"
     r"missing (?:security )?(?:update|patch)|"
-    r"vulnerabilit(?:y|ies)|"
-    r"<|prior to|before version|outdated|"
-    r"\busn-\d+|advisory", re.I)
+    r"<|prior to|before version|outdated|\busn-\d+", re.I)
 
 CONFIG_PAT = re.compile(
     r"\bssl\b|\btls\b|cipher|certificate|sweet32|rc4|3des|renegotiation|hsts|ocsp|"
@@ -227,21 +275,46 @@ CONFIG_PAT = re.compile(
     r"tls 1\.[01]|sslv[23]|sslv2", re.I)
 
 
+def _has_advisory(xrefs) -> bool:
+    for x in xrefs or []:
+        if str(x).upper().startswith(_ADVISORY_PREFIX):
+            return True
+    return False
+
+
 def action_of(row: dict) -> str:
-    name = (row.get("plugin_name") or "")
-    low = name.lower()
-    fam = (row.get("plugin_family") or "").lower()
-    if CONFIG_PAT.search(low):
-        # cấu hình thắng khi plugin thuần cấu hình (không kèm version constraint)
-        if not re.search(r"<\s*\d", low):
-            return "Config"
-    if PATCH_PAT.search(low) or fam.startswith(("windows : microsoft bulletins",
-                                                "ubuntu local", "debian local",
-                                                "centos local", "red hat local",
-                                                "amazon linux local", "oracle linux local")):
+    """Patch / Config / Specific — quyết định bằng metadata, không bằng tên phần mềm."""
+    pid = str(row.get("plugin_id") or "")
+    ov = PLUGIN_OVERRIDE.get(pid)
+    if ov and ov.get("action"):
+        return ov["action"]
+
+    # 1) Tín hiệu Patch (đúng cho mọi phần mềm)
+    if row.get("patch_publication") or row.get("fixed_pkg") or row.get("installed_pkg"):
         return "Patch"
+    if row.get("seol") or row.get("unsupported"):
+        return "Patch"
+    if row.get("mskb") or row.get("usn"):
+        return "Patch"
+    if _has_advisory(row.get("xrefs")):
+        return "Patch"
+    if (row.get("plugin_family") or "").endswith("Local Security Checks"):
+        return "Patch"
+
+    sol = (row.get("solution") or "").strip()
+    if _PATCH_SOLUTION.match(sol):
+        return "Patch"
+
+    # 2) Tín hiệu Config
+    if _CONFIG_SOLUTION.match(sol):
+        return "Config"
+    low = (row.get("plugin_name") or "").lower()
     if CONFIG_PAT.search(low):
         return "Config"
+
+    # 3) Fallback
+    if PATCH_PAT.search(low):
+        return "Patch"
     return "Specific"
 
 
@@ -253,16 +326,20 @@ ACTION_LABEL = {
 
 
 def product_of(row: dict) -> str:
+    pid = str(row.get("plugin_id") or "")
+    ov = PLUGIN_OVERRIDE.get(pid)
+    if ov and ov.get("product"):
+        return ov["product"]
+
     name = row.get("plugin_name") or ""
-    svcs = row.get("svcs") or []
     act = action_of(row)
     # 1) Lỗi cấu hình → tên giao thức (cách sửa nằm ở cấu hình giao thức)
     if act == "Config":
-        proto = protocol_of(name, svcs)
+        proto = protocol_of(name, row.get("svcs"), row.get("svc_name") or "")
         if proto:
             return proto
-    # 2) CPE là chuẩn nhất
-    p = product_from_cpe(row.get("cpes") or [])
+    # 2) CPE là chuẩn nhất (app trước, os sau)
+    p = product_from_cpe(row.get("cpes") or [], name)
     if p:
         return p
     # 3) Tiền tố plugin_name
@@ -270,7 +347,7 @@ def product_of(row: dict) -> str:
     if p:
         return p
     # 4) Giao thức / Khác
-    return protocol_of(name, svcs) or "Khác"
+    return protocol_of(name, row.get("svcs"), row.get("svc_name") or "") or "Khác"
 
 
 def group_key(row: dict) -> tuple[str, str, str]:
@@ -352,8 +429,11 @@ def build_groups(rows: list[dict]) -> tuple[list[dict], dict]:
         rep = [m.get("report_level") for m in members
                if m.get("report_level") and not m.get("manual")]
         rep_max = min(rep, key=lambda s: SEV_ORDER.get(s, 9)) if rep else ""
-        cvss_max = max(filter(None, [m.get("cvss3") or m.get("cvss2") for m in members]),
-                       default=None)
+        best = max(members, key=lambda m: (m.get("cvss3") or m.get("cvss2") or -1))
+        cvss_max = best.get("cvss3") or best.get("cvss2") or None
+        # phiên bản CVSS thực tế của vector sinh ra điểm cao nhất (3.0 / 3.1)
+        cvss_version = cvss.version_of(
+            best.get("cvss3_vector") or best.get("cvss3_temporal_vector") or "") or ""
         cves, n_cve = _top_cves(members)
         mskb, n_kb = _uniq_join([k for m in members for k in (m.get("mskb") or [])], 8)
         sols, n_sol = _uniq_join([m.get("solution") for m in members], 4)
@@ -383,8 +463,11 @@ def build_groups(rows: list[dict]) -> tuple[list[dict], dict]:
         groups.append({
             "key": key, "product": prod, "action": act,
             "title": title, "breakdown": breakdown,
-            "severity": sev_max, "cvss_max": cvss_max,
-            "report_level": rep_max,
+            "severity": sev_max,                  # MAX severity gốc Nessus (cột C sheet nhóm)
+            "raw_severity": sev_max,               # alias để đối soát
+            "cvss_max": cvss_max,
+            "cvss_version": cvss_version,   # để nhãn card MC-xx ghi đúng v3.0 / v3.1
+            "report_level": rep_max,               # mức đã review (cột D + DOCX)
             "n_crit": counts[SEV_CRIT], "n_high": counts[SEV_HIGH],
             "n_med": counts[SEV_MED], "n_low": counts[SEV_LOW],
             "n_vulns": len({m["plugin_id"] for m in members}),
@@ -405,7 +488,8 @@ def build_groups(rows: list[dict]) -> tuple[list[dict], dict]:
             "description": (members[0].get("description") or ""),
         })
 
-    groups.sort(key=lambda g: (SEV_ORDER.get(g["severity"], 9),
+    groups.sort(key=lambda g: (SEV_ORDER.get(g.get("report_level") or g["severity"], 9),
+                               SEV_ORDER.get(g["severity"], 9),
                                -float(g["cvss_max"] or 0), -g["n_instances"]))
     for i, g in enumerate(groups, 1):
         g["code"] = f"MC-{i:02d}"
@@ -430,3 +514,16 @@ def zero_miss_check(rows: list[dict], groups: list[dict]) -> dict:
         raise SystemExit(f"[ZERO-MISS] High lệch: nhóm={sum_high} gốc={total_high}")
     return {"total_crit": total_crit, "total_high": total_high,
             "sum_crit": sum_crit, "sum_high": sum_high, "ok": True}
+
+
+def unresolved(rows: list[dict]) -> list[dict]:
+    """Các dòng rơi vào 'Khác' / 'Specific' → cần bổ sung `overrides` trong JSON."""
+    out = []
+    for r in rows:
+        prod = product_of(r)
+        act = action_of(r)
+        if prod == "Khác" or act == "Specific":
+            out.append({"plugin_id": str(r.get("plugin_id") or ""),
+                        "plugin_name": r.get("plugin_name") or "",
+                        "product": prod, "action": act})
+    return out

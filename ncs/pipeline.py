@@ -353,6 +353,12 @@ def qa(ctx: dict) -> dict:
         n_blank = sum(1 for r in (rows or []) if not r.get("exposure"))
         warns.append(f"{len(no_zone)} host chưa khai báo vùng mạng → {n_blank} dòng Exposure/Rủi ro "
                      f"để trống ({', '.join(no_zone[:4])}{'…' if len(no_zone) > 4 else ''})")
+    # Plugin rơi vào 'Khác' / 'Specific' → bổ sung mục `overrides` trong ncs_config.json
+    unres = grouping.unresolved(rows or [])
+    if unres:
+        sample = ", ".join(f"{u['plugin_id']}({u['product']}/{u['action']})" for u in unres[:4])
+        warns.append(f"{len(unres)} plugin chưa phân loại được (Khác/Specific): {sample}"
+                     f"{'…' if len(unres) > 4 else ''} — thêm vào overrides trong ncs_config.json")
     return {"fail": fails, "warn": list(ctx.get("input_warns") or []) + warns}
 
 
@@ -393,7 +399,12 @@ def write_workbooks(ctx: dict, out_dir: Path, opts: Options) -> dict:
 
 
 def apply_va_edits(ctx: dict, va_path: Path) -> list[str]:
-    """Áp giá trị người dùng đã sửa trong _VA.xlsx (Ảnh hưởng + mức/ưu tiên tính lại)."""
+    """Áp toàn bộ giá trị người dùng đã review trong _VA.xlsx vào ctx.
+
+    Gồm: Ảnh hưởng · Điểm CVSS (tính lại) · Exposure · Rủi ro thực tế ·
+    Mức độ (báo cáo) · Ưu tiên. Nhờ vậy DOCX + Master.xlsx luôn khớp Excel,
+    không còn dùng severity gốc của Nessus.
+    """
     data = va_read.read(va_path)
     edits = data.get("groups") or {}
     warn = list(data.get("warn") or [])
@@ -405,6 +416,16 @@ def apply_va_edits(ctx: dict, va_path: Path) -> list[str]:
             g["impact"] = e["impact"]
         if e.get("score") is not None:
             g["cvss_max"] = e["score"]
+        if e.get("exposure"):
+            g["exposure"] = e["exposure"]
+        if e.get("risk"):
+            g["risk_actual"] = e["risk"]
+        if e.get("report"):
+            g["report_level"] = e["report"]
+        if e.get("priority"):
+            g["priority"] = e["priority"]
+        # KHÔNG ghi đè g["severity"] — cột C sheet nhóm giữ mức gốc Nessus để đối soát;
+        # DOCX đọc mức review qua report._level(g) = report_level or severity.
     missing = [g["code"] for g in ctx["groups"] if not (g.get("impact") or "").strip()]
     if missing:
         warn.append(f"{len(missing)} nhóm chưa nhập 'Ảnh hưởng' — dùng nội dung mặc định "

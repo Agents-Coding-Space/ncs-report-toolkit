@@ -440,6 +440,7 @@ def dedup_vulns(hosts: list[Host]) -> tuple[list[dict], dict]:
                 b = {
                     "host": h, "plugin_id": v.plugin_id, "plugin_name": v.plugin_name,
                     "plugin_family": v.plugin_family, "severity": v.severity,
+                    "plugin_type": v.plugin_type, "svc_name": v.svc_name,
                     "cvss3": v.cvss3, "cvss3_vector": v.cvss3_vector,
                     "cvss2": v.cvss2, "cvss2_vector": v.cvss2_vector,
                     "risk_factor": v.risk_factor, "cves": list(v.cves),
@@ -449,6 +450,10 @@ def dedup_vulns(hosts: list[Host]) -> tuple[list[dict], dict]:
                     "vpr": v.vpr, "kev": v.kev, "cwe": list(v.cwe),
                     "seol": v.seol, "unsupported": v.unsupported,
                     "publication": v.publication,
+                    "patch_publication": v.patch_publication,
+                    "usn": list(v.usn),
+                    "installed_pkg": list(v.installed_pkg),
+                    "fixed_pkg": list(v.fixed_pkg),
                     "outputs": [], "ports": [], "svcs": [],
                 }
                 buckets[key] = b
@@ -462,6 +467,23 @@ def dedup_vulns(hosts: list[Host]) -> tuple[list[dict], dict]:
             for kk in v.mskb:
                 if kk not in b["mskb"]:
                     b["mskb"].append(kk)
+            for uu in v.usn:
+                if uu not in b["usn"]:
+                    b["usn"].append(uu)
+            for xx in v.xrefs:
+                if xx not in b["xrefs"]:
+                    b["xrefs"].append(xx)
+            for pp in v.installed_pkg:
+                if pp not in b["installed_pkg"]:
+                    b["installed_pkg"].append(pp)
+            for pp in v.fixed_pkg:
+                if pp not in b["fixed_pkg"]:
+                    b["fixed_pkg"].append(pp)
+            b["patch_publication"] = b["patch_publication"] or v.patch_publication
+            b["plugin_type"] = b["plugin_type"] or v.plugin_type
+            b["svc_name"] = b["svc_name"] or v.svc_name
+            b["seol"] = b["seol"] or v.seol
+            b["unsupported"] = b["unsupported"] or v.unsupported
             for cp in v.cpes:
                 if cp not in b["cpes"]:
                     b["cpes"].append(cp)

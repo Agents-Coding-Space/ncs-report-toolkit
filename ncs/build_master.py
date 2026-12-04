@@ -9,18 +9,16 @@ Nguyên tắc (theo Docs/Master_guilde):
 """
 from __future__ import annotations
 
-import re
 import shutil
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 from openpyxl import load_workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .theme import (BAND, BORDER, F, GRAY_TXT, NAVY, P, RESULT_FILL, RESULT_RANK,
-                    RESULT_VI, SEV_FILL, SEV_FONT, SEV_INT, WHITE, YELLOW, AL, clip)
+from .theme import (BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
+                    RESULT_VI, SEV_FILL, SEV_FONT, WHITE, AL, clip)
 from . import master_input
 
 SURVEY_SHEETS = ["0. Mô tả", "1. Thông tin khách hàng", "2. Danh mục tài sản",
@@ -33,8 +31,6 @@ ASSET_ID_COL = master_input.ASSET_ID_COL
 
 
 def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
-    project = ctx["project"]
-    date = ctx["date"]
     hosts = ctx["hosts"]
     groups = ctx["groups"]
     rows = ctx["rows"]
@@ -68,7 +64,7 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
     matched = _reconcile(ws_asset, hosts, declared)
     _write_asset_ids(ws_asset, declared)
 
-    _build_va_sheet(wb.create_sheet("VA"), hosts, rows)
+    _build_va_sheet(wb.create_sheet("VA"), hosts, rows, groups)
     _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist)
     _build_failed_sheet(wb.create_sheet("Audit_Failed_Detail"), hosts, checklist)
     _build_grouped_sheet(wb.create_sheet("VA_Grouped"), groups)
@@ -106,6 +102,32 @@ def _norm(s: str) -> str:
     return master_input.norm_name(s)
 
 
+def _level(g: dict) -> str:
+    """Mức độ đã review trong Excel (report_level) → fallback severity gốc Nessus."""
+    return (g.get("report_level") or g.get("severity") or "")
+
+
+def _mac_cell(mac: str, keep: int = 3) -> str:
+    """Nhiều interface → 1 dòng gọn; giữ đủ dữ liệu gốc trong sheet chi tiết."""
+    parts = [m.strip() for m in str(mac or "").replace(";", "\n").split("\n") if m.strip()]
+    if not parts:
+        return "—"
+    txt = ", ".join(parts[:keep])
+    return txt + (f" (+{len(parts) - keep})" if len(parts) > keep else "")
+
+
+def _fit_row(ws, r: int, widths: dict, font_size: int = 11, min_h: float = 18.0) -> None:
+    """Chiều cao dòng đủ cho text wrap (ước lượng theo độ rộng cột, không cắt chữ)."""
+    lines = 1
+    for col, w in widths.items():
+        val = ws[f"{col}{r}"].value
+        if val is None:
+            continue
+        cpl = max(6, int(w * 1.05))          # số ký tự vừa 1 dòng
+        lines = max(lines, sum(-(-len(s) // cpl) for s in str(val).split("\n")))
+    ws.row_dimensions[r].height = max(min_h, round(lines * font_size * 1.35 + 4, 1))
+
+
 def _reconcile(ws, hosts, declared: list[dict]) -> dict:
     """Đối soát Danh mục tài sản ↔ host thực tế trong .nessus (IP → Hostname)."""
     return master_input.match(hosts, declared)
@@ -117,7 +139,7 @@ VA_HDR = ["STT", "Hostname", "IP", "MAC", "Hệ điều hành & phiên bản",
 VA_SUB = [None] * 6 + ["Nghiêm trọng", "Cao", "Trung bình", "Thấp", "Thông tin"]
 
 
-def _build_va_sheet(ws, hosts, rows):
+def _build_va_sheet(ws, hosts, rows, groups=()):
     for c, h in enumerate(VA_HDR, 1):
         if h:
             cell = ws.cell(1, c, h)
@@ -136,22 +158,25 @@ def _build_va_sheet(ws, hosts, rows):
     ws.merge_cells("D1:D2"); ws.merge_cells("E1:E2"); ws.merge_cells("F1:F2")
     ws.merge_cells("G1:K1")
 
-    widths = {"A": 8, "B": 24, "C": 18, "D": 22, "E": 34, "F": 22,
+    widths = {"A": 8, "B": 24, "C": 18, "D": 30, "E": 34, "F": 22,
               "G": 12, "H": 10, "I": 12, "J": 10, "K": 12}
     for k, v in widths.items():
         ws.column_dimensions[k].width = v
 
     for i, h in enumerate(hosts):
         r = 3 + i
-        cnt = Counter(v.severity for v in h.vulns)
-        vals = [i + 1, h.label, h.ip, h.mac or "—", h.os or "—", "TCVN 11930:2017",
-                cnt.get(4, 0), cnt.get(3, 0), cnt.get(2, 0), cnt.get(1, 0), cnt.get(0, 0)]
+        # đếm theo NHÓM nguyên nhân (khớp mục 4.1 của DOCX + sheet 'Thông tin chung'),
+        # dùng mức đã review (report_level) — không dùng severity gốc của Nessus.
+        gc = Counter(_level(g) for g in groups if h.ip in (g.get("hosts") or []))
+        vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—", "TCVN 11930:2017",
+                gc.get("Nghiêm trọng", 0), gc.get("Cao", 0), gc.get("Trung bình", 0),
+                gc.get("Thấp", 0), gc.get("Thông tin", 0)]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, v)
             cell.font = F(11)
             cell.border = BORDER
             cell.alignment = AL("left" if c in (2, 5, 6) else "center", "center")
-        ws.row_dimensions[r].height = 18
+        _fit_row(ws, r, widths)
     ws.freeze_panes = "A3"
     ws.sheet_view.showGridLines = False
     ws.sheet_properties.tabColor = "00B050"
@@ -182,14 +207,15 @@ def _build_audit_sheet(ws, hosts, checklist):
     ws.merge_cells("D1:D2"); ws.merge_cells("E1:E2"); ws.merge_cells("F1:F2")
     ws.merge_cells("G1:J1")
 
-    for k, v in {"A": 8, "B": 24, "C": 18, "D": 22, "E": 34, "F": 22,
-                 "G": 10, "H": 10, "I": 10, "J": 14}.items():
+    widths = {"A": 8, "B": 24, "C": 18, "D": 30, "E": 34, "F": 22,
+              "G": 10, "H": 10, "I": 10, "J": 14}
+    for k, v in widths.items():
         ws.column_dimensions[k].width = v
 
     for i, h in enumerate(hosts):
         r = 3 + i
         res = Counter(a.result for a in h.audits)
-        vals = [i + 1, h.label, h.ip, h.mac or "—", h.os or "—", "TCVN 11930:2017",
+        vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—", "TCVN 11930:2017",
                 res.get("PASSED", 0), res.get("FAILED", 0) + res.get("ERROR", 0),
                 res.get("N/A", 0), res.get("WARNING", 0) + res.get("", 0)]
         for c, v in enumerate(vals, 1):
@@ -197,7 +223,7 @@ def _build_audit_sheet(ws, hosts, checklist):
             cell.font = F(11)
             cell.border = BORDER
             cell.alignment = AL("left" if c in (2, 5, 6) else "center", "center")
-        ws.row_dimensions[r].height = 18
+        _fit_row(ws, r, widths)
     ws.freeze_panes = "A3"
     ws.sheet_view.showGridLines = False
     ws.sheet_properties.tabColor = "00B050"
