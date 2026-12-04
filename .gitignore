@@ -23,7 +23,10 @@ outputs/
 # Thư viện CIS/TCVN dung lượng lớn (không commit)
 Assets/portal_audits/
 Assets/TCVN_audits/
-Skills/
+Skills/*
+# Skill ncs-checklist-builder: commit code, KHÔNG commit bộ .audit nguồn
+!Skills/ncs-checklist-builder/
+Skills/ncs-checklist-builder/assets/
 
 # Tạm
 scratch/
