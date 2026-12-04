@@ -26,8 +26,8 @@ Sinh `Checklist_<DuAn>.xlsx` **đúng schema, đúng nguồn, không bịa dữ 
 skills/ncs-checklist-builder/
 ├── SKILL.md
 ├── references/
-│   ├── checklist_schema.md        # hợp đồng 15 cột + 5 quy tắc cấm
-│   └── intake_questions.md        # 22 câu hỏi, 6 nhóm A–F
+│   ├── checklist_schema.md        # hợp đồng 30 cột + 5 quy tắc cấm
+│   └── intake_questions.md        # 6 nhóm A–F + cơ chế hỏi native của harness
 ├── assets/audits/                 # nguồn .audit đóng gói sẵn
 │   ├── CIS_Windows/               # Win Server 2022 v5.1.0 (L1/L2/NG × DC/MS)
 │   ├── CIS_Ubuntu/                # Ubuntu 18.04 / 20.04 / 24.04 (L1/L2 Server)
@@ -91,6 +91,39 @@ Khác vai trò DC/MS của Windows ⇒ **bắt buộc tách sheet** (CIS tách 2
 Mở [`references/intake_questions.md`](references/intake_questions.md), hỏi **đủ 6 nhóm**,
 **một lượt**, đánh số liên tục, bỏ qua câu đã có dữ liệu chắc chắn trong Master.
 
+## 2.1. Dùng UI hỏi native của harness — KHÔNG đổ text dài
+
+Người dùng chỉ nên **bấm chọn**. Trước khi hỏi, tự dò tool hỏi tương tác đang có:
+
+| Mẫu tên tool | Harness tiêu biểu |
+|---|---|
+| `ask_question` | Antigravity, Gemini-family |
+| `AskUserQuestion`, `ask_user` | Claude Code, các CLI tương thích |
+| `request_user_input`, `elicit`, `prompt_user` | IDE/agent khác |
+| Chế độ phỏng vấn/UI form riêng của IDE | dùng theo UI đó |
+
+Quy tắc: **≤ 4 câu mỗi lượt**, **2–4 lựa chọn** mỗi câu, phương án khuyến nghị đặt
+đầu và gắn nhãn `(Khuyến nghị)`, bật multi-select cho câu chọn nhiều (tài liệu nguồn,
+hạ tầng tập trung, out-of-scope). Không tự thêm option `Khác` — UI tự thêm.
+
+Chia **3 lượt** theo thứ tự trong `intake_questions.md` §0.3:
+
+```text
+Lượt 1 (chặn cứng): chuẩn (A1) · phiên bản (A2) · profile (A3) · vai trò DC/MS (C1)
+Lượt 2 (nguồn & phạm vi): PDF/.audit/checklist cũ (B1–B3) · dịch vụ đặc thù (C2) · Manual (E2) · out-of-scope (E4)
+Lượt 3 (chính sách & đầu ra): ngưỡng CS KH (D1) · hạ tầng tập trung (D2) · ngôn ngữ (E1) · gộp/tách file (F2)
+```
+
+Trước lượt 1, in **bảng tóm tắt Master** (khách hàng, hệ thống, tài sản, ô trống) để
+người dùng thấy đã đọc gì — câu nào đã có dữ liệu chắc chắn thì **không** đưa vào tool.
+
+Nếu harness **không** có tool hỏi (headless/CI/subagent read-only): dùng fallback text
+1 khối duy nhất, đánh số, mỗi câu kèm `a) b) c)`, yêu cầu trả lời kiểu `1b 2a 3b`.
+Không bịa tool không tồn tại.
+
+Lưu mọi đáp án vào `catalog/intake.json`; câu bỏ trống ghi vào `_unanswered` và coi là
+**thiếu nguồn** (ô trống + `FFFFEB9C`).
+
 | Nhóm | Nội dung | Số câu |
 |---|---|---|
 | A | Tiêu chuẩn & Profile (CIS L1/L2/NG/BL, TCVN cấp độ 1–5, cross-map) | A1–A4 |
@@ -100,6 +133,21 @@ Mở [`references/intake_questions.md`](references/intake_questions.md), hỏi *
 | E | Hình thức & ngôn ngữ (Việt/Anh/song ngữ, Automated+Manual, quy tắc chấm rủi ro, out-of-scope) | E1–E4 |
 | F | Đầu ra & tích hợp (tên file, gộp 1 file nhiều sheet, `Policy_Key`/`Tech_Key`/`_CIS_Catalog`) | F1–F3 |
 
+### Đáp án → tham số CLI
+
+| Đáp án | Tham số |
+|---|---|
+| A1 chuẩn | `--standard` + chọn file `.audit` tương ứng |
+| A2 phiên bản | `--version` (metadata) + tên file `.audit` |
+| A3 profile | `--profile` + chọn bộ `.audit` L1/L2/NG |
+| B1–B3 tài liệu | `--audit`, `--sections`, `--from-checklist`, `--merge-catalog` |
+| C1 vai trò | `--role` + tên sheet (`_DC` / `_MS`) |
+| D1 ngưỡng CS KH | `--customer-policy catalog/customer_policy.json` |
+| D3 vùng mạng | `--scope` |
+| E1 ngôn ngữ | `--set "Ngôn ngữ=..."` (ghi chú metadata) |
+| E4 out-of-scope | `--exclude-group` |
+| F1 tên file | `--out` |
+| F2 gộp/tách | `--target` (tách) hoặc bỏ trống (gộp) |
 Mẫu trình bày câu hỏi có trong `intake_questions.md` §“Mẫu trình bày khi hỏi”.
 
 Câu trả lời "không có / không biết" ⇒ ghi vào `catalog/intake.json` là **thiếu nguồn**;
@@ -206,12 +254,15 @@ python scripts/build_checklist_xlsx.py `
     --profile "Level 1 + Level 2 (L1+L2)" `
     --date 04/12/2026 --author "<Người lập>" `
     --set "Phạm vi đánh giá=<danh sách máy/thiết bị>" `
+    --scope "LAN" `
     --customer-policy catalog/customer_policy.json
 ```
 
 - `--set "Nhãn=Giá trị"` ghi đè bất kỳ trường nào ở `Thông tin chung`
   (12 nhãn: xem `_common.py::INFO_FIELDS`).
 - `--target Checklist_Win2022_DC` chỉ build 1 sheet trong catalog nhiều target.
+- `--scope "DMZ"` điền cột `Phạm vi` cho mọi dòng (lấy từ đáp án D3 / cột `Vùng mạng`).
+- `--exclude-group "Cấu hình mạng"` loại bỏ nhóm out-of-scope (lặp lại được, lấy từ E4).
 - `--customer-policy` là JSON `{"<tên thiết lập>": "<ngưỡng CS KH>"}` → điền vào cột
   `Giá trị theo CS KH`. Khoá được so khớp **tuyệt đối** với `Policy_Key` hoặc với tên
   thiết lập trong ngoặc kép của tiêu đề (`Ensure 'Maximum password age' is set to …`
@@ -222,17 +273,28 @@ python scripts/build_checklist_xlsx.py `
 File sinh ra tuân thủ tuyệt đối [`references/checklist_schema.md`](references/checklist_schema.md):
 
 - Sheet `Thông tin chung` (cột B = nhãn, C = giá trị).
-- Các sheet `Checklist_*`, header **dòng 5**, dữ liệu từ **dòng 6**, **15 cột**
-  (13 hiển thị + `Policy_Key`, `Tech_Key` ẩn).
+- Các sheet `Checklist_*`, header **dòng 5**, dữ liệu từ **dòng 6**, **30 cột**
+  (26 hiển thị + `Policy_Key`, `Tech_Key`, `Trạng thái Mapping` ẩn).
 - Dropdown `Hình thức` ∈ {Automated, Manual}; `Mức độ rủi ro` ∈ {Nghiêm trọng, Cao,
-  Trung bình, Thấp}.
-- Freeze `C6`, AutoFilter `A5:O<last>`, A4 landscape, lặp dòng tiêu đề 1–5.
+  Trung bình, Thấp}; `Đánh giá` ∈ {Đạt, Không đạt, Đạt một phần, Không áp dụng}.
+- Freeze `C6`, AutoFilter `A5:AD<last>`, A4 landscape, lặp dòng tiêu đề 1–5.
 - Sheet `_CIS_Catalog` (header `CIS ID (gốc)` — **cố ý** khác `CIS ID` để toolkit không
   nhận nhầm thành sheet tiêu chí).
 
-> **Ghi chú lệch spec:** yêu cầu gốc ghi "14 cột" nhưng liệt kê 15 tên. Bản triển khai
-> dùng **15 cột** vì `Policy_Key` và `Tech_Key` là 2 cột riêng mà `map_cis_checklist.py`
-> bắt buộc phải có. Chi tiết: `checklist_schema.md` §2.
+Bộ cột mở rộng lấy **nguyên văn từ nguồn**, không suy diễn:
+
+| Cột | Nguồn |
+|---|---|
+| `Mô tả / Cơ sở` | khối `info` của `.audit` (bỏ câu "recommended state…") |
+| `Tác động tiềm ẩn` | khối `Impact:` nằm trong `solution` |
+| `Kết quả mong đợi` | `value_data` / `expect` đã bỏ neo regex |
+| `Kiểu kiểm tra` | `type` của `.audit` → nhãn Việt (`PASSWORD_POLICY` → `Chính sách mật khẩu`) |
+| `Căn cứ TCVN 11930:2017` | `TCVN-11930\|<điều>` |
+| `Tham chiếu CIS` | `CIS <id> (<level>)` |
+| `CIS Controls v8` | `CSCv8\|<số>` |
+| `Tham chiếu chéo` | các khung khác trong `reference` (NIST 800-53, ISO 27001, CSF…) |
+| `Phạm vi` | `--scope` hoặc cột `Vùng mạng` của Master |
+| `Kết quả thực tế` / `Đánh giá` / `Bằng chứng` / `Ghi chú` | **để trắng** cho auditor — không tô vàng, không tính là thiếu nguồn |
 
 > **GATE 4.** Script phải in ra đủ số sheet/số tiêu chí và **không** có cảnh báo
 > `họ OTHER` hay `không có Nhóm`. Nếu có ⇒ quay lại Bước 3.
@@ -299,8 +361,10 @@ Checklist_<DuAn>.xlsx — PASS (0 FAIL, n WARN)
 ## Không được làm
 
 - Không sửa tay file `.xlsx` sau khi build rồi bỏ qua Bước 5.
-- Không đổi tên 15 header, không chèn dòng nhóm vào giữa vùng dữ liệu, không merge ô
+- Không đổi tên 30 header, không chèn dòng nhóm vào giữa vùng dữ liệu, không merge ô
   trong vùng dữ liệu — toolkit sẽ lệch cột hoặc bỏ qua dòng.
 - Không điền `N/A` / `...` / `—` vào ô thiếu; để trống + `FFFFEB9C`.
 - Không đổi tên trường `Phiên bản chuẩn` (là khoá cache của `map_cis_checklist.py --learn`).
 - Không để lại `catalog/`, `scratch/`, `__pycache__/` trong thư mục skill sau khi xong.
+- Không đổ một khối text câu hỏi dài khi harness đã có tool hỏi native — người dùng
+  phải bấm chọn, không phải gõ.

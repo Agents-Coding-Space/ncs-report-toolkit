@@ -31,6 +31,7 @@ import _common as C
 
 try:
     from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
 except ImportError as exc:  # pragma: no cover
     raise SystemExit("cần openpyxl: pip install openpyxl") from exc
 
@@ -97,12 +98,13 @@ def check_c2_group(rows: list[dict], sheet: str, rep: Report) -> None:
         text = C.norm_space(raw)
         if not text:
             rep.add(SEV_FAIL, "C2-group-empty", sheet,
-                    f"dòng {rec['_row']}: cột Nhóm rỗng", f"F{rec['_row']}")
+                    f"dòng {rec['_row']}: cột Nhóm rỗng",
+                    f"{get_column_letter(C.COL_INDEX['group'])}{rec['_row']}")
             continue
         if text != str(raw):
             rep.add(SEV_WARN, "C2-group-space", sheet,
                     f"dòng {rec['_row']}: Nhóm có khoảng trắng thừa {raw!r}",
-                    f"F{rec['_row']}")
+                    f"{get_column_letter(C.COL_INDEX['group'])}{rec['_row']}")
         variants.setdefault(C.norm_key(text), set()).add(text)
     for _key, seen in variants.items():
         if len(seen) > 1:
@@ -174,12 +176,12 @@ def check_code_format(rows: list[dict], sheet: str, rep: Report) -> None:
         if not code:
             rep.add(SEV_FAIL, "V-code-empty", sheet,
                     f"dòng {rec['_row']}: Mã kiểm tra rỗng → toolkit bỏ qua dòng",
-                    f"B{rec['_row']}")
+                    f"{get_column_letter(C.COL_INDEX['code'])}{rec['_row']}")
         elif not C.valid_code(code):
             rep.add(SEV_FAIL, "V-code-format", sheet,
                     f"dòng {rec['_row']}: mã {code!r} không khớp CODE_RE "
                     f"^[A-Z]{{2,6}}-[A-Z0-9]+-\\d+$ → toolkit bỏ qua",
-                    f"B{rec['_row']}")
+                    f"{get_column_letter(C.COL_INDEX['code'])}{rec['_row']}")
 
 
 def check_form_risk(rows: list[dict], sheet: str, rep: Report) -> None:
@@ -188,12 +190,12 @@ def check_form_risk(rows: list[dict], sheet: str, rep: Report) -> None:
         if form not in C.FORMS:
             rep.add(SEV_FAIL, "V-form", sheet,
                     f"dòng {rec['_row']}: Hình thức = {form!r} (chỉ nhận {C.FORMS})",
-                    f"E{rec['_row']}")
+                    f"{get_column_letter(C.COL_INDEX['form'])}{rec['_row']}")
         risk = C.norm_space(rec.get("risk"))
         if risk and risk not in C.RISKS:
             rep.add(SEV_FAIL, "V-risk", sheet,
                     f"dòng {rec['_row']}: Mức độ rủi ro = {risk!r} (chỉ nhận {C.RISKS})",
-                    f"H{rec['_row']}")
+                    f"{get_column_letter(C.COL_INDEX['risk'])}{rec['_row']}")
 
 
 def check_keys(rows: list[dict], sheet: str, rep: Report) -> None:
@@ -201,22 +203,51 @@ def check_keys(rows: list[dict], sheet: str, rep: Report) -> None:
         if C.is_blank(rec.get("policy_key")):
             rep.add(SEV_WARN, "K-policy", sheet,
                     f"dòng {rec['_row']}: Policy_Key rỗng → cis_map rơi xuống fuzzy",
-                    f"N{rec['_row']}")
+                    f"{get_column_letter(C.COL_INDEX['policy_key'])}{rec['_row']}")
         if C.is_blank(rec.get("tech_key")):
             rep.add(SEV_WARN, "K-tech", sheet,
                     f"dòng {rec['_row']}: Tech_Key rỗng → giảm độ chính xác map",
-                    f"O{rec['_row']}")
+                    f"{get_column_letter(C.COL_INDEX['tech_key'])}{rec['_row']}")
+
+
+def check_auditor_blank(ws, rows: list[dict], sheet: str, rep: Report) -> None:
+    """Cột của auditor phải để trắng + KHÔNG tô vàng (tránh hiểu nhầm là thiếu nguồn)."""
+    for rec in rows:
+        for key in C.AUDITOR_FIELDS:
+            cell = ws.cell(rec["_row"], C.COL_INDEX[key])
+            color = (cell.fill.fgColor.rgb or "") if cell.fill and cell.fill.fgColor else ""
+            if str(color).upper() in (C.YELLOW, C.YELLOW_SOFT):
+                rep.add(SEV_FAIL, "A-yellow", sheet,
+                        f"dòng {rec['_row']}: cột {key!r} của auditor bị tô vàng "
+                        f"(gây hiểu nhầm thiếu nguồn)", cell.coordinate)
+
+
+def check_verdict(rows: list[dict], sheet: str, rep: Report) -> None:
+    for rec in rows:
+        val = C.norm_space(rec.get("verdict"))
+        if val and val not in C.VERDICTS:
+            rep.add(SEV_WARN, "V-verdict", sheet,
+                    f"dòng {rec['_row']}: Đánh giá = {val!r} (chuẩn: {C.VERDICTS})",
+                    f"{get_column_letter(C.COL_INDEX['verdict'])}{rec['_row']}")
 
 
 def check_dropdowns(ws, sheet: str, rep: Report) -> None:
-    found = {"form": False, "risk": False}
+    """Kiểm tra dropdown tồn tại đúng cột (theo COL_INDEX, không theo chữ cái cứng)."""
+    want = {
+        "form": (C.COL_INDEX["form"], "Automated"),
+        "risk": (C.COL_INDEX["risk"], "Nghiêm trọng"),
+        "verdict": (C.COL_INDEX["verdict"], "Không đạt"),
+    }
+    found = {k: False for k in want}
     for dv in ws.data_validations.dataValidation:
         rng = str(dv.sqref)
-        if "E" in rng or dv.formula1 and "Automated" in str(dv.formula1):
-            found["form"] = True
-        if "H" in rng or dv.formula1 and "Nghiêm trọng" in str(dv.formula1):
-            found["risk"] = True
-    for key, label in (("form", "Hình thức"), ("risk", "Mức độ rủi ro")):
+        formula = str(dv.formula1 or "")
+        for key, (col, token) in want.items():
+            letter = get_column_letter(col)
+            if re.search(rf"(^|[,\s]){letter}\d", rng) or token in formula:
+                found[key] = True
+    for key, label in (("form", "Hình thức"), ("risk", "Mức độ rủi ro"),
+                       ("verdict", "Đánh giá")):
         if not found[key]:
             rep.add(SEV_WARN, "D-dropdown", sheet, f"thiếu dropdown {label}")
 
@@ -328,6 +359,8 @@ def validate(path: Path, toolkit: Path | None) -> tuple[Report, dict]:
         check_code_format(rows, name, rep)
         check_form_risk(rows, name, rep)
         check_keys(rows, name, rep)
+        check_auditor_blank(ws, rows, name, rep)
+        check_verdict(rows, name, rep)
         check_dropdowns(ws, name, rep)
 
         auto = sum(1 for r in rows if C.norm_space(r.get("form")).lower().startswith("auto"))

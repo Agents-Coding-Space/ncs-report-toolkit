@@ -22,7 +22,7 @@ CATALOG_SHEET = "_CIS_Catalog"
 SHEET_PREFIX = "Checklist_"
 
 # ---------------------------------------------------------------- hình học sheet
-HDR_ROW = 5            # dòng header 15 cột
+HDR_ROW = 5            # dòng header 30 cột
 FIRST_DATA_ROW = 6     # dòng dữ liệu đầu tiên
 TITLE_ROWS = 3         # dòng 1..3 = khối tiêu đề
 
@@ -91,24 +91,42 @@ FAMILY_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 FAMILY_PREFIX = {"WIN": "WIN", "LNX": "LNX", "NET": "NET",
                  "ESXI": "ESXI", "UNIX": "UNIX", "OTHER": "GEN"}
 
-# ---------------------------------------------------------------- 15 cột chuẩn
+# ---------------------------------------------------------------- 30 cột chuẩn
 # (key, header, width, hidden, align)
+# Header trùng khít HEADER_MAP của src/checklist.py khi có trong bảng đó; các cột
+# mở rộng (Mô tả / Tác động / Kết quả mong đợi / Kiểu kiểm tra / Tham chiếu chéo)
+# không có trong HEADER_MAP nên toolkit bỏ qua — vô hại, chỉ làm giàu nội dung.
 COLUMNS: tuple[tuple[str, str, int, bool, str], ...] = (
     ("stt", "STT", 5, False, "center"),
     ("code", "Mã kiểm tra", 15, False, "center"),
     ("cis_id", "CIS ID", 12, False, "center"),
-    ("cis_level", "Cấp độ CIS", 11, False, "center"),
+    ("cis_level", "Cấp độ CIS", 10, False, "center"),
+    ("cap_do", "Cấp độ từ", 10, False, "center"),
     ("form", "Hình thức", 11, False, "center"),
-    ("group", "Nhóm", 26, False, "left"),
-    ("title", "Hạng mục kiểm tra", 44, False, "left"),
+    ("group", "Nhóm", 24, False, "left"),
+    ("title", "Hạng mục kiểm tra", 40, False, "left"),
+    ("description", "Mô tả / Cơ sở", 50, False, "left"),
+    ("impact", "Tác động tiềm ẩn", 46, False, "left"),
     ("risk", "Mức độ rủi ro", 11, False, "center"),
-    ("criteria", "Tiêu chí đạt (khuyến nghị)", 46, False, "left"),
-    ("customer_value", "Giá trị theo CS KH", 26, False, "left"),
-    ("method", "Lệnh / phương pháp kiểm tra", 46, False, "left"),
-    ("recommend", "Khuyến nghị khắc phục", 44, False, "left"),
-    ("reference", "Tham chiếu", 24, False, "left"),
+    ("criteria", "Tiêu chí đạt (khuyến nghị)", 42, False, "left"),
+    ("expected", "Kết quả mong đợi", 30, False, "left"),
+    ("customer_value", "Giá trị theo CS KH", 24, False, "left"),
+    ("method", "Lệnh / phương pháp kiểm tra", 44, False, "left"),
+    ("check_type", "Kiểu kiểm tra", 15, False, "center"),
+    ("recommend", "Khuyến nghị khắc phục", 42, False, "left"),
+    ("reference", "Tham chiếu", 20, False, "left"),
+    ("tcvn_basis", "Căn cứ TCVN 11930:2017", 22, False, "left"),
+    ("cis_ref", "Tham chiếu CIS", 18, False, "left"),
+    ("cis_controls", "CIS Controls v8", 12, False, "center"),
+    ("cross_ref", "Tham chiếu chéo", 34, False, "left"),
+    ("scope", "Phạm vi", 11, False, "center"),
+    ("actual", "Kết quả thực tế / hiện trạng", 32, False, "left"),
+    ("verdict", "Đánh giá", 12, False, "center"),
+    ("evidence", "Bằng chứng", 32, False, "left"),
+    ("note", "Ghi chú", 26, False, "left"),
     ("policy_key", "Policy_Key", 30, True, "left"),
     ("tech_key", "Tech_Key", 34, True, "left"),
+    ("map_status", "Trạng thái Mapping", 13, True, "center"),
 )
 COL_KEYS = tuple(c[0] for c in COLUMNS)
 COL_HEADERS = tuple(c[1] for c in COLUMNS)
@@ -116,6 +134,68 @@ COL_INDEX = {c[0]: i for i, c in enumerate(COLUMNS, 1)}
 REQUIRED_HEADERS = ("STT", "Mã kiểm tra", "Nhóm", "Hạng mục kiểm tra",
                     "Tiêu chí đạt (khuyến nghị)", "Lệnh / phương pháp kiểm tra",
                     "Khuyến nghị khắc phục", "Hình thức")
+
+# Cột do auditor điền tay: LUÔN để trắng, KHÔNG tô vàng, KHÔNG tính là thiếu nguồn
+AUDITOR_FIELDS = ("scope", "actual", "verdict", "evidence", "note")
+# Cột "không có nguồn ⇒ tô vàng đậm" (bắt buộc phải có dữ liệu trước khi bàn giao)
+HARD_FIELDS = ("cis_id", "risk", "criteria", "method", "recommend")
+# Cột phụ: chỉ tô vàng nhạt khi cả sheet có ít nhất 1 giá trị (cột không áp dụng
+# cho bộ chuẩn này thì để trắng, tránh biến sheet thành biển vàng giả tạo)
+SOFT_FIELDS = ("cis_level", "cap_do", "customer_value", "expected", "description",
+               "impact", "check_type", "reference", "tcvn_basis", "cis_ref",
+               "cis_controls", "cross_ref", "tech_key", "map_status")
+
+# `Đánh giá` của auditor — không dùng "N/A" để tránh trùng placeholder bị cấm (C5)
+VERDICTS = ("Đạt", "Không đạt", "Đạt một phần", "Không áp dụng")
+
+# Kiểu kiểm tra của Nessus (.audit `type`) → nhãn đọc được
+CHECK_TYPE_VI = {
+    "REGISTRY_SETTING": "Registry",
+    "REGISTRY_CHECK": "Registry",
+    "REG_CHECK": "Registry",
+    "PASSWORD_POLICY": "Chính sách mật khẩu",
+    "ACCOUNT_POLICY": "Chính sách tài khoản",
+    "LOCKOUT_POLICY": "Chính sách khoá tài khoản",
+    "AUDIT_POLICY": "Chính sách audit",
+    "AUDIT_POLICY_SUBCATEGORY": "Audit Policy",
+    "SECURITY_POLICY": "Chính sách bảo mật",
+    "USER_RIGHT_POLICY": "Quyền người dùng",
+    "USER_RIGHT": "Quyền người dùng",
+    "CMD_EXEC": "Lệnh CLI",
+    "FILE_CHECK": "Kiểm tra file",
+    "FILE_CONTENT": "Nội dung file",
+    "WMI_POLICY": "WMI",
+    "BANNER_CHECK": "Banner",
+    "COMPLIANCE": "Compliance",
+    "SERVICE_POLICY": "Dịch vụ",
+    "PATCH": "Bản vá",
+}
+
+# Tiền tố khung tham chiếu trong `.audit` → tên hiển thị
+REF_FRAMEWORKS = {
+    "800-53": "NIST SP 800-53",
+    "800-53r5": "NIST SP 800-53 r5",
+    "800-171": "NIST SP 800-171",
+    "800-171r3": "NIST SP 800-171 r3",
+    "800-172": "NIST SP 800-172",
+    "ITSG-33": "ITSG-33",
+    "ISO-27001-2022": "ISO/IEC 27001:2022",
+    "ISO-27001": "ISO/IEC 27001",
+    "ISO-27002": "ISO/IEC 27002",
+    "PCI-DSS": "PCI DSS",
+    "HIPAA": "HIPAA",
+    "GDPR": "GDPR",
+    "CSF2.0": "NIST CSF 2.0",
+    "CSF": "NIST CSF",
+    "CSCv8": "CIS Controls v8",
+    "CSCv7": "CIS Controls v7",
+    "SWIFT-CSCv1": "SWIFT CSCF v1",
+    "QCSC-v1": "QCSC v1",
+    "NESA": "NESA",
+    "NIST-800-53": "NIST SP 800-53",
+}
+# Tiền tố là metadata nội bộ, không phải khung tham chiếu
+REF_META_PREFIX = {"LEVEL", "CAP-DO", "RUI-RO", "TCVN-11930"}
 
 # ---------------------------------------------------------------- trường metadata
 INFO_FIELDS = (
@@ -180,6 +260,17 @@ def is_blank(value) -> bool:
 def is_forbidden(value) -> bool:
     """True nếu ô chứa placeholder bị cấm (N/A, ..., —, unknown…)."""
     return norm_space(value).lower() in FORBIDDEN_PLACEHOLDERS
+
+
+def truncate(text, limit: int = 1200, ellipsis: str = " …") -> str:
+    """Cắt mềm tại ranh giới từ, không bao giờ vượt `limit` ký tự."""
+    s = norm_space(text)
+    if limit <= 0 or len(s) <= limit:
+        return s
+    cut = s[: max(1, limit - len(ellipsis))]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:") + ellipsis
 
 
 # ================================================================ họ HĐH
@@ -265,6 +356,86 @@ def tech_key(text: str, limit: int = 12) -> str:
             if len(tok) >= 5 and tok not in TECH_STOP:
                 out.add(tok)
     return "|".join(sorted(out)[:limit])
+
+
+# ================================================================ tham chiếu
+REF_ENTRY_RE = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9_.\-]*)\|([^,\n]*)")
+
+
+def parse_reference(reference) -> dict[str, str]:
+    """`'800-53|IA-5(1),CSCv8|5.2,LEVEL|1A'` → {'800-53': 'IA-5(1)', …}."""
+    out: dict[str, str] = {}
+    for m in REF_ENTRY_RE.finditer(norm_space(reference)):
+        key, val = m.group(1).strip(), norm_space(m.group(2))
+        if key and val and key not in out:
+            out[key] = val
+    return out
+
+
+def format_cross_ref(reference, limit: int = 480) -> str:
+    """Chuẩn hoá tham chiếu chéo thành `NIST SP 800-53: IA-5(1); CIS Controls v8: 5.2`."""
+    parts: list[str] = []
+    for key, val in parse_reference(reference).items():
+        if key in REF_META_PREFIX:
+            continue
+        label = REF_FRAMEWORKS.get(key, key)
+        parts.append(f"{label}: {val}")
+    return truncate("; ".join(parts), limit, " …")
+
+
+def extract_cis_controls(reference) -> str:
+    """CIS Critical Security Controls v8 (`.audit` → `CSCv8|5.2`)."""
+    parts: list[str] = []
+    for key, val in parse_reference(reference).items():
+        if key == "CSCv8" and val not in parts:
+            parts.append(val)
+    return ", ".join(parts)
+
+
+def cis_ref_text(cis_id: str, level: str = "") -> str:
+    """`5.1.1` + `L1` → `CIS 5.1.1 (L1)`."""
+    cid = norm_space(cis_id)
+    if not cid:
+        return ""
+    lv = norm_space(level)
+    return f"CIS {cid} ({lv})" if lv else f"CIS {cid}"
+
+
+def humanize_check_type(raw) -> str:
+    """`PASSWORD_POLICY` → `Chính sách mật khẩu`; không biết thì giữ nguyên."""
+    t = norm_space(raw).upper()
+    if not t:
+        return ""
+    return CHECK_TYPE_VI.get(t, norm_space(raw))
+
+
+def parse_solution(solution) -> tuple[str, str]:
+    """Tách `solution` của `.audit` → (khuyến nghị khắc phục, tác động).
+
+    `.audit` gộp phần Remediation và khối `Impact:` vào cùng 1 trường.
+    """
+    s = str(solution or "").replace("\r", "")
+    if not s.strip():
+        return "", ""
+    m = re.search(r"(?:^|\n)\s*Impact\s*:\s*(.*)$", s, re.I | re.S)
+    if not m:
+        return truncate(s, 1400), ""
+    return truncate(s[: m.start()], 1400), truncate(m.group(1), 900)
+
+
+def parse_info(info) -> tuple[str, str]:
+    """Tách `info` của `.audit` → (mô tả/cơ sở, giá trị khuyến nghị)."""
+    s = str(info or "").replace("\r", "")
+    if not s.strip():
+        return "", ""
+    m = re.search(r"recommended state for this setting is\s*[:\-]?\s*(.+?)(?:\n\s*\n|$)",
+                  s, re.I | re.S)
+    if not m:
+        return truncate(s, 1400), ""
+    criteria = truncate(m.group(1), 600)
+    desc = s[: m.start()] + "\n" + s[m.end():]
+    desc = re.sub(r"[ \t]+(the|a|an|is|are|of|and|or|to|in|for)\s*$", "", desc.strip(), flags=re.I)
+    return truncate(desc, 1400), criteria
 
 
 def clean_sheet_name(name: str, used: set[str] | None = None) -> str:

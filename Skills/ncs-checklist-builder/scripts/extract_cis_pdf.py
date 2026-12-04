@@ -322,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         recs = []
         for it in items:
             cid = it["cis_id"]
+            desc = C.truncate(it.get("description", ""), 1200)
             recs.append({
                 "cis_id": cid,
                 "level": "",
@@ -329,16 +330,25 @@ def main(argv: list[str] | None = None) -> int:
                 "group": args.group or sections.get(cid.split(".")[0]) or "Khác",
                 "title_en": it.get("title_en", ""),
                 "title_vi": "",
+                "description": desc,
+                "impact": "",
                 "criteria": "",
+                "expected": "",
                 "customer_value": "",
                 "method": it.get("audit_text", ""),
+                "check_type": "Thủ công (PDF)",
                 "recommend": "",
                 "reference": f"{bench_name} v{bench_version}".strip(),
                 "risk": "",
                 "cap_do": "",
+                "tcvn_basis": "",
+                "cis_ref": C.cis_ref_text(cid),
+                "cis_controls": "",
+                "cross_ref": "",
+                "map_status": "",
                 "policy_key": C.norm_key(it.get("title_en", "")),
                 "tech_key": "",
-                "info": it.get("description", ""),
+                "info": desc,
                 "audit_type": "PDF",
                 "source": path.name,
             })

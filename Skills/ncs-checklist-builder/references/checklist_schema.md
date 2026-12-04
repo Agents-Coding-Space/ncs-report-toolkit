@@ -1,7 +1,7 @@
 # Checklist Schema — Quy chuẩn cứng
 
 Mọi file `Checklist_<DuAn>.xlsx` do skill này sinh ra **phải** khớp 100% tài liệu này.
-File chuẩn này là hợp đồng giữa `ncs-checklist-builder` và `ncs-report-toolkit`
+Đây là hợp đồng giữa `ncs-checklist-builder` và `ncs-report-toolkit`
 (`src/checklist.py`, `src/build_audit.py`, `src/report.py`).
 
 ---
@@ -54,36 +54,75 @@ File chuẩn này là hợp đồng giữa `ncs-checklist-builder` và `ncs-repo
 
 ---
 
-## 2. Bảng tiêu chí — 15 cột cố định
+## 2. Bảng tiêu chí — 30 cột cố định
 
-> **Ghi chú lệch spec:** yêu cầu gốc ghi "14 cột" nhưng liệt kê 15 tên.
-> Bản triển khai dùng đúng **15 cột** theo danh sách liệt kê (13 hiển thị + 2 ẩn),
-> vì `Policy_Key` và `Tech_Key` là 2 cột riêng biệt mà `map_cis_checklist.py` bắt buộc phải có.
+**26 cột hiển thị + 3 cột ẩn** (`Policy_Key`, `Tech_Key`, `Trạng thái Mapping`) + 1 cột
+`STT`. Thứ tự dưới đây là **bắt buộc**, `_common.py::COLUMNS` là nguồn duy nhất.
+
+### 2.1. Nhóm nhận dạng (1–7)
 
 | # | Header (chính xác, không đổi) | Kiểu | Bắt buộc | Ghi chú |
 |---|---|---|---|---|
 | 1 | `STT` | int | Có | 1..n, đánh lại liên tục trong từng sheet |
 | 2 | `Mã kiểm tra` | text | Có | Khớp `^[A-Z]{2,6}-[A-Z0-9]+-\d+$` |
-| 3 | `CIS ID` | text | Không | Rỗng ⇒ **tô vàng**, tuyệt đối không bịa |
-| 4 | `Cấp độ CIS` | text | Không | `L1` / `L2` / `L1,L2` / `NG` / `BL` / `CAT I`… Với TCVN: `Cấp độ 1`…`Cấp độ 5` |
-| 5 | `Hình thức` | text | Có | Chỉ `Automated` hoặc `Manual` (dropdown) |
-| 6 | `Nhóm` | text | Có | Không bao giờ rỗng; nhất quán 100% chính tả |
-| 7 | `Hạng mục kiểm tra` | text | Có | Tiêu đề ngắn, tiếng Việt (hoặc song ngữ) |
-| 8 | `Mức độ rủi ro` | text | Không | `Nghiêm trọng` / `Cao` / `Trung bình` / `Thấp`; rỗng ⇒ **tô vàng** |
-| 9 | `Tiêu chí đạt (khuyến nghị)` | text | Có | Giá trị mong đợi, viết dạng khẳng định |
-| 10 | `Giá trị theo CS KH` | text | Không | Ngưỡng riêng của khách hàng (ghi đè CIS/TCVN) |
-| 11 | `Lệnh / phương pháp kiểm tra` | text | Có | Lệnh CLI / đường dẫn GPO / bước kiểm tra |
-| 12 | `Khuyến nghị khắc phục` | text | Có | Hành động sửa, không lặp lại đường dẫn đã có ở cột 11 |
-| 13 | `Tham chiếu` | text | Không | `CIS 5.1.20 (L1) …` / `TCVN 11930:2017 – 5.2.2.1 a)` |
-| 14 | `Policy_Key` | text | Có | **Ẩn**. Cụm chính sách chuẩn hoá, dùng cho `cis_map` tầng T2 |
-| 15 | `Tech_Key` | text | Có | **Ẩn**. Token kỹ thuật bất biến, dùng cho `cis_map` tầng T1 |
+| 3 | `CIS ID` | text | Không | Rỗng ⇒ **tô vàng đậm**, tuyệt đối không bịa |
+| 4 | `Cấp độ CIS` | text | Không | `L1` / `L2` / `L1,L2` / `NG` / `BL` / `CAT I`; TCVN: `Cấp độ 1`…`5` |
+| 5 | `Cấp độ từ` | text | Không | Nguồn `CAP-DO\|<n>` (TCVN) — tách riêng khỏi `Cấp độ CIS` |
+| 6 | `Hình thức` | text | Có | Chỉ `Automated` / `Manual` (dropdown) |
+| 7 | `Nhóm` | text | Có | Không bao giờ rỗng; nhất quán 100% chính tả |
 
-### 2.1. Vị trí hình học (bắt buộc)
+### 2.2. Nhóm nội dung tiêu chí (8–17)
+
+| # | Header | Kiểu | Bắt buộc | Nguồn dữ liệu |
+|---|---|---|---|---|
+| 8 | `Hạng mục kiểm tra` | text | Có | Tiêu đề ngắn, tiếng Việt/song ngữ |
+| 9 | `Mô tả / Cơ sở` | text | Không | Khối `info` của `.audit` (đã bỏ câu "recommended state…") |
+| 10 | `Tác động tiềm ẩn` | text | Không | Khối `Impact:` trong `solution` |
+| 11 | `Mức độ rủi ro` | text | Không | `Nghiêm trọng`/`Cao`/`Trung bình`/`Thấp`; rỗng ⇒ **tô vàng đậm** |
+| 12 | `Tiêu chí đạt (khuyến nghị)` | text | Có | Giá trị mong đợi, dạng khẳng định |
+| 13 | `Kết quả mong đợi` | text | Không | `value_data` / `expect` đã bỏ neo regex |
+| 14 | `Giá trị theo CS KH` | text | Không | Ngưỡng riêng của khách hàng (ghi đè CIS/TCVN) |
+| 15 | `Lệnh / phương pháp kiểm tra` | text | Có | Lệnh CLI / GPO / bước kiểm tra |
+| 16 | `Kiểu kiểm tra` | text | Không | `type` của `.audit` → nhãn Việt (`Chính sách mật khẩu`, `Registry`…) |
+| 17 | `Khuyến nghị khắc phục` | text | Có | Hành động sửa, không lặp đường dẫn đã có ở cột 15 |
+
+### 2.3. Nhóm tham chiếu & phạm vi (18–23)
+
+| # | Header | Kiểu | Bắt buộc | Nguồn dữ liệu |
+|---|---|---|---|---|
+| 18 | `Tham chiếu` | text | Không | `CIS 5.1.20 (L1) …` / `TCVN 11930:2017 – 5.2.2.1 (Cấp độ 1)` |
+| 19 | `Căn cứ TCVN 11930:2017` | text | Không | Điều khoản `TCVN-11930\|<điều>` |
+| 20 | `Tham chiếu CIS` | text | Không | `CIS <id> (<level>)` |
+| 21 | `CIS Controls v8` | text | Không | `CSCv8\|<số>` |
+| 22 | `Tham chiếu chéo` | text | Không | NIST 800-53/171, ISO 27001, CSF 2.0, PCI DSS… |
+| 23 | `Phạm vi` | text | Không | `DMZ` / `LAN` / `MGMT` — lấy từ `--scope` hoặc Master |
+
+### 2.4. Nhóm auditor điền tay (24–27) — LUÔN để trắng, KHÔNG tô vàng
+
+| # | Header | Kiểu | Giá trị hợp lệ |
+|---|---|---|---|
+| 24 | `Kết quả thực tế / hiện trạng` | text | Output lệnh / trạng thái quan sát |
+| 25 | `Đánh giá` | text | `Đạt` / `Không đạt` / `Đạt một phần` / `Không áp dụng` (dropdown) |
+| 26 | `Bằng chứng` | text | Ảnh chụp, log, đường dẫn evidence |
+| 27 | `Ghi chú` | text | Ghi chú tự do |
+
+> Bốn cột này **không** phải "thiếu nguồn": validator bỏ qua khi đếm ô vàng, và
+> **FAIL** nếu bị tô màu (gây hiểu nhầm). Xem `_common.py::AUDITOR_FIELDS`.
+
+### 2.5. Nhóm kỹ thuật ẩn (28–30)
+
+| # | Header | Kiểu | Ghi chú |
+|---|---|---|---|
+| 28 | `Policy_Key` | text | **Ẩn**. Cụm chính sách chuẩn hoá, `cis_map` tầng T2 |
+| 29 | `Tech_Key` | text | **Ẩn**. Token kỹ thuật bất biến, `cis_map` tầng T1 |
+| 30 | `Trạng thái Mapping` | text | **Ẩn**. `map_cis_checklist.py` ghi lại trạng thái ghép |
+
+### 2.6. Vị trí hình học (bắt buộc)
 
 ```text
 Dòng 1–3 : tiêu đề khối (merge được, KHÔNG chứa header cột)
 Dòng 4   : dòng trống phân cách
-Dòng 5   : HEADER 15 cột (nền navy, chữ trắng, wrap, cao 42)
+Dòng 5   : HEADER 30 cột (nền navy, chữ trắng, wrap, cao 40)
 Dòng 6+  : dữ liệu, KHÔNG merge, KHÔNG dòng nhóm chèn giữa
 ```
 
@@ -91,15 +130,13 @@ Dòng 6+  : dữ liệu, KHÔNG merge, KHÔNG dòng nhóm chèn giữa
 hoặc `CIS ID` ⇒ header phải nằm trong 30 dòng đầu và **không** có chữ `Mã kiểm tra`
 ở bất kỳ dòng nào phía trên (tránh nhận nhầm dòng tiêu đề).
 
-> Khuyến nghị an toàn: đặt header đúng **dòng 5**, dữ liệu từ **dòng 6**.
+### 2.7. Định dạng ô
 
-### 2.2. Định dạng ô
-
-- Font `Times New Roman`; header 11pt bold trắng; dữ liệu 9–10pt.
+- Font `Times New Roman`; header 10pt bold trắng; dữ liệu 9pt.
 - Wrap text bật toàn bộ; border thin `FF808080`.
-- Freeze panes tại `C6` (khoá 5 dòng tiêu đề + 2 cột `STT`/`Mã kiểm tra`); AutoFilter `A5:O<last>`.
-- Độ rộng cột (ký tự): xem `scripts/_common.py::COLUMNS`.
-- Chiều cao dòng: auto theo nội dung (tối thiểu 18, tối đa 120).
+- Freeze panes `C6`; AutoFilter `A5:AD<last>` (tự tính theo số cột thực tế).
+- Độ rộng cột: xem `scripts/_common.py::COLUMNS`.
+- Chiều cao dòng: auto theo nội dung **các cột rộng ≥ 40** (18..120).
 - In: A4 landscape, fit to width 1 trang, lặp dòng tiêu đề 1–5.
 
 ---
@@ -109,23 +146,24 @@ hoặc `CIS ID` ⇒ header phải nằm trong 30 dòng đầu và **không** có
 | # | Quy tắc | Cách `validate_checklist.py` phát hiện |
 |---|---|---|
 | **C1** | Không merge ô trong vùng dữ liệu (dưới dòng header) | `ws.merged_cells.ranges` ∩ `row > hdr_row` |
-| **C2** | Không để trống `Nhóm` trên bất kỳ dòng tiêu chí nào; tên nhóm nhất quán 100% | ô rỗng, hoặc khoảng trắng thừa, hoặc biến thể khác case/Unicode của cùng nhóm |
+| **C2** | Không để trống `Nhóm`; tên nhóm nhất quán 100% | ô rỗng, khoảng trắng thừa, hoặc biến thể khác case/Unicode |
 | **C3** | Không trùng `Mã kiểm tra` trong cùng 1 sheet | `Counter(code)` > 1 |
-| **C4** | Không bịa `CIS ID` / `Mức độ rủi ro` — thiếu thì để `None` + nền `FFFFEB9C` | ô rỗng nhưng **không** vàng, hoặc có giá trị nhưng sai định dạng |
+| **C4** | Không bịa `CIS ID` / `Mức độ rủi ro` — thiếu thì `None` + nền `FFFFEB9C` | ô rỗng nhưng **không** vàng, hoặc có giá trị sai định dạng |
 | **C5** | Không điền `"N/A"`, `"..."`, `"—"`, `"-"`, `"unknown"` vào ô trống của `CIS ID` / `Mức độ rủi ro` | so khớp danh sách đen |
 
 > Chuẩn không dùng CIS ID (TCVN 11930, STIG…) ⇒ để trống cả cột + tô `FFFFEB9C`;
-> validator gộp thành 1 thông báo `C4-cis_id-none` thay vì N dòng nhiễu. Mã bộ chuẩn
-> (`LNX-AUTH-01`) nằm ở cột `Mã kiểm tra`, không nhét vào `CIS ID`.
+> validator gộp thành 1 thông báo `C4-cis_id-none`. Mã bộ chuẩn (`LNX-AUTH-01`) nằm ở
+> cột `Mã kiểm tra`, không nhét vào `CIS ID`.
 
 Ngoài 5 quy tắc trên, validator còn chặn:
 
 - `Mã kiểm tra` không khớp `CODE_RE` (toolkit sẽ **bỏ qua** dòng đó khi load).
-- `Hình thức` ngoài `{Automated, Manual}`.
-- `Mức độ rủi ro` ngoài 4 mức chuẩn.
+- `Hình thức` ngoài `{Automated, Manual}`; `Mức độ rủi ro` ngoài 4 mức chuẩn.
+- `Đánh giá` ngoài `{Đạt, Không đạt, Đạt một phần, Không áp dụng}` (WARN).
 - Sheet `Checklist_*` không suy ra được họ HĐH (rơi vào `OTHER`).
-- Thiếu dropdown `Hình thức` / `Mức độ rủi ro`.
-- `Policy_Key` / `Tech_Key` rỗng (làm `cis_map` rơi xuống tầng fuzzy, giảm độ chính xác).
+- Thiếu dropdown `Hình thức` / `Mức độ rủi ro` / `Đánh giá`.
+- Cột của auditor bị tô vàng (`A-yellow`).
+- `Policy_Key` / `Tech_Key` rỗng (làm `cis_map` rơi xuống tầng fuzzy).
 
 ---
 
@@ -133,14 +171,22 @@ Ngoài 5 quy tắc trên, validator còn chặn:
 
 | Màu | Mã | Ý nghĩa |
 |---|---|---|
-| Vàng "cần auditor" | `FFFFEB9C` | Ô do script **không có nguồn** ⇒ người phải điền. Validator đếm và liệt kê |
+| Vàng "cần auditor" | `FFFFEB9C` | Ô **bắt buộc** do script không có nguồn ⇒ người phải điền |
+| Vàng nhạt | `FFFFF2CC` | Cột phụ chưa có nguồn **nhưng cột đó có dữ liệu ở dòng khác** — cần rà |
 | Xanh lá | `FFC6EFCE` | Dòng khớp tuyệt đối từ `.audit` / cache |
-| Vàng nhạt | `FFFFF2CC` | Ô phụ chưa có nguồn (`Cấp độ CIS`, `Giá trị theo CS KH`, `Tech_Key`) — không bắt buộc, cần rà |
 | Navy header | `FF1F3864` | Dòng tiêu đề |
-| Xám cột ẩn | `FF7F7F7F` | Header `Policy_Key` / `Tech_Key` |
+| Xám cột ẩn | `FF7F7F7F` | Header `Policy_Key` / `Tech_Key` / `Trạng thái Mapping` |
+
+Quy tắc tô:
+
+- **Vàng đậm** chỉ cho `HARD_FIELDS` = `CIS ID`, `Mức độ rủi ro`, `Tiêu chí đạt`,
+  `Lệnh / phương pháp kiểm tra`, `Khuyến nghị khắc phục`.
+- **Vàng nhạt** chỉ cho `SOFT_FIELDS`, và **chỉ khi cột đó có ≥1 giá trị trong sheet**
+  (cột không áp dụng cho bộ chuẩn này thì để trắng — tránh biển vàng giả tạo).
+- **Cột auditor** (`Phạm vi`, `Kết quả thực tế`, `Đánh giá`, `Bằng chứng`, `Ghi chú`)
+  **không bao giờ** tô màu.
 
 `FFFFEB9C` là màu **duy nhất** mà `validate_checklist.py` coi là "chưa có dữ liệu".
-Không dùng màu này cho mục đích khác.
 
 ---
 
@@ -152,8 +198,15 @@ Không dùng màu này cho mục đích khác.
 | `src/checklist.py::detect_family()` | Tên sheet hoặc tiêu đề chứa từ khoá họ HĐH |
 | `src/checklist.py::cis_ids` | `CIS ID` tách được bằng `[\n;,\s]+`, mỗi token khớp `\d+(\.\d+)+` |
 | `src/build_audit.py` | Đọc `Mã kiểm tra`, `Nhóm`, `Hạng mục`, `Mức độ rủi ro`, `Tiêu chí đạt`, `Lệnh/phương pháp`, `Khuyến nghị`, `CIS ID`, `Hình thức` |
-| `src/report.py` | Thứ tự nhóm lấy theo lần xuất hiện đầu tiên trong sheet ⇒ **sắp xếp dòng theo đúng thứ tự nhóm mong muốn trong báo cáo** |
+| `src/report.py` | Thứ tự nhóm theo lần xuất hiện đầu tiên ⇒ sắp dòng đúng thứ tự nhóm mong muốn |
 | `map_cis_checklist.py --seed/--learn` | `Policy_Key`, `Tech_Key`, `Phiên bản chuẩn` |
+
+Các cột mở rộng (`Mô tả / Cơ sở`, `Tác động tiềm ẩn`, `Kết quả mong đợi`,
+`Kiểu kiểm tra`, `CIS Controls v8`, `Tham chiếu chéo`) **không có** trong `HEADER_MAP`
+của toolkit ⇒ toolkit bỏ qua, hoàn toàn vô hại. Các cột mở rộng **có** trong
+`HEADER_MAP` (`Căn cứ TCVN 11930:2017`, `Tham chiếu CIS`, `Cấp độ từ`, `Phạm vi`,
+`Kết quả thực tế / hiện trạng`, `Đánh giá`, `Bằng chứng`, `Ghi chú`, `Trạng thái Mapping`)
+phải dùng **đúng chuỗi header** ở bảng §2.
 
 ### 5.1. Vì sao `_CIS_Catalog` dùng header `CIS ID (gốc)`
 

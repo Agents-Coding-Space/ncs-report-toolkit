@@ -1,89 +1,153 @@
 # Intake Questions — Bộ câu hỏi phỏng vấn bắt buộc
 
-Quy tắc sử dụng:
+## 0. Cơ chế hỏi — dùng UI hỏi native của harness (BẮT BUỘC)
 
-1. **Đọc `Master.xlsx` trước** (`scripts/inspect_master.py`). Câu nào đã có dữ liệu chắc chắn
-   trong Master thì **không hỏi lại** — chỉ tóm tắt để người dùng xác nhận.
-2. Hỏi **một lượt**, đánh số liên tục 1..N, nhóm theo A–F. Không hỏi rải rác nhiều vòng.
-3. Câu nào người dùng trả lời "không có / không biết" ⇒ ghi nhận là **thiếu nguồn**,
-   ô tương ứng trong checklist để trống + tô `FFFFEB9C`. Không suy đoán.
-4. Đánh dấu mỗi câu bằng nhãn nguồn: `[Master]` = đã có, chỉ xác nhận; `[HỎI]` = phải hỏi.
+Mục tiêu: người dùng **chỉ bấm chọn**, không phải gõ. Agent phải tự dò công cụ hỏi
+tương tác mà harness/IDE/CLI đang chạy cung cấp, rồi dùng nó thay vì đổ một khối
+text dài.
 
----
+### 0.1. Tự dò (làm trước khi hỏi)
 
-## Nhóm A — Tiêu chuẩn & Profile áp dụng
+1. Liệt kê tool đang có, tìm tool khớp một trong các mẫu tên sau (không phân biệt hoa thường):
+   `ask_question`, `ask_user`, `askuserquestion`, `request_user_input`,
+   `request_user_input_from_user`, `elicit`, `elicit_input`, `prompt_user`,
+   `user_question`, `questionnaire`, `confirm_action`.
+2. Ưu tiên tool **có tham số dạng danh sách câu hỏi + danh sách lựa chọn**
+   (multiple-choice) hơn tool chỉ xác nhận yes/no.
+3. Nếu harness có sẵn slash command/UI form riêng (ví dụ chế độ phỏng vấn của IDE),
+   dùng nó.
+4. Nếu **không** có tool nào như vậy (agent chạy headless, CI, cron, subagent
+   read-only): dùng **fallback text** ở §0.4. Không bịa ra tool không tồn tại.
 
-| # | Câu hỏi | Nguồn |
-|---|---|---|
-| A1 | Dự án áp dụng bộ tiêu chuẩn nào: `TCVN 11930:2017`, `CIS Benchmark`, `DISA STIG`, `ISO 27001 / Quy chuẩn nội bộ`, hay kết hợp nhiều chuẩn? | `[Master]` cột `Tiêu chuẩn` / `Benchmark áp dụng` (sheet 1) và cột `Tiêu chuẩn đánh giá` (sheet 2) — nếu trống thì `[HỎI]` |
-| A2 | Phiên bản chính xác của từng bộ tiêu chuẩn? Ví dụ `CIS Windows Server 2022 v5.1.0`, `CIS Ubuntu 24.04 v2.0.0`, `TCVN 11930:2017`. | `[HỎI]` — suy ra từ tên file `.audit`/PDF nếu có, nhưng phải xác nhận |
-| A3 | Mức độ / Profile áp dụng cho từng loại máy:<br>• CIS: chỉ `Level 1 (L1)` hay `L1 + L2`? Có thêm `NG` (Next Generation Windows Security) / `BL` (BitLocker) không?<br>• TCVN: Cấp độ HTTT `1`–`5`? | `[HỎI]` — TCVN có thể có ở `Thông tin chung` của checklist cũ |
-| A4 | Có yêu cầu ánh xạ (cross-map) giữa 2 chuẩn không? Ví dụ báo cáo theo khung TCVN nhưng kiểm tra kỹ thuật bằng `.audit` của CIS. | `[HỎI]` |
+> Với Antigravity: tool là `ask_question` (mảng `questions[]`, mỗi câu có
+> `options[]`, `is_multi_select`). Với Claude Code: `AskUserQuestion`. Các harness
+> khác tên có thể khác — cứ dò theo mẫu tên ở trên, **không đoán bừa**.
 
-## Nhóm B — Tài liệu & Dữ liệu đầu vào sẵn có
+### 0.2. Quy tắc gọi tool hỏi
 
-| # | Câu hỏi | Nguồn |
-|---|---|---|
-| B1 | Có sẵn file **PDF CIS Benchmark** của các đời OS trong danh mục tài sản không? Cho đường dẫn. | `[HỎI]` — tự dò `skills/pdf_CIS/` trước, nếu có thì chỉ xác nhận |
-| B2 | Có file **Excel xuất từ CIS Workbench** (`.xlsx`) không? | `[HỎI]` |
-| B3 | Có sẵn các file **`.audit` của Tenable/Nessus** sẽ dùng để quét không? (`L1_MS.audit`, `L2_MS.audit`, `L1_DC.audit`, `TCVN_*.audit`…) | `[HỎI]` — tự dò `Assets/portal_audits/`, `Assets/TCVN_audits/` trước |
-| B4 | Đã có file **`.nessus`** quét thử hoặc quét thật chưa? | `[HỎI]` — dò `inputs/`, `Evidence/` |
-| B5 | Có file **`Checklist.xlsx` cũ / chuẩn nội bộ** từ dự án trước muốn kế thừa cấu trúc, văn phong hoặc mức độ rủi ro không? | `[HỎI]` — dò `Assets/Checklists/` |
+| Quy tắc | Chi tiết |
+|---|---|
+| Số câu / lượt | Tối đa **4 câu** mỗi lần gọi (giới hạn UI phổ biến). Nhiều hơn ⇒ chia nhiều lượt theo nhóm A→F |
+| Số lựa chọn | **2–4 lựa chọn** mỗi câu. Không tự thêm option `Other`/`Khác` — UI tự thêm |
+| Thứ tự | Đặt phương án **khuyến nghị lên đầu**, nhãn bắt đầu bằng `(Khuyến nghị)` |
+| Câu hỏi | Ngắn, 1 dòng, không nhồi 5 ý. Phần giải thích dài để trong `description`/text trước khi gọi |
+| Nhiều đáp án | Bật `is_multi_select` cho câu chọn nhiều (B1–B5 tài liệu, D2 hạ tầng, E4 out-of-scope) |
+| Không hỏi lại | Câu đã có dữ liệu chắc chắn từ `Master.xlsx` ⇒ **không** đưa vào tool; chỉ tóm tắt 1 dòng "đã có: … – xác nhận giúp em nếu sai" |
+| Không hỏi vu vơ | Không hỏi những gì script tự dò được (đường dẫn `.audit`, PDF, checklist cũ) — dò trước, chỉ hỏi khi mơ hồ |
+| Câu trả lời | Lưu ngay vào `catalog/intake.json` (`{"A1": "...", "A3": "...", "_unanswered": [...]}`) |
 
-## Nhóm C — Vai trò máy & Thành phần kỹ thuật đặc thù
-
-| # | Câu hỏi | Nguồn |
-|---|---|---|
-| C1 | Xác nhận vai trò chính xác của từng máy còn trống ở Master:<br>• Windows: **Domain Controller (DC)** / **Member Server (MS)** / **Standalone Server**? (CIS tách riêng bộ `DC` và `MS` — chọn sai là sai cả bộ tiêu chí)<br>• Linux/Unix: **Server** hay **Workstation**? Vật lý, VMware/KVM hay Cloud (AWS/Azure/GCP)?<br>• Thiết bị khác: Firewall, Router, Switch, Load Balancer, ESXi, Database, Web Server, Container? | `[Master]` cột `Vai trò`, `Loại thiết bị`, `Vật lý/Ảo hóa` — chỉ hỏi dòng trống |
-| C2 | Có dịch vụ/ứng dụng đặc thù nào cần bổ sung nhóm tiêu chí riêng không (Active Directory, IIS, SQL Server, Docker, Kubernetes, SAP…)? | `[HỎI]` |
-| C3 | Có máy nào thuộc diện legacy/EoL (Windows Server 2012 R2, Ubuntu 18.04, CentOS 7) cần bộ tiêu chí riêng hoặc ghi chú ngoại lệ không? | `[HỎI]` — đối chiếu cột `Hệ điều hành & phiên bản` |
-
-## Nhóm D — Chính sách riêng của Khách hàng (CS KH) & Hạ tầng vận hành
-
-| # | Câu hỏi | Nguồn |
-|---|---|---|
-| D1 | Khách hàng có văn bản **Chính sách ATTT nội bộ** quy định ngưỡng riêng khác mặc định CIS/TCVN không? Cần chốt cụ thể: độ dài mật khẩu tối thiểu (8/12/14), thời hạn đổi mật khẩu (90/180/365 ngày), số lần đăng nhập sai trước khi khóa (5/10), session timeout (15/30 phút), thời gian lưu log (90/180/365 ngày). | `[HỎI]` |
-| D2 | Hạ tầng có giải pháp bảo mật/quản trị tập trung không? (Nếu có, nhiều tiêu chí host-level sẽ được đánh giá theo cơ chế tập trung, không phải theo mặc định CIS):<br>• SIEM / Syslog tập trung?<br>• EDR / AV tập trung (hãng nào)?<br>• PAM / Jump Host / Bastion, MFA, LAPS?<br>• WSUS / Local Repo cập nhật bản vá? | `[HỎI]` |
-| D3 | Hệ thống có bị cô lập mạng (air-gapped / chặn Internet outbound) hoặc phân vùng đặc thù (`DMZ` công khai vs `LAN` nội bộ vs `MGMT`) làm thay đổi mức độ rủi ro của tiêu chí không? | `[Master]` cột `Vùng mạng / VLAN` + `[HỎI]` xác nhận |
-
-## Nhóm E — Hình thức Checklist, Ngôn ngữ & Đánh giá thủ công
-
-| # | Câu hỏi | Nguồn |
-|---|---|---|
-| E1 | Nội dung `Hạng mục kiểm tra`, `Tiêu chí đạt`, `Khuyến nghị` viết bằng **tiếng Việt**, **tiếng Anh**, hay **song ngữ (Việt + EN gốc)**? | `[HỎI]` — mặc định tiếng Việt nếu kế thừa checklist cũ |
-| E2 | Checklist cần **đủ cả `Automated` + `Manual`** hay chỉ nhóm `Automated`? | `[HỎI]` |
-| E3 | Cột `Mức độ rủi ro`: có quy tắc chấm sẵn (lấy từ checklist cũ / TCVN) hay **để trống + tô vàng** cho auditor tự chấm? | `[HỎI]` |
-| E4 | Có tiêu chí hoặc nhóm tiêu chí nào **out-of-scope** cần loại bỏ ngay từ đầu không? | `[HỎI]` |
-
-## Nhóm F — Đầu ra & Tích hợp với `ncs-report-toolkit`
-
-| # | Câu hỏi | Nguồn |
-|---|---|---|
-| F1 | Tên file và đường dẫn lưu `Checklist.xlsx` mong muốn? | `[HỎI]` — gợi ý `Outputs/<DuAn>/Checklist_<DuAn>.xlsx` |
-| F2 | Gộp tất cả loại OS vào **1 file nhiều sheet** (`Checklist_Win2022_DC`, `Checklist_Ubuntu24`…) hay tách riêng từng file theo OS? | `[HỎI]` — mặc định gộp 1 file |
-| F3 | Có cần gắn sẵn 2 cột ẩn `Policy_Key` + `Tech_Key` và sheet `_CIS_Catalog` để chạy thẳng `map_cis_checklist.py` / `parse_nessus.py` không? | `[HỎI]` — mặc định **CÓ** |
-
----
-
-## Mẫu trình bày khi hỏi
+### 0.3. Trình tự 3 lượt (chuẩn)
 
 ```text
-Đã đọc Master.xlsx — tóm tắt:
-  • Khách hàng: <...>   • Hệ thống: <...>
-  • Tài sản: <n> dòng — <mô tả nhóm OS/vai trò>
-  • Ô còn trống ở Master: <danh sách cột thiếu>
-
-Cần xác nhận thêm:
-
-A. Tiêu chuẩn & Profile
-  A2. Phiên bản CIS chính xác cho từng nhóm máy?
-  A3. Áp dụng L1 hay L1+L2? TCVN cấp độ mấy?
-
-B. Tài liệu đầu vào
-  B1. Đường dẫn PDF CIS? (đã thấy sẵn: ...)
-  B3. Đường dẫn các file .audit?
-
-... (chỉ hỏi nhóm chưa có dữ liệu)
+Lượt 1 (chặn cứng — GATE 2): A1 chuẩn, A2 phiên bản, A3 profile, C1 vai trò DC/MS
+Lượt 2 (dữ liệu & phạm vi):  B1–B3 tài liệu nguồn, C2 dịch vụ đặc thù, E2 Automated/Manual, E4 out-of-scope
+Lượt 3 (chính sách & đầu ra): D1 ngưỡng CS KH, D2 hạ tầng tập trung, E1 ngôn ngữ, F2 gộp/tách file
 ```
 
-Không hỏi lại bất kỳ mục nào đã trả lời được từ Master hoặc từ file đã dò thấy.
+Trước lượt 1, in **bảng tóm tắt Master** (khách hàng, hệ thống, tài sản, ô trống) để
+người dùng thấy agent đã đọc gì — không hỏi lại các mục đó.
+
+### 0.4. Fallback text (khi không có tool hỏi)
+
+In **một** khối duy nhất, đánh số liên tục, mỗi câu kèm lựa chọn dạng `[1] … [2] …`,
+và nói rõ "trả lời `1,2,1,3` theo thứ tự". Không rải nhiều tin nhắn.
+
+```text
+Cần xác nhận (trả lời theo thứ tự, vd: 1b 2a 3b):
+ 1. Chuẩn áp dụng?      a) CIS   b) TCVN 11930   c) Cả hai (cross-map)
+ 2. Profile?            a) L1    b) L1+L2        c) L1+L2+NG
+ 3. Vai trò Win2022-01? a) DC    b) Member Server c) Standalone
+```
+
+Câu người dùng bỏ trống ⇒ ghi `_unanswered`, coi là **thiếu nguồn**: ô tương ứng để
+trống + `FFFFEB9C`, và nêu lại trong báo cáo bàn giao. Không tự chọn thay.
+
+---
+
+## 1. Ngân hàng câu hỏi (6 nhóm A–F)
+
+Quy ước nhãn nguồn: `[Master]` = đã có trong `Master.xlsx`, chỉ xác nhận;
+`[DÒ]` = script tự dò được; `[HỎI]` = phải hỏi người dùng.
+
+### Nhóm A — Tiêu chuẩn & Profile áp dụng
+
+| # | Câu hỏi | Lựa chọn (option cho tool hỏi) | Nguồn |
+|---|---|---|---|
+| A1 | Dự án áp dụng bộ tiêu chuẩn nào? | `(Khuyến nghị) CIS Benchmark` · `TCVN 11930:2017` · `CIS + TCVN (cross-map)` · `DISA STIG / chuẩn nội bộ` | `[Master]` cột `Tiêu chuẩn` / `Benchmark áp dụng`; trống ⇒ `[HỎI]` |
+| A2 | Phiên bản chính xác của từng bộ chuẩn? | `(Khuyến nghị) Đúng như file .audit/PDF đã có` · `Bản mới nhất` · `Do khách hàng chỉ định` | `[DÒ]` từ tên file; vẫn phải xác nhận |
+| A3 | Mức độ / Profile áp dụng? | `(Khuyến nghị) Level 1 (L1)` · `L1 + L2` · `L1 + L2 + NG` · `TCVN cấp độ 1–5` | `[HỎI]` |
+| A4 | Có yêu cầu cross-map giữa 2 chuẩn? | `(Khuyến nghị) Không` · `Báo cáo TCVN + kiểm tra bằng .audit CIS` · `Báo cáo CIS + đối chiếu TCVN` | `[HỎI]`, chỉ khi A1 = cả hai |
+
+### Nhóm B — Tài liệu & Dữ liệu đầu vào sẵn có
+
+| # | Câu hỏi | Lựa chọn | Nguồn |
+|---|---|---|---|
+| B1 | Có PDF CIS Benchmark của các đời OS trong danh mục? | `(Khuyến nghị) Có — dùng bộ trong skills/pdf_CIS/` · `Có — đường dẫn khác (bổ sung sau)` · `Không có` | `[DÒ]` `skills/pdf_CIS/` trước |
+| B2 | Có Excel xuất từ CIS Workbench? | `(Khuyến nghị) Không` · `Có (bổ sung đường dẫn)` | `[HỎI]` |
+| B3 | Có file `.audit` Tenable/Nessus để quét? | `(Khuyến nghị) Có — dùng assets/audits/` · `Có — đường dẫn khác` · `Không, chỉ cần checklist chay` | `[DÒ]` `assets/audits/`, `Assets/portal_audits/` |
+| B4 | Đã có file `.nessus` quét thử/thật? | `(Khuyến nghị) Chưa` · `Có — quét thử` · `Có — quét thật` | `[DÒ]` `inputs/`, `Evidence/` |
+| B5 | Kế thừa checklist cũ? | `(Khuyến nghị) Có — Assets/Checklists/Checklist_Danh_gia_Goc.xlsx` · `Có — file khác` · `Không` | `[DÒ]` `Assets/Checklists/` |
+
+### Nhóm C — Vai trò máy & Thành phần kỹ thuật đặc thù
+
+| # | Câu hỏi | Lựa chọn | Nguồn |
+|---|---|---|---|
+| C1 | Vai trò từng máy Windows còn trống? | `(Khuyến nghị) Member Server (MS)` · `Domain Controller (DC)` · `Standalone Server` | `[Master]` cột `Vai trò`; chỉ hỏi dòng trống. **CIS tách bộ DC/MS — sai là sai cả bộ tiêu chí** |
+| C1b | Linux/Unix là Server hay Workstation, chạy ở đâu? | `(Khuyến nghị) Server — VMware/KVM` · `Server — Cloud (AWS/Azure/GCP)` · `Workstation` · `Vật lý` | `[Master]` + `[HỎI]` |
+| C2 | Dịch vụ đặc thù cần bộ tiêu chí riêng? | `(Khuyến nghị) Không` · `Active Directory` · `IIS / SQL Server` · `Docker / Kubernetes` (multi-select) | `[HỎI]` |
+| C3 | Có máy legacy/EoL cần ngoại lệ? | `(Khuyến nghị) Không` · `Có — Win 2012 R2` · `Có — Ubuntu 18.04 / CentOS 7` · `Có — khác` | `[DÒ]` đối chiếu cột OS & phiên bản |
+
+### Nhóm D — Chính sách riêng của Khách hàng & Hạ tầng vận hành
+
+| # | Câu hỏi | Lựa chọn | Nguồn |
+|---|---|---|---|
+| D1 | Có chính sách ATTT nội bộ quy định ngưỡng riêng? | `(Khuyến nghị) Không — dùng mặc định CIS/TCVN` · `Có — em sẽ gửi văn bản/ngưỡng` · `Có — chỉ khác vài ngưỡng (ghi rõ)` | `[HỎI]`. Cần chốt: độ dài mật khẩu (8/12/14), tuổi mật khẩu (90/180/365), ngưỡng khoá (5/10), session timeout (15/30'), lưu log (90/180/365) |
+| D2 | Hạ tầng có giải pháp tập trung? | `(Khuyến nghị) Không có` · `SIEM/Syslog` · `EDR/AV` · `PAM/Bastion + MFA + LAPS` · `WSUS/Local repo` (multi-select) | `[HỎI]` — có thì nhiều tiêu chí host-level đánh giá theo cơ chế tập trung |
+| D3 | Vùng mạng / cô lập ảnh hưởng mức rủi ro? | `(Khuyến nghị) Theo Master` · `Có DMZ công khai` · `Air-gapped / chặn Internet outbound` | `[Master]` cột `Vùng mạng / VLAN` + xác nhận |
+
+### Nhóm E — Hình thức Checklist, Ngôn ngữ & Đánh giá thủ công
+
+| # | Câu hỏi | Lựa chọn | Nguồn |
+|---|---|---|---|
+| E1 | Ngôn ngữ nội dung tiêu chí? | `(Khuyến nghị) Tiếng Việt` · `Song ngữ Việt + EN gốc` · `Tiếng Anh` | `[HỎI]` |
+| E2 | Lấy cả Automated + Manual? | `(Khuyến nghị) Cả hai` · `Chỉ Automated` | `[HỎI]` — Manual phải bóc từ PDF |
+| E3 | Cách chấm `Mức độ rủi ro`? | `(Khuyến nghị) Để trống + tô vàng cho auditor` · `Lấy từ checklist cũ/TCVN` · `Chấm theo quy tắc nội bộ` | `[HỎI]` |
+| E4 | Nhóm tiêu chí out-of-scope? | `(Khuyến nghị) Không loại bỏ` · `Bỏ nhóm liên quan phần cứng/BIOS` · `Bỏ nhóm mạng/remote access` · `Danh sách riêng` (multi-select) | `[HỎI]` |
+
+### Nhóm F — Đầu ra & Tích hợp `ncs-report-toolkit`
+
+| # | Câu hỏi | Lựa chọn | Nguồn |
+|---|---|---|---|
+| F1 | Tên file & nơi lưu? | `(Khuyến nghị) Outputs/<DuAn>/Checklist_<DuAn>.xlsx` · `Đường dẫn khác` | `[HỎI]` |
+| F2 | Gộp hay tách file? | `(Khuyến nghị) 1 file nhiều sheet theo OS/vai trò` · `Tách riêng từng OS` | `[HỎI]` |
+| F3 | Gắn `Policy_Key`/`Tech_Key` + `_CIS_Catalog`? | `(Khuyến nghị) Có — chạy thẳng map_cis_checklist.py` · `Không cần` | `[HỎI]`, mặc định **CÓ** |
+
+---
+
+## 2. Mẫu gọi tool hỏi (native)
+
+```text
+ask_question(questions=[
+  {
+    question: "Dự án áp dụng bộ tiêu chuẩn nào?",
+    options: ["(Khuyến nghị) CIS Benchmark", "TCVN 11930:2017",
+              "CIS + TCVN (cross-map)", "DISA STIG / chuẩn nội bộ"]
+  },
+  {
+    question: "Áp dụng profile nào cho máy Windows?",
+    options: ["(Khuyến nghị) Level 1 (L1)", "L1 + L2", "L1 + L2 + NG"]
+  },
+  {
+    question: "Máy WIN-SRV-01 (Windows Server 2022) có vai trò gì?",
+    options: ["(Khuyến nghị) Member Server (MS)", "Domain Controller (DC)",
+              "Standalone Server"]
+  },
+  {
+    question: "Checklist cần lấy cả tiêu chí Manual (bóc từ PDF) không?",
+    options: ["(Khuyến nghị) Có — đủ Automated + Manual", "Chỉ Automated"]
+  }
+])
+```
+
+Sau khi có đáp án: ghi `catalog/intake.json`, in lại **bảng chốt** 1 lần để người dùng
+soát, rồi mới sang Bước 3. Không hỏi lại lần 2 cùng một mục.

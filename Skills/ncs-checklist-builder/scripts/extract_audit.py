@@ -160,6 +160,22 @@ def parse_blocks(path: Path) -> list[dict]:
     return items
 
 
+def read_variables(path: Path) -> dict[str, str]:
+    """Đọc `<variables>` → {NAME: default} để thay `@NAME@` trong `value_data`."""
+    try:
+        head = path.read_text(encoding="utf-8", errors="replace")[:60000]
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for m in re.finditer(r"<variable>(.*?)</variable>", head, re.S):
+        block = m.group(1)
+        name = re.search(r"<name>(.*?)</name>", block, re.S)
+        default = re.search(r"<default>(.*?)</default>", block, re.S)
+        if name and default:
+            out[C.norm_space(name.group(1))] = C.norm_space(default.group(1))
+    return out
+
+
 def read_ui(path: Path) -> dict[str, str]:
     try:
         head = path.read_text(encoding="utf-8", errors="replace")[:30000]
@@ -263,6 +279,38 @@ def build_criteria(fields: dict) -> str:
     return ""
 
 
+def build_expected(fields: dict, variables: dict | None = None) -> str:
+    """`Kết quả mong đợi` — giá trị/điều kiện kỹ thuật máy phải trả về.
+
+    Ưu tiên `value_data` (đã thay biến `@VAR@` bằng default khai báo trong file),
+    sau đó `expect` đã bỏ neo regex. Không suy diễn từ tiêu đề.
+    """
+    val = C.norm_space(fields.get("value_data") or "")
+    if val:
+        val = resolve_vars(val, variables)
+        if val and not val.startswith("@"):
+            return C.truncate(val, 300)
+    exp = str(fields.get("expect") or "").strip()
+    if exp:
+        exp = re.sub(r"^\(\?[a-z]+\)", "", exp.strip())
+        exp = exp.replace("\\s*", " ").replace("\\s+", " ")
+        exp = re.sub(r"[\\^$]", "", exp)
+        exp = C.norm_space(exp)
+        if exp and len(exp) <= 300:
+            return exp
+    return ""
+
+
+def resolve_vars(value: str, variables: dict | None) -> str:
+    """`@PASSWORD_HISTORY@` → default khai báo trong `<variables>` của file `.audit`."""
+    if not value or not variables:
+        return value
+    out = value
+    for name, default in variables.items():
+        out = out.replace(f"@{name}@", default)
+    return C.norm_space(out)
+
+
 def build_risk(fields: dict, standard: str) -> str:
     """TCVN: `RUI-RO|Cao` trong reference. CIS/STIG: không có → None (ô vàng)."""
     ref = fields.get("reference") or ""
@@ -300,6 +348,12 @@ def format_tcvn_ref(reference: str, cap_do: str = "") -> str:
         return ref
     out = f"TCVN 11930:2017 – {clause}"
     return f"{out} ({cap_do})" if cap_do else out
+
+
+def tcvn_basis(reference: str) -> str:
+    """`TCVN-11930|5.2.2.1,CAP-DO|1` → `5.2.2.1`."""
+    m = re.search(r"TCVN-11930\|([^,\n]+)", C.norm_space(reference))
+    return C.norm_space(m.group(1)) if m else ""
 
 
 def section_of(cis_id: str) -> str:
@@ -388,6 +442,7 @@ def build_target(files: list[Path], args, sections: dict[str, str],
 
     for path in files:
         ui = read_ui(path)
+        variables = read_variables(path)
         std = (args.standard or ui.get("type") or "").upper()
         if std not in ("CIS", "TCVN", "STIG", "MSCT", "CUSTOM"):
             std = "CIS" if "cis" in path.name.lower() else (
@@ -410,6 +465,10 @@ def build_target(files: list[Path], args, sections: dict[str, str],
             group = (args.group or sections.get(sec)
                      or prefix_groups.get(cid.rsplit("-", 1)[0])
                      or (f"Phần {sec}" if sec else "Khác"))
+            info_desc, criteria = C.parse_info(fields.get("info") or "")
+            recommend, impact_text = C.parse_solution(fields.get("solution") or "")
+            desc_text = info_desc or C.truncate(criteria, 400)
+            criteria = criteria or build_criteria(fields)
             rec = {
                 # CIS: mã nguồn là CIS ID; TCVN/STIG: mã nguồn là Mã kiểm tra riêng
                 "cis_id": cid if std == "CIS" else "",
@@ -419,10 +478,14 @@ def build_target(files: list[Path], args, sections: dict[str, str],
                 "group": C.norm_space(group),
                 "title_en": title or cid,
                 "title_vi": "",
-                "criteria": build_criteria(fields),
+                "description": desc_text,
+                "impact": impact_text,
+                "criteria": criteria,
+                "expected": build_expected(fields, variables),
                 "customer_value": "",
                 "method": build_method(fields),
-                "recommend": C.norm_space(fields.get("solution") or ""),
+                "check_type": C.humanize_check_type(fields.get("type", "")),
+                "recommend": recommend,
                 "reference": C.norm_space(fields.get("reference") or ""),
                 "risk": build_risk(fields, std),
                 "cap_do": build_cap_do(fields, std),
@@ -433,7 +496,15 @@ def build_target(files: list[Path], args, sections: dict[str, str],
                 "source": path.name,
             }
             if std == "TCVN":
+                rec["tcvn_basis"] = tcvn_basis(fields.get("reference") or "")
                 rec["reference"] = format_tcvn_ref(rec["reference"], rec["cap_do"])
+                rec["cis_ref"] = ""
+            else:
+                rec["tcvn_basis"] = ""
+                rec["cis_ref"] = C.cis_ref_text(cid, level)
+            rec["cis_controls"] = C.extract_cis_controls(fields.get("reference", ""))
+            rec["cross_ref"] = C.format_cross_ref(fields.get("reference", ""))
+            rec["map_status"] = ""
             if cid in items:
                 old = items[cid]
                 # gộp L1 + L2 của cùng ID: giữ mức thấp nhất, bổ sung level
@@ -444,6 +515,11 @@ def build_target(files: list[Path], args, sections: dict[str, str],
                 old["recommend"] = old["recommend"] or rec["recommend"]
                 old["method"] = old["method"] or rec["method"]
                 old["risk"] = old["risk"] or rec["risk"]
+                for extra in ("description", "impact", "expected", "check_type",
+                              "tcvn_basis", "cis_ref", "cis_controls", "cross_ref",
+                              "cap_do"):
+                    if not old.get(extra):
+                        old[extra] = rec.get(extra, "")
                 dup += 1
                 continue
             items[cid] = rec

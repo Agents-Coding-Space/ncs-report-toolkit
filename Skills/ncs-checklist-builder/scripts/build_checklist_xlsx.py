@@ -2,7 +2,7 @@
 """Sinh `Checklist_<DuAn>.xlsx` từ JSON catalog — chuẩn 100% schema.
 
 Đọc catalog do `extract_audit.py` / `extract_cis_pdf.py` sinh ra, ghi workbook
-đúng 15 cột, đúng vị trí header (dòng 5), dropdown, freeze panes, tô vàng ô
+đúng 30 cột, đúng vị trí header (dòng 5), dropdown, freeze panes, tô vàng ô
 không có nguồn, sheet `_CIS_Catalog` tra cứu.
 
 Ví dụ
@@ -60,7 +60,7 @@ def align(h="left", v="center", wrap=True):
 
 # ================================================================ chuẩn hoá item
 def normalise_item(raw: dict, family: str, seq: int, section_seq: dict) -> dict:
-    """Chuẩn hoá 1 item thô → dict đủ 15 khoá, không bịa dữ liệu."""
+    """Chuẩn hoá 1 item thô → dict đủ khoá schema, không bịa dữ liệu."""
     cis_id = C.norm_space(raw.get("cis_id"))
     level = C.norm_space(raw.get("level") or raw.get("cap_do"))
     form = C.norm_space(raw.get("form")) or "Automated"
@@ -100,22 +100,58 @@ def normalise_item(raw: dict, family: str, seq: int, section_seq: dict) -> dict:
     if not tech:
         tech = C.tech_key("\n".join((method, criteria, title)))
 
+    # Cột mở rộng: chỉ lấy từ nguồn, không suy diễn
+    description = C.truncate(raw.get("description"), 1200)
+    impact = C.truncate(raw.get("impact"), 900)
+    expected = C.truncate(raw.get("expected"), 300)
+    check_type = C.humanize_check_type(raw.get("check_type") or raw.get("audit_type"))
+    tcvn_basis = C.norm_space(raw.get("tcvn_basis"))
+    cis_ref = C.norm_space(raw.get("cis_ref")) or C.cis_ref_text(cis_id, level)
+    cis_controls = C.norm_space(raw.get("cis_controls"))
+    cross_ref = C.norm_space(raw.get("cross_ref"))
+    if not cross_ref and reference:
+        cross_ref = C.format_cross_ref(reference)
+    if not cis_controls and reference:
+        cis_controls = C.extract_cis_controls(reference)
+    if not tcvn_basis and reference and "TCVN" in reference.upper():
+        m = re.search(r"TCVN 11930:2017\s*[–\-]\s*([0-9.]+)", reference)
+        tcvn_basis = m.group(1) if m else ""
+    if not description and not criteria:
+        description = ""
+    if not description:
+        description = C.truncate(criteria, 400)
+
     return {
         "stt": seq,
         "code": code,
         "cis_id": cis_id,
         "cis_level": level,
+        "cap_do": C.norm_space(raw.get("cap_do")),
         "form": form,
         "group": group or "Khác",
         "title": title or cis_id or code,
+        "description": description,
+        "impact": impact,
         "risk": risk,
         "criteria": criteria,
+        "expected": expected,
         "customer_value": cust,
         "method": method,
+        "check_type": check_type,
         "recommend": recommend,
         "reference": reference,
+        "tcvn_basis": tcvn_basis,
+        "cis_ref": cis_ref if cis_id else "",
+        "cis_controls": cis_controls,
+        "cross_ref": cross_ref,
+        "scope": C.norm_space(raw.get("scope")),
+        "actual": C.norm_space(raw.get("actual")),
+        "verdict": C.norm_space(raw.get("verdict")),
+        "evidence": C.norm_space(raw.get("evidence")),
+        "note": C.norm_space(raw.get("note")),
         "policy_key": policy,
         "tech_key": tech,
+        "map_status": C.norm_space(raw.get("map_status")),
         "_raw": raw,
     }
 
@@ -238,8 +274,10 @@ def build_checklist_sheet(ws, target: dict, items: list[dict], meta: dict) -> in
     ws.row_dimensions[2].height = 20
 
     ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=last_col)
-    note = ws.cell(3, 1, "Ô nền vàng = chưa có nguồn dữ liệu, auditor phải điền. "
-                         "Cột Policy_Key / Tech_Key để ẩn — dùng cho map_cis_checklist.py.")
+    note = ws.cell(3, 1, "Ô vàng đậm = chưa có nguồn dữ liệu, auditor phải điền. "
+                         "Ô vàng nhạt = cột phụ chưa có nguồn, cần rà. "
+                         "Cột Phạm vi / Kết quả thực tế / Đánh giá / Bằng chứng / Ghi chú "
+                         "để trắng cho auditor. Policy_Key / Tech_Key / Trạng thái Mapping ẩn.")
     note.font = font(9, False, "FF9C6500", italic=True)
     note.fill = fill(C.YELLOW_SOFT)
     note.alignment = align("left", "center")
@@ -257,6 +295,11 @@ def build_checklist_sheet(ws, target: dict, items: list[dict], meta: dict) -> in
     ws.row_dimensions[C.HDR_ROW].height = 40
 
     # --- dữ liệu
+    # Cột phụ chỉ tô vàng nhạt khi cả sheet CÓ ít nhất 1 giá trị (cột không áp
+    # dụng cho bộ chuẩn này thì để trắng, tránh biến sheet thành biển vàng).
+    soft_active = {k for k in C.SOFT_FIELDS
+                   if any(not C.is_blank(it.get(k)) for it in items)}
+
     row = C.FIRST_DATA_ROW
     for it in items:
         for i, (key, _h, _w, _hid, halign) in enumerate(C.COLUMNS, 1):
@@ -267,24 +310,17 @@ def build_checklist_sheet(ws, target: dict, items: list[dict], meta: dict) -> in
             cell.alignment = align(halign, "center")
             if key == "code":
                 cell.font = font(9, True, "FF1F3864")
+            elif key == "title":
+                cell.font = font(9, True, "FF000000")
 
-        # C4: ô không có nguồn → vàng
-        if not it.get("cis_id"):
-            ws.cell(row, C.COL_INDEX["cis_id"]).fill = fill(C.YELLOW)
-        if not it.get("risk"):
-            ws.cell(row, C.COL_INDEX["risk"]).fill = fill(C.YELLOW)
-        if not it.get("cis_level"):
-            ws.cell(row, C.COL_INDEX["cis_level"]).fill = fill(C.YELLOW_SOFT)
-        if not it.get("criteria"):
-            ws.cell(row, C.COL_INDEX["criteria"]).fill = fill(C.YELLOW)
-        if not it.get("method"):
-            ws.cell(row, C.COL_INDEX["method"]).fill = fill(C.YELLOW)
-        if not it.get("recommend"):
-            ws.cell(row, C.COL_INDEX["recommend"]).fill = fill(C.YELLOW)
-        if not it.get("customer_value"):
-            ws.cell(row, C.COL_INDEX["customer_value"]).fill = fill(C.YELLOW_SOFT)
-        if not it.get("tech_key"):
-            ws.cell(row, C.COL_INDEX["tech_key"]).fill = fill(C.YELLOW_SOFT)
+        # C4: ô bắt buộc không có nguồn → vàng đậm
+        for key in C.HARD_FIELDS:
+            if C.is_blank(it.get(key)):
+                ws.cell(row, C.COL_INDEX[key]).fill = fill(C.YELLOW)
+        # Cột phụ: vàng nhạt, chỉ khi cột đó có dữ liệu ở dòng khác
+        for key in C.SOFT_FIELDS:
+            if key in soft_active and C.is_blank(it.get(key)):
+                ws.cell(row, C.COL_INDEX[key]).fill = fill(C.YELLOW_SOFT)
 
         ws.row_dimensions[row].height = _row_height(it)
         row += 1
@@ -309,6 +345,14 @@ def build_checklist_sheet(ws, target: dict, items: list[dict], meta: dict) -> in
                 f"{get_column_letter(C.COL_INDEX['risk'])}{span}")
     ws.add_data_validation(dv_risk)
 
+    dv_verdict = DataValidation(
+        type="list", formula1='"' + ",".join(C.VERDICTS) + '"', allow_blank=True,
+        showDropDown=False, errorTitle="Đánh giá không hợp lệ",
+        error="Chọn: " + ", ".join(C.VERDICTS))
+    dv_verdict.add(f"{get_column_letter(C.COL_INDEX['verdict'])}{C.FIRST_DATA_ROW}:"
+                   f"{get_column_letter(C.COL_INDEX['verdict'])}{span}")
+    ws.add_data_validation(dv_verdict)
+
     # --- khung nhìn / in
     ws.freeze_panes = f"C{C.FIRST_DATA_ROW}"
     ws.auto_filter.ref = f"A{C.HDR_ROW}:{get_column_letter(last_col)}{max(last_row, C.HDR_ROW)}"
@@ -323,9 +367,14 @@ def build_checklist_sheet(ws, target: dict, items: list[dict], meta: dict) -> in
 
 
 def _row_height(item: dict) -> float:
-    """Ước lượng chiều cao theo nội dung dài nhất (giới hạn 18..120)."""
+    """Ước lượng chiều cao theo nội dung dài nhất (giới hạn 18..120).
+
+    Chỉ xét các cột văn bản dài (width ≥ 40) để 30 cột không đẩy mọi dòng lên 120.
+    """
     longest = 0
     for key, _h, width, _hid, _al in C.COLUMNS:
+        if width < 40:
+            continue
         text = str(item.get(key) or "")
         if not text:
             continue
@@ -419,7 +468,8 @@ def merge_extra_targets(catalog: dict, extra: list[dict]) -> list[str]:
 
 
 def build(catalog: dict, out: Path, meta: dict, only: list[str] | None,
-          policy: dict | None) -> dict:
+          policy: dict | None, scope: str = "",
+          exclude_groups: list[str] | None = None) -> dict:
     targets = catalog["targets"]
     if only:
         wanted = {x.lower() for x in only}
@@ -434,6 +484,7 @@ def build(catalog: dict, out: Path, meta: dict, only: list[str] | None,
     used_names: set[str] = {C.INFO_SHEET}
     built: list[dict] = []
     warnings: list[str] = []
+    exclude = {C.norm_key(g) for g in (exclude_groups or []) if C.norm_space(g)}
 
     for tgt in targets:
         sheet = C.clean_sheet_name(tgt.get("sheet") or "Checklist", used_names)
@@ -447,16 +498,24 @@ def build(catalog: dict, out: Path, meta: dict, only: list[str] | None,
         section_seq: dict[str, int] = {}
         items: list[dict] = []
         seen_codes: set[str] = set()
+        dropped = 0
         for seq, raw in enumerate(tgt.get("items") or [], 1):
             item = normalise_item(raw, family, seq, section_seq)
+            if exclude and C.norm_key(item["group"]) in exclude:
+                dropped += 1
+                continue
             if policy:
                 item["customer_value"] = _apply_policy(item, policy) or item["customer_value"]
+            if scope and not item["scope"]:
+                item["scope"] = scope
             while item["code"] in seen_codes:
                 section_seq["DUP"] = section_seq.get("DUP", 0) + 1
                 item["code"] = C.make_code(family, "DUP", section_seq["DUP"])
             seen_codes.add(item["code"])
             items.append(item)
 
+        if dropped:
+            warnings.append(f"{sheet}: bỏ {dropped} tiêu chí thuộc nhóm out-of-scope")
         if not items:
             warnings.append(f"{sheet}: không có tiêu chí nào.")
             continue
@@ -592,7 +651,7 @@ def load_master_meta(master: Path) -> dict:
 def main(argv: list[str] | None = None) -> int:
     C.ensure_utf8()
     p = argparse.ArgumentParser(
-        description="Sinh Checklist_<DuAn>.xlsx chuẩn 15 cột từ JSON catalog.",
+        description="Sinh Checklist_<DuAn>.xlsx chuẩn 30 cột từ JSON catalog.",
         epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--catalog", required=True, help="JSON catalog (extract_audit / extract_cis_pdf)")
     p.add_argument("--out", required=True, help="File .xlsx đầu ra")
@@ -613,6 +672,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="Catalog phụ cần gộp (vd. tiêu chí Manual bóc từ PDF); lặp lại được")
     p.add_argument("--customer-policy", metavar="JSON",
                    help='{"password history": "Ngưỡng KH: 12"} → cột Giá trị theo CS KH')
+    p.add_argument("--scope", default="", metavar="TEXT",
+                   help="Điền cột Phạm vi cho mọi dòng (vd. 'DMZ', 'LAN', 'Máy chủ Core')")
+    p.add_argument("--exclude-group", action="append", default=[], metavar="TÊN",
+                   help="Loại bỏ tiêu chí thuộc nhóm out-of-scope (lặp lại được)")
     args = p.parse_args(argv)
 
     cat_path = Path(args.catalog)
@@ -665,7 +728,8 @@ def main(argv: list[str] | None = None) -> int:
 
     out = Path(args.out)
     try:
-        result = build(catalog, out, meta, args.target, policy)
+        result = build(catalog, out, meta, args.target, policy, args.scope,
+                       args.exclude_group)
     except Exception as exc:
         C.err(f"build thất bại: {exc}")
         return 4
