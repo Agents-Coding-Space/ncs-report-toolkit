@@ -1,0 +1,36 @@
+Luồng chạy thực tế sẽ diễn ra như sau
+Đầu vào (Khảo sát): Bạn nhận lại file Master đã điền 2. Danh mục tài sản từ khách hàng (kiểm tra sơ qua xem IP, Hostname, hệ điều hành có bị gõ lệch không).
+
+Triển khai trên từng máy: Chạy script thu thập và chấm điểm ra 30–40 file riêng trong thư mục audits/ (từ lúc sinh file lẻ, script đọc sẵn thông tin máy từ 2. Danh mục tài sản hoặc tự lấy Hostname/IP thật của máy ghi vào sheet Summary).
+
+Đồng bộ ngược vào Master (sync_master.py): Script đọc 2. Danh mục tài sản làm chuẩn, quét toàn bộ thư mục audits/, tự đối chiếu rồi điền số liệu vào sheet Audit, VA và cập nhật bảng Audit_Failed_Detail.
+
+3 nguyên tắc để script tự detect và mapping không bị nhận nhầm
+Thực tế đi audit hay gặp cảnh khách hàng khai 35 máy trong phiếu khảo sát nhưng lúc chạy lại gõ nhầm IP, ghi thiếu tên miền (FQDN), hoặc phát sinh thêm 2–3 máy mới. Để script chạy không bị "gãy" hay ghép nhầm số liệu, bạn nên thiết kế logic mapping theo 3 quy tắc:
+
+Khớp theo thứ tự ưu tiên (Fallback chain):
+
+Khớp theo Asset_ID (nếu file lẻ được sinh từ danh mục).
+
+Nếu chưa có Asset_ID, khớp theo IP (nhanh và ổn định nhất trong cùng mạng).
+
+Nếu máy có nhiều IP hoặc qua NAT, fallback sang Hostname (chuẩn hóa về chữ thường, cắt bỏ hậu tố domain như .local/.corp, bỏ khoảng trắng thừa).
+
+Không âm thầm bỏ qua sai lệch (Báo cáo đối soát sau mỗi lần chạy): Sau khi chạy sync_master.py, script luôn in ra 3 nhóm trên terminal:
+
+Matched: số máy khớp thành công và đã cập nhật vào Master.
+
+Missing: máy có trong 2. Danh mục tài sản nhưng chưa thấy file Audit trong thư mục.
+
+Unmatched: file Audit có trong thư mục nhưng không khớp dòng nào trong Master (giúp bạn phát hiện ngay máy phát sinh hoặc lỗi gõ sai IP/Hostname).
+
+Chỉ ghi vào vùng kết quả và tự backup: Script chỉ được phép ghi vào cột kết quả của sheet VA, Audit (hoặc sheet tự sinh như Audit_Failed_Detail), tuyệt đối không động vào dữ liệu khảo sát ở các sheet 0–5, và luôn tự sao lưu một bản Master_backup_<timestamp>.xlsx trước khi ghi đè.
+
+
+Master File (VAA-[MasterFile]-VA-Audit.xlsx): Làm input ngay từ đầu với 2. Danh mục tài sản là nguồn chuẩn (thêm cột Asset_ID làm khóa chính, sửa lỗi trả về 0 và lệch dòng 103). Master chỉ chứa số liệu tổng hợp (VA, Audit) và thêm 1 sheet gom toàn bộ mục Failed (Audit_Failed_Detail) để phục vụ viết báo cáo.
+
+File Checklist lẻ (audits/{Asset_ID}_{Hostname}.xlsx): Tách 1 máy chủ = 1 file để mở nhẹ, chấm tay song song không xung đột và dễ bàn giao riêng từng máy. Sửa template bằng cách bỏ hàm OFFSET() trong _Stats, cố định ô metadata (Asset_ID, Hostname, IP) ở Summary, và điền đủ cột Mã kiểm tra.
+
+Đồng bộ tự động (không dùng công thức link ngoài): Chạy script sync_master.py (bấm đúp qua file .bat) để quét thư mục audits/, tự map theo thứ tự Asset_ID → IP → Hostname, đổ giá trị sạch vào Master và báo ngay máy thiếu/lệch. (Nếu muốn xem số nhảy ngay trong Excel lúc đang chấm tay thì dùng Power Query From Folder + Refresh All.)
+
+Xuất báo cáo: Script báo cáo chỉ cần đọc duy nhất file Master sau khi đã đồng bộ để sinh bảng biểu và nội dung Word/PDF.

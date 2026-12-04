@@ -1,0 +1,245 @@
+"""Xuất file <project>_VA.xlsx.
+
+Sheet 1  Thông tin chung            — 12 cột, khớp Assets/VA_Audit/WEB-01-192.0.2.10/WEB-01-192.0.2.10_VA.xlsx
+Sheet 2  Tổng hợp theo nguyên nhân  — 17 cột, mỗi dòng = 1 nhóm (Group_Key)
+Sheet 3  Chi tiết lỗ hổng           — 1 dòng / (host, plugin) + Exposure/Rủi ro/Mức độ báo cáo
+Sheet 4  Đối soát dữ liệu           — ReportItem → cặp (host,plugin) → nhóm; Zero-Miss
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from openpyxl import Workbook
+
+from .theme import (BAND, BORDER, F, GRAY_TXT, NAVY, P, SEV_FILL, SEV_FONT,
+                    SEV_INT, SEV_ORDER, WHITE, YELLOW, AL, clip)
+from .xlsx_util import autoheight, header_row, page, set_widths, title_block, zebra
+
+INFO_HDR = ["STT", "Tên máy", "Địa chỉ IP", "Hệ điều hành", "Trạng thái xác thực",
+            "Mức độ cao nhất", "Nghiêm trọng", "Cao", "Trung bình", "Thấp",
+            "Tổng lỗ hổng (C-H-M-L)", "Ghi chú"]
+INFO_W = {"A": 5, "B": 30, "C": 16, "D": 40, "E": 22, "F": 18,
+          "G": 11, "H": 9, "I": 11, "J": 8, "K": 15, "L": 40}
+
+GROUP_HDR = ["STT", "Mức độ", "Mức độ (báo cáo)", "Nguyên nhân gốc", "Số host ảnh hưởng",
+             "Host ảnh hưởng (IP)", "Số lỗ hổng", "Số điểm phát hiện", "CVSS cao nhất",
+             "CVE", "KB / Advisory", "Hệ điều hành / Thiết bị", "Tên lỗ hổng tiêu biểu",
+             "Cổng / Dịch vụ ảnh hưởng", "Khuyến nghị khắc phục", "Plugin tiêu biểu",
+             "Scan nguồn", "Ngày quét"]
+GROUP_W = {"A": 5, "B": 12, "C": 13, "D": 34, "E": 9, "F": 30, "G": 8, "H": 10,
+           "I": 8, "J": 34, "K": 22, "L": 30, "M": 34, "N": 22, "O": 56,
+           "P": 34, "Q": 20, "R": 12}
+
+DETAIL_HDR = ["STT", "Mã nhóm", "Nguyên nhân gốc", "Loại xử lý", "Hostname", "IP",
+              "Plugin ID", "Tên plugin", "Family", "Cổng/Dịch vụ", "Mức CVSS",
+              "CVSS", "Vector", "Exposure", "Rủi ro thực tế", "Mức độ (báo cáo)",
+              "Ưu tiên", "CVE", "KB", "Khuyến nghị", "Ghi chú"]
+DETAIL_W = {"A": 5, "B": 9, "C": 30, "D": 16, "E": 22, "F": 15, "G": 9, "H": 46,
+            "I": 22, "J": 18, "K": 12, "L": 7, "M": 34, "N": 11, "O": 13, "P": 14,
+            "Q": 7, "R": 30, "S": 20, "T": 50, "U": 26}
+
+
+def _sev_fill(cell, sev: str) -> None:
+    if sev in SEV_FILL:
+        cell.fill = P(SEV_FILL[sev])
+        cell.font = F(10, True, SEV_FONT[sev])
+
+
+def build(ctx: dict, out_path: Path) -> dict:
+    """ctx: project, date, hosts, groups, rows, counters, zones, notes."""
+    project = ctx["project"]
+    date = ctx["date"]
+    hosts = ctx["hosts"]
+    groups = ctx["groups"]
+    rows = ctx["rows"]
+    counters = ctx["counters"]
+    note = ctx.get("note", "")
+
+    wb = Workbook()
+    ws1 = wb.active
+    ws1.title = "Thông tin chung"
+    _sheet_info(ws1, project, date, hosts, note)
+    _sheet_groups(wb.create_sheet("Tổng hợp theo nguyên nhân"), project, date, groups, note)
+    _sheet_detail(wb.create_sheet("Chi tiết lỗ hổng"), project, date, rows, groups)
+    _sheet_recon(wb.create_sheet("Đối soát dữ liệu"), project, date, counters, groups, rows)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out_path)
+    return {"path": str(out_path),
+            "hosts": len(hosts), "groups": len(groups), "rows": len(rows)}
+
+
+# ---------------------------------------------------------------- sheet 1
+def _sheet_info(ws, project, date, hosts, note):
+    set_widths(ws, INFO_W)
+    title_block(ws, "L", "BẢNG TỔNG HỢP TRẠNG THÁI QUÉT AN TOÀN THÔNG TIN",
+                project, date, note)
+    header_row(ws, 6, INFO_HDR, height=44)
+
+    r = 7
+    for i, h in enumerate(hosts, 1):
+        sev_counts = {4: 0, 3: 0, 2: 0, 1: 0}
+        for v in h.vulns:
+            if v.severity in sev_counts:
+                sev_counts[v.severity] += 1
+        top = next((SEV_INT[s] for s in (4, 3, 2, 1) if sev_counts[s]), "—")
+        total = sum(sev_counts.values())
+        errs = sum(1 for a in h.audits if a.result == "ERROR")
+        note_txt = f"Audit completed with {errs} ERROR control(s)" if errs else "—"
+
+        vals = [i, h.label, h.ip, h.os or "—",
+                "CREDENTIALED" if h.credentialed else "UNCREDENTIALED",
+                top, sev_counts[4], sev_counts[3], sev_counts[2], sev_counts[1],
+                total, note_txt]
+        for c, v in enumerate(vals, 1):
+            cell = ws.cell(r, c, v)
+            cell.font = F(10)
+            cell.border = BORDER
+            cell.alignment = AL("left" if c in (2, 4, 12) else "center", "center")
+        zebra(ws, r, len(INFO_HDR))
+        _sev_fill(ws.cell(r, 6), top)
+        ac = ws.cell(r, 5)
+        if h.credentialed:
+            ac.font = F(10, True, "FF375623")
+            ac.fill = P("FFE2EFDA")
+        else:
+            ac.font = F(10, True, "FFC00000")
+            ac.fill = P("FFFCE4D6")
+        ws.row_dimensions[r].height = 30
+        r += 1
+
+    page(ws, "L", r - 1, 6, "A7")
+
+
+# ---------------------------------------------------------------- sheet 2
+def _sheet_groups(ws, project, date, groups, note):
+    set_widths(ws, GROUP_W)
+    title_block(ws, "R", "BÁO CÁO TỔNG HỢP LỖ HỔNG BẢO MẬT (VA)", project, date, note)
+    header_row(ws, 6, GROUP_HDR, height=58)
+
+    widths = {i: GROUP_W[k] for i, k in enumerate(GROUP_W, 1)}
+    r = 7
+    for i, g in enumerate(groups, 1):
+        vals = [i, g["severity"], g.get("report_level", g["severity"]), g["title"],
+                g["n_hosts"], ", ".join(g["hosts"]),
+                g["n_vulns"], g["n_instances"],
+                round(g["cvss_max"], 1) if g["cvss_max"] else "—",
+                g["cves"], g["mskb"], g["os_list"], g["plugin_names"],
+                f"{g['ports']}\n{g['svcs']}", g["solutions"], g["plugin_names"],
+                g["scans"], g["dates"]]
+        for c, v in enumerate(vals, 1):
+            cell = ws.cell(r, c, clip(v))
+            cell.font = F(10)
+            cell.border = BORDER
+            cell.alignment = AL("left" if c in (4, 6, 10, 11, 12, 13, 14, 15, 16, 17) else "center",
+                                "center")
+        zebra(ws, r, len(GROUP_HDR))
+        _sev_fill(ws.cell(r, 2), g["severity"])
+        _sev_fill(ws.cell(r, 3), g.get("report_level", ""))
+        autoheight(ws, r, (4, 6, 10, 12, 13, 14, 15, 16, 17), widths, cap=340)
+        r += 1
+
+    page(ws, "R", r - 1, 6, "A7")
+
+
+# ---------------------------------------------------------------- sheet 3
+def _sheet_detail(ws, project, date, rows, groups):
+    set_widths(ws, DETAIL_W)
+    code_of = {}
+    for g in groups:
+        for m in g["members"]:
+            code_of[id(m)] = (g["code"], g["title"], g["action"])
+
+    title_block(ws, "U", "CHI TIẾT LỖ HỔNG THEO TỪNG MÁY CHỦ (VA)", project, date,
+                "Mỗi dòng = 1 cặp (máy chủ, plugin). Exposure/Rủi ro thực tế tính tự động "
+                "theo AV + vùng mạng; cột 'Mức độ (báo cáo)' có dấu ⚠ là cần nhập tay.")
+    header_row(ws, 6, DETAIL_HDR, height=46)
+
+    widths = {i: DETAIL_W[k] for i, k in enumerate(DETAIL_W, 1)}
+    ordered = sorted(rows, key=lambda x: (SEV_ORDER.get(SEV_INT.get(int(x.get("severity") or 0), "Thông tin"), 9),
+                                          -(x.get("cvss3") or x.get("cvss2") or 0)))
+    r = 7
+    for i, m in enumerate(ordered, 1):
+        code, title, action = code_of.get(id(m), ("", "", ""))
+        sev = SEV_INT.get(int(m.get("severity") or 0), "Thông tin")
+        port = ", ".join(m.get("ports") or []) or "—"
+        svc = ", ".join(m.get("svcs") or [])
+        vals = [i, code, title, action, m["host"].label, m["host"].ip,
+                m.get("plugin_id"), m.get("plugin_name"), m.get("plugin_family"),
+                f"{port}\n{svc}" if svc else port, sev,
+                round(m.get("cvss3") or m.get("cvss2") or 0, 1) or "—",
+                m.get("cvss3_vector") or m.get("cvss2_vector") or "—",
+                m.get("exposure", "—"), m.get("risk_actual", "—"),
+                m.get("report_level", "—"), m.get("priority", "—"),
+                ", ".join((m.get("cves") or [])[:8]) or "—",
+                ", ".join((m.get("mskb") or [])[:8]) or "—",
+                m.get("solution") or "—",
+                "Thiếu CVSS — cần xác định mức độ thủ công" if m.get("manual") else
+                m.get("exposure_reason", "")]
+        for c, v in enumerate(vals, 1):
+            cell = ws.cell(r, c, clip(v))
+            cell.font = F(9)
+            cell.border = BORDER
+            cell.alignment = AL("left" if c in (3, 5, 8, 9, 10, 13, 18, 19, 20, 21) else "center",
+                                "center")
+        zebra(ws, r, len(DETAIL_HDR))
+        _sev_fill(ws.cell(r, 11), sev)
+        _sev_fill(ws.cell(r, 15), m.get("risk_actual", ""))
+        _sev_fill(ws.cell(r, 16), m.get("report_level", ""))
+        if m.get("manual"):
+            ws.cell(r, 16).fill = P(YELLOW)
+            ws.cell(r, 16).font = F(9, True, "FF9C0006")
+        autoheight(ws, r, (3, 8, 13, 20), widths, cap=200)
+        r += 1
+
+    page(ws, "U", r - 1, 6, "A7")
+
+
+# ---------------------------------------------------------------- sheet 4
+def _sheet_recon(ws, project, date, counters, groups, rows):
+    set_widths(ws, {"A": 6, "B": 46, "C": 22, "D": 22, "E": 40})
+    title_block(ws, "E", "ĐỐI SOÁT DỮ LIỆU VA", project, date,
+                "Bảng kiểm tra Zero-Miss: mọi dòng Critical/High phải nằm trong một nhóm.")
+    header_row(ws, 6, ["STT", "Chỉ số", "Giá trị", "Kỳ vọng", "Ghi chú"], height=32)
+
+    items = [
+        ("ReportItem đọc được (đã bỏ Policy)", counters.get("items", 0), "", "Toàn bộ item trong Report"),
+        ("Item compliance (Audit)", counters.get("compliance", 0), "", "Tách sang file Audit"),
+        ("Item lỗ hổng severity ≥ 1", counters.get("vuln_ge1", 0), "", "Trước khi gộp (host,plugin)"),
+        ("Cặp (host, plugin) sau gộp", counters.get("pairs", 0), "", "1 dòng / plugin / host"),
+        ("Cặp có nhiều biến thể output", counters.get("multi_output", 0), "", "Đã gộp, giữ note"),
+        ("Số nhóm nguyên nhân", len(groups), "", "Group_Key = Sản phẩm + Loại xử lý"),
+        ("Tổng Critical trong nhóm", counters.get("sum_crit", 0), counters.get("total_crit", 0),
+         "PASS" if counters.get("sum_crit") == counters.get("total_crit") else "FAIL"),
+        ("Tổng High trong nhóm", counters.get("sum_high", 0), counters.get("total_high", 0),
+         "PASS" if counters.get("sum_high") == counters.get("total_high") else "FAIL"),
+        ("Dòng thiếu CVSS (nhập tay)", sum(1 for r in rows if r.get("manual")), "",
+         "Cần xác định mức độ thủ công"),
+    ]
+    r = 7
+    for i, (label, val, expect, note_txt) in enumerate(items, 1):
+        for c, v in enumerate([i, label, val, expect, note_txt], 1):
+            cell = ws.cell(r, c, v)
+            cell.font = F(10)
+            cell.border = BORDER
+            cell.alignment = AL("left" if c in (2, 5) else "center", "center")
+        zebra(ws, r, 5)
+        if note_txt in ("PASS", "FAIL"):
+            cell = ws.cell(r, 5)
+            cell.fill = P("FFC6EFCE" if note_txt == "PASS" else "FFFFC7CE")
+            cell.font = F(10, True, "FF006100" if note_txt == "PASS" else "FF9C0006")
+        ws.row_dimensions[r].height = 22
+        r += 1
+
+    r += 1
+    ws.cell(r, 2, "Phân bố mức độ (theo nhóm)").font = F(11, True, NAVY)
+    r += 1
+    for sev in ("Nghiêm trọng", "Cao", "Trung bình", "Thấp"):
+        n = sum(1 for g in groups if g["severity"] == sev)
+        ws.cell(r, 2, sev).font = F(10)
+        ws.cell(r, 3, n).font = F(10)
+        ws.cell(r, 2).fill = P(SEV_FILL[sev])
+        ws.cell(r, 2).font = F(10, True, SEV_FONT[sev])
+        r += 1
+
+    page(ws, "E", r - 1, 6, "A7", landscape=False)

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Secrets
+.env
+*.key
+*.pem
+token*
+credentials*
+
+# Dữ liệu khách hàng & sản phẩm
+Evidence/
+Outputs/
+outputs/
+*.nessus
+*.pdf
+
+# Tạm
+scratch/
+99-work/
+~$*
+*.tmp

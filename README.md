@@ -1,0 +1,112 @@
+# NCS Report Toolkit
+
+Chuyển `.nessus` + Checklist Excel → **VA / Audit / Master (xlsx)** → **Báo cáo DOCX + PDF**, chỉ với **một lệnh**.
+
+## Cài đặt
+
+```bash
+pip install python-docx openpyxl pywin32
+```
+
+- Python 3.10+
+- Windows + Microsoft Word (cập nhật Mục lục + xuất PDF). Dùng `--no-pdf` nếu không có Word.
+
+## Chạy
+
+```bash
+# Toàn bộ pipeline (mặc định --stage all)
+python ncs_report.py --nessus "Evidence/.nessus/1.DEMO_SYSTEM" --project 1.DEMO_SYSTEM
+
+# Nhiều nguồn / nhiều file
+python ncs_report.py --nessus a.nessus --nessus b.nessus --project XYZ
+
+# Chỉ một bước
+python ncs_report.py --nessus DIR --stage va
+python ncs_report.py --nessus DIR --stage audit
+python ncs_report.py --nessus DIR --stage master
+python ncs_report.py --nessus DIR --stage report --no-pdf
+
+# Kiểm tra dữ liệu, không ghi file
+python ncs_report.py --nessus DIR --qa-only
+
+# Khai báo vùng mạng (tùy chọn) + thông tin khách hàng
+python ncs_report.py --nessus DIR --zones zones.json --customer "Công ty ABC" --date 04/12/2026
+```
+
+## Tham số
+
+| Tham số | Ý nghĩa |
+|---|---|
+| `--nessus PATH` | File hoặc thư mục `.nessus` (lặp lại được) |
+| `--project NAME` | Tên dự án (mặc định = tên thư mục `.nessus`) |
+| `--out DIR` | Thư mục xuất (mặc định `Outputs/`) |
+| `--stage {va,audit,master,report,all}` | Dừng sau bước chỉ định |
+| `--checklist XLSX` | Checklist gốc (mặc định `Assets/Checklists/Checklist_Danh_gia_Goc.xlsx`) |
+| `--master XLSX` | Master template (mặc định `Assets/Master.xlsx`) |
+| `--template DOCX` | Mẫu báo cáo (mặc định `Assets/SAMPLE.docx`) |
+| `--assets XLSX` | Bổ sung thông tin tài sản (hostname, vai trò, vùng mạng…) |
+| `--zones JSON` | `{"10.0.0.1": "DMZ"}` — vùng mạng theo IP |
+| `--customer / --system / --period / --staff / --date` | Metadata báo cáo |
+| `--no-pdf` | Chỉ xuất DOCX |
+| `--qa-only` | Chỉ in đối soát + QA, không ghi file |
+| `--force` | Ghi đè kể cả khi file đang mở |
+
+## Sản phẩm
+
+```
+Outputs/<project>/
+├── <project>_VA.xlsx       # Thông tin chung · Tổng hợp theo nguyên nhân · Chi tiết · Đối soát
+├── <project>_Audit.xlsx    # Summary · Checklist · Tổng hợp nhóm · Đối soát mã
+├── <project>_Master.xlsx   # Master tổng hợp (VA + Audit + Audit_Failed_Detail + VA_Grouped)
+├── <project>_BaoCao.docx
+└── <project>_BaoCao.pdf
+```
+
+## Quy tắc nghiệp vụ
+
+**Gom nhóm VA** — `Group_Key = [Sản phẩm/HĐH] + [Loại xử lý]`, 3 loại: Nâng cấp/Vá · Chỉnh cấu hình · Lỗ hổng đặc thù.
+Bóc sản phẩm theo thứ tự: CPE → giao thức (nếu là lỗi cấu hình) → tiền tố `plugin_name` → giao thức → `Khác`.
+
+**3 chốt an toàn:** mức độ nhóm = MAX (không trộn tầng) · chuỗi phân rã tự sinh trên tiêu đề · Zero-Miss Check dừng ngay nếu `SUM(Crit/High trong nhóm) ≠ tổng gốc`.
+
+**Exposure & Rủi ro thực tế:**
+
+| Điều kiện | Exposure |
+|---|---|
+| `AV:L` / `AV:P` | Thấp |
+| Vùng DMZ / Public / Internet | Cao |
+| Vùng LAN / Nội bộ | Trung bình |
+| Vùng MGMT / Cô lập | Thấp |
+| Không khai báo vùng | Cao (giữ nguyên mức CVSS) |
+
+`Rủi ro thực tế = MATRIX[Mức CVSS][Exposure]` · `Mức độ (báo cáo) = Rủi ro thực tế` · thiếu CVSS → `⚠ nhập tay`.
+
+**Audit** — map `Mã kiểm tra` (WIN-*/LNX-*) ↔ `compliance-check-name` trong `.nessus`; nhiều sub-control cùng mã → roll-up theo mức xấu nhất (`ERROR > FAILED > WARNING > PASSED`), bằng chứng gắn tiền tố `[tên check]`.
+
+**Master** — `2. Danh mục tài sản` là nguồn chuẩn, khóa chính `Asset_ID`; đối soát `Asset_ID → IP → Hostname`; chỉ ghi vùng kết quả, không sửa sheet khảo sát 0–5; tự backup `Master_backup_<timestamp>.xlsx`.
+
+## Cấu trúc
+
+```text
+scripts/
+├── ncs_report.py            # CLI duy nhất
+├── ncs/
+│   ├── nessus.py            # Parser streaming .nessus (Vuln + Audit)
+│   ├── grouping.py          # Gom nhóm + Zero-Miss
+│   ├── risk.py              # Exposure / Rủi ro / Ưu tiên
+│   ├── checklist.py         # Đọc checklist gốc
+│   ├── build_va.py          # Xuất <project>_VA.xlsx
+│   ├── build_audit.py       # Xuất <project>_Audit.xlsx
+│   ├── build_master.py      # Xuất <project>_Master.xlsx
+│   ├── report.py            # Sinh DOCX từ SAMPLE.docx + xuất PDF
+│   ├── xlsx_util.py         # Helper định dạng Excel
+│   └── theme.py             # Màu, font, hằng số
+├── Assets/
+│   ├── Checklists/Checklist_Danh_gia_Goc.xlsx
+│   ├── Master.xlsx
+│   ├── SAMPLE.docx
+│   └── _Reference/          # Mẫu tham chiếu định dạng (không dùng khi chạy)
+├── Docs/                    # Đặc tả nghiệp vụ
+├── Evidence/.nessus/        # Dữ liệu quét đầu vào
+└── Outputs/                 # Sản phẩm
+```
