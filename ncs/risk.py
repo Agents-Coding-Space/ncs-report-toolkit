@@ -69,15 +69,23 @@ def cvss_level(score: float | None) -> str:
     return ""
 
 
-def exposure_of(vector: str, zone: str) -> tuple[str, str]:
-    """Trả (exposure, lý do). Exposure rỗng khi chưa khai báo vùng mạng."""
+def exposure_of(vector: str, zone: str, fallback: str = "LAN") -> tuple[str, str]:
+    """Trả (exposure, lý do).
+
+    Chưa khai báo vùng mạng → dùng `fallback` (mặc định LAN = Trung bình) và ghi rõ
+    trong lý do là giá trị tạm tính, để cột Exposure/Rủi ro không bị rỗng.
+    fallback="" → giữ nguyên hành vi cũ (để trống, không đoán).
+    """
     av = parse_av(vector)
     if av in ("L", "P"):
         return "Thấp", f"AV:{av} (khai thác cục bộ/vật lý)"
     lvl = zone_level(zone)
-    if not lvl:
-        return "", f"AV:{av or '?'} — chưa khai báo vùng mạng, cần nhập Exposure"
-    return lvl, f"AV:{av or '?'} — theo vùng mạng ({zone})"
+    if lvl:
+        return lvl, f"AV:{av or '?'} — theo vùng mạng ({zone})"
+    if fallback and zone_level(fallback):
+        return zone_level(fallback), (f"AV:{av or '?'} — chưa khai báo vùng mạng, "
+                                      f"tạm tính theo {fallback} ({zone_level(fallback)})")
+    return "", f"AV:{av or '?'} — chưa khai báo vùng mạng, cần nhập Exposure"
 
 
 def risk_of(score: float | None, exposure: str) -> tuple[str, str]:
@@ -91,11 +99,11 @@ def risk_of(score: float | None, exposure: str) -> tuple[str, str]:
     return val, val
 
 
-def annotate(row: dict, zone: str) -> dict:
+def annotate(row: dict, zone: str, fallback: str = "LAN") -> dict:
     """Gắn exposure/risk/report/priority vào 1 dòng vuln (dict của nessus.dedup_vulns)."""
     score = row.get("cvss3") or row.get("cvss2")
     vector = row.get("cvss3_vector") or row.get("cvss2_vector") or ""
-    exp, why = exposure_of(vector, zone)
+    exp, why = exposure_of(vector, zone, fallback)
     risk, report = risk_of(score, exp)
     row["cvss_level"] = cvss_level(score)
     row["exposure"] = exp

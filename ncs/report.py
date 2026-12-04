@@ -19,7 +19,7 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Pt
+from docx.shared import Pt, RGBColor
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
@@ -68,12 +68,81 @@ def find_para(doc, pred, start_idx: int = 0):
     return None, None
 
 
-def set_cell(cell, text, bold=None, size=None, align=None, color=None, italic=None):
-    cell.text = ""
+def _clear_cell(cell):
+    """Xoá toàn bộ nội dung đoạn (run, hyperlink, bookmark…) nhưng GIỮ pPr.
+
+    Lưu ý: `paragraph.runs` KHÔNG bao gồm run nằm trong <w:hyperlink>, nên phải
+    xoá theo XML để không bị nhân đôi text khi template có hyperlink.
+    """
+    for p in cell.paragraphs[1:]:
+        p._p.getparent().remove(p._p)
     p = cell.paragraphs[0]
+    for ch in list(p._p):
+        if ch.tag != qn("w:pPr"):
+            p._p.remove(ch)
+    return p
+
+
+def _proto_rpr(cell):
+    """Lấy rPr của run đầu tiên trong ô làm khuôn định dạng.
+
+    Ô trống trong template thường không có run → fallback sang rPr của ô khác
+    cùng dòng (cùng bảng luôn đồng nhất font size).
+    """
+    for p in cell.paragraphs:
+        for r in p.runs:
+            rpr = r._r.find(qn("w:rPr"))
+            if rpr is not None:
+                return copy.deepcopy(rpr)
+    # fallback 1: rPr của paragraph mark
+    for p in cell.paragraphs:
+        ppr = p._p.find(qn("w:pPr"))
+        if ppr is not None:
+            rpr = ppr.find(qn("w:rPr"))
+            if rpr is not None:
+                return copy.deepcopy(rpr)
+    # fallback 2: ô khác trong cùng dòng
+    tr = cell._tc.getparent()
+    if tr is not None:
+        for tc in tr.findall(qn("w:tc")):
+            if tc is cell._tc:
+                continue
+            for rpr in tc.iter(qn("w:rPr")):
+                if rpr.find(qn("w:sz")) is not None:
+                    return copy.deepcopy(rpr)
+    return None
+
+
+def set_cell(cell, text, bold=None, size=None, align=None, color=None,
+             italic=None, keep_fmt=True):
+    """Ghi text vào ô, GIỮ NGUYÊN font/size/màu của template.
+
+    keep_fmt=True  → sao chép rPr của run gốc rồi chỉ ghi đè tham số được truyền.
+    keep_fmt=False → dùng font mặc định của style (dùng cho ô trống trong template).
+    """
+    proto = _proto_rpr(cell) if keep_fmt else None
+    if proto is not None:
+        for hl in proto.findall(qn("w:highlight")):
+            proto.remove(hl)
+    p = _clear_cell(cell)
     if align:
         p.alignment = align
-    run = p.add_run(str(text) if text is not None else "")
+    lines = str(text).split("\n") if text is not None else [""]
+    run = None
+    for n, line in enumerate(lines):
+        if n:
+            p.add_run().add_break()
+        run = p.add_run(line)
+    if proto is not None and run is not None:
+        # áp rPr cho MỌI run trong đoạn (kể cả run chứa break)
+        for r in p.runs:
+            old = r._r.find(qn("w:rPr"))
+            if old is not None:
+                r._r.remove(old)
+            r._r.insert(0, copy.deepcopy(proto))
+        # template đã khai báo cỡ chữ → tôn trọng template, không ghi đè
+        if proto.find(qn("w:sz")) is not None:
+            size = None
     if size:
         run.font.size = Pt(size)
     if bold is not None:
@@ -83,6 +152,103 @@ def set_cell(cell, text, bold=None, size=None, align=None, color=None, italic=No
     if color is not None:
         run.font.color.rgb = color
     return cell
+
+
+def _text_color(cell, hex_color: str | None) -> None:
+    """Chỉ đổi màu chữ (không tô nền)."""
+    for p in cell.paragraphs:
+        for r in p.runs:
+            if hex_color:
+                r.font.color.rgb = RGBColor.from_string(hex_color)
+            else:
+                rpr = r._r.find(qn("w:rPr"))
+                if rpr is not None:
+                    for el in rpr.findall(qn("w:color")):
+                        rpr.remove(el)
+
+
+def _set_link_cell(cell, anchor: str) -> None:
+    """Dựng lại ô 'Liên kết' thành 2 hyperlink nội bộ trỏ đúng bookmark của host."""
+    p = _clear_cell(cell)
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    for n, label in enumerate(("Lỗ hổng", "Cấu hình")):
+        if n:
+            p.add_run().add_break()
+        hl = OxmlElement("w:hyperlink")
+        hl.set(qn("w:anchor"), anchor)
+        hl.set(qn("w:history"), "1")
+        r = OxmlElement("w:r")
+        rpr = OxmlElement("w:rPr")
+        for tag, val in (("w:color", "0563C1"), ("w:sz", "21")):
+            el = OxmlElement(tag)
+            el.set(qn("w:val"), val)
+            rpr.append(el)
+        u = OxmlElement("w:u")
+        u.set(qn("w:val"), "single")
+        rpr.append(u)
+        r.append(rpr)
+        t = OxmlElement("w:t")
+        t.text = label
+        r.append(t)
+        hl.append(r)
+        p._p.append(hl)
+
+
+def shade_cell(cell, fill: str | None) -> None:
+    """Đặt màu nền ô (w:shd) — None để bỏ tô."""
+    tcPr = cell._tc.get_or_add_tcPr()
+    for old in tcPr.findall(qn("w:shd")):
+        tcPr.remove(old)
+    if not fill:
+        return
+    el = OxmlElement("w:shd")
+    el.set(qn("w:val"), "clear")
+    el.set(qn("w:color"), "auto")
+    el.set(qn("w:fill"), fill.replace("#", "").upper())
+    tcPr.append(el)
+
+
+# màu theo template SAMPLE.docx (bảng 3.3 / 3.4 / 6.1 và bảng kết quả phụ lục)
+# (fill, chữ, bold) — bold=None nghĩa là giữ nguyên như template
+SEV_STYLE = {"Nghiêm trọng": ("C00000", "FFFFFF", True),
+             "Cao": ("E26B0A", "FFFFFF", True),
+             "Trung bình": ("FFC000", "000000", True),
+             "Thấp": ("70AD47", "FFFFFF", True),
+             "Thông tin": (None, None, None)}
+
+# SAMPLE.docx: P1..P4 tô nền, chữ để mặc định (đen) — không set màu chữ
+PRIO_STYLE = {"P1": ("C00000", None, None),
+              "P2": ("FFC000", None, None),
+              "P3": ("FFFF00", None, None),
+              "P4": ("92D050", None, None)}
+
+RESULT_STYLE = {"PASSED": ("E2EFDA", "375623", True),
+                "FAILED": ("FBE2D5", "C00000", True),
+                "WARNING": ("FFF2CC", "9C6500", True),
+                "ERROR": ("F8CBAD", "833C00", True),
+                "N/A": ("F2F2F2", "595959", True),
+                "": (None, None, None)}
+
+TOTAL_FILL = "DEEAF6"
+
+
+def style_cell(cell, table: dict, key: str) -> None:
+    """Tô nền + màu chữ theo bảng tra; key lạ → bỏ tô (tránh dính màu dòng mẫu).
+
+    color=None → XOÁ w:color để chữ kế thừa màu mặc định (đen) như SAMPLE.
+    """
+    fill, color, bold = table.get(key, (None, None, None))
+    shade_cell(cell, fill)
+    for p in cell.paragraphs:
+        for r in p.runs:
+            if bold is not None:
+                r.font.bold = bold
+            rpr = r._r.find(qn("w:rPr"))
+            if color:
+                r.font.color.rgb = RGBColor.from_string(color)
+            elif rpr is not None:
+                for el in rpr.findall(qn("w:color")):
+                    rpr.remove(el)
 
 
 def add_row(tbl: Table, template_idx: int = -1):
@@ -255,7 +421,7 @@ def _fill_metadata(doc, meta, project, date, hosts):
         for row in t.rows:
             key = (row.cells[0].text or "").strip()
             if key in mapping and len(row.cells) > 1:
-                set_cell(row.cells[1], mapping[key], size=10)
+                set_cell(row.cells[1], mapping[key])
 
     replace_text_everywhere(doc, {
         "[Khách hàng]": meta.get("customer") or "Khách hàng",
@@ -312,20 +478,20 @@ def _fill_scope(doc, hosts):
     for t in tbls[:2]:
         rows = ensure_rows(t, len(hosts), keep=1, template_idx=1)
         for i, (row, h) in enumerate(zip(rows, hosts), 1):
-            set_cell(row.cells[0], i, size=10, align=WD_ALIGN_PARAGRAPH.CENTER)
-            set_cell(row.cells[1], h.label, size=10)
-            set_cell(row.cells[2], h.ip, size=10, align=WD_ALIGN_PARAGRAPH.CENTER)
+            set_cell(row.cells[0], i, align=WD_ALIGN_PARAGRAPH.CENTER)
+            set_cell(row.cells[1], h.label)
+            set_cell(row.cells[2], h.ip, align=WD_ALIGN_PARAGRAPH.CENTER)
             set_cell(row.cells[3], h.role or h.device or
-                     ("Máy chủ" if h.os_family else "Thiết bị"), size=10)
+                     ("Máy chủ" if h.os_family else "Thiết bị"))
     # bảng ngoại lệ: để 1 dòng "Không có"
     if len(tbls) >= 2:
         t = tbls[1]
         rows = ensure_rows(t, 1, keep=1, template_idx=1)
         if rows:
-            set_cell(rows[0].cells[0], "—", size=10, align=WD_ALIGN_PARAGRAPH.CENTER)
-            set_cell(rows[0].cells[1], "Không có ngoại lệ", size=10)
-            set_cell(rows[0].cells[2], "—", size=10)
-            set_cell(rows[0].cells[3], "—", size=10)
+            set_cell(rows[0].cells[0], "—", align=WD_ALIGN_PARAGRAPH.CENTER)
+            set_cell(rows[0].cells[1], "Không có ngoại lệ")
+            set_cell(rows[0].cells[2], "—")
+            set_cell(rows[0].cells[3], "—")
 
 
 # ---------------------------------------------------------------- 3. tóm tắt
@@ -339,7 +505,7 @@ def _fill_summary(doc, hosts, stats, tot):
                     tot["med"], tot["pass"], tot["fail"]]
             for i, v in enumerate(vals):
                 if i < len(row.cells):
-                    set_cell(row.cells[i], v, size=10,
+                    set_cell(row.cells[i], v,
                              align=WD_ALIGN_PARAGRAPH.CENTER if i else None)
 
     tbls = find_tables(doc, "Thiết bị / Máy chủ")
@@ -349,11 +515,13 @@ def _fill_summary(doc, hosts, stats, tot):
         for i, (row, h) in enumerate(zip(rows, hosts), 1):
             s = stats[h.ip]
             vals = [i, f"{h.label} / {h.ip}", s["crit"], s["high"], s["med"],
-                    s["pass"], s["fail"], "Lỗ hổng\nCấu hình"]
+                    s["pass"], s["fail"], None]
             for c, v in enumerate(vals):
-                if c < len(row.cells):
-                    set_cell(row.cells[c], v, size=9,
+                if c < len(row.cells) and v is not None:
+                    set_cell(row.cells[c], v,
                              align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
+            if len(row.cells) > 7:
+                _set_link_cell(row.cells[7], f"Detail_Host_{i:02d}")
 
 
 # ---------------------------------------------------------------- 4. VA overview
@@ -368,8 +536,18 @@ def _fill_va_overview(doc, hosts, stats):
         vals = [h.label, h.ip, s["crit"], s["high"], s["med"]]
         for c, v in enumerate(vals):
             if c < len(row.cells):
-                set_cell(row.cells[c], v, size=9,
+                set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c >= 2 else None)
+        # SAMPLE: ô "Nghiêm trọng" tô FBE2D5 + chữ C00000 bold khi có phát hiện
+        cell = row.cells[2]
+        if s["crit"]:
+            shade_cell(cell, "FBE2D5")
+            for p in cell.paragraphs:
+                for r in p.runs:
+                    r.font.bold = True
+                    r.font.color.rgb = RGBColor.from_string("C00000")
+        else:
+            shade_cell(cell, None)
 
 
 # ---------------------------------------------------------------- 5. VA list
@@ -385,8 +563,9 @@ def _fill_va_list(doc, groups):
                 "\n".join(g["hosts"][:6]) + (f"\n(+{len(g['hosts']) - 6})" if len(g["hosts"]) > 6 else "")]
         for c, v in enumerate(vals):
             if c < len(row.cells):
-                set_cell(row.cells[c], v, size=9,
+                set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 2, 3) else None)
+        style_cell(row.cells[2], SEV_STYLE, g["severity"])
 
 
 # ---------------------------------------------------------------- 6. finding cards
@@ -437,20 +616,21 @@ def _fill_one_card(doc, els, g):
         r._r.getparent().remove(r._r)
     run = p_title.add_run(f"{g['code']}. {g['title']}")
     run.font.bold = True
-    run.font.size = Pt(11)
     _keep_with_next(p_title)
 
     tbl = Table(els[1], doc)
     rows = tbl.rows
     if len(rows) >= 4:
-        set_cell(rows[0].cells[1], g["severity"], size=9, bold=True)
-        set_cell(rows[0].cells[3], f"{g['cvss_max']:.1f}" if g["cvss_max"] else "—",
-                 size=9, bold=True)
-        set_cell(rows[1].cells[1], ", ".join(g["hosts"][:4]), size=9)
-        set_cell(rows[1].cells[3], _prio_label(g["severity"]), size=9)
-        set_cell(rows[2].cells[1], g["cves"][:300], size=9)
-        set_cell(rows[3].cells[1], _exposure_note(g), size=9)
-        set_cell(rows[3].cells[3], _risk_note(g), size=9)    # Mức độ rủi ro thực tế
+        set_cell(rows[0].cells[1], g["severity"], bold=True)
+        style_cell(rows[0].cells[1], SEV_STYLE, g["severity"])
+        set_cell(rows[0].cells[3], f"{g['cvss_max']:.1f}" if g["cvss_max"] else "—", bold=True)
+        set_cell(rows[1].cells[1], ", ".join(g["hosts"][:4]))
+        set_cell(rows[1].cells[3], _prio_label(g["severity"]), bold=True)
+        _text_color(rows[1].cells[3], "C00000")
+        set_cell(rows[2].cells[1], g["cves"][:300])
+        set_cell(rows[3].cells[1], _exposure_note(g))
+        set_cell(rows[3].cells[3], _risk_note(g), bold=True)   # Mức độ rủi ro thực tế
+        _text_color(rows[3].cells[3], "C00000")
 
     # Mô tả
     desc = (g.get("description") or g.get("synopsis") or "").strip()
@@ -473,9 +653,30 @@ def _fill_one_card(doc, els, g):
 
 
 def _set_para_text(p: Paragraph, text: str):
-    for r in list(p.runs):
-        r._r.getparent().remove(r._r)
-    p.add_run(text)
+    """Thay text nhưng giữ nguyên font/size/màu của run ĐẦU TIÊN.
+
+    Chỉ lấy rPr của run đầu (không lấy run sau) để không kéo size của token
+    highlight sang toàn đoạn — vd "5.3.1. Máy chủ [hostname] – [IP]" có run
+    giữa là 10.5pt, còn phần đầu kế thừa style Normal.
+    """
+    proto = None
+    runs = p.runs
+    if runs:
+        rpr = runs[0]._r.find(qn("w:rPr"))
+        if rpr is not None:
+            proto = copy.deepcopy(rpr)
+            for hl in proto.findall(qn("w:highlight")):
+                proto.remove(hl)
+    for ch in list(p._p):
+        if ch.tag not in (qn("w:pPr"), qn("w:bookmarkStart"), qn("w:bookmarkEnd")):
+            p._p.remove(ch)
+    run = p.add_run(text)
+    if proto is not None:
+        old = run._r.find(qn("w:rPr"))
+        if old is not None:
+            run._r.remove(old)
+        run._r.insert(0, copy.deepcopy(proto))
+    return run
 
 
 def _keep_with_next(p: Paragraph) -> None:
@@ -507,6 +708,12 @@ def _prio_label(sev: str) -> str:
             "Trung bình": "P3 – Trung bình (90 ngày)",
             "Thấp": "P4 – Theo kế hoạch",
             "Thông tin": "Theo dõi"}.get(sev, "P3")
+
+
+def _prio_key(sev: str) -> str:
+    """Mức độ → khóa PRIO_STYLE ('' = không tô)."""
+    return {"Nghiêm trọng": "P1", "Cao": "P2", "Trung bình": "P3",
+            "Thấp": "P4"}.get(sev, "")
 
 
 def _exposure_note(g) -> str:
@@ -543,7 +750,7 @@ def _fill_audit_overview(doc, hosts, stats):
         vals = [i, h.label, h.ip, h.os or "—", s["rate"]]
         for c, v in enumerate(vals):
             if c < len(row.cells):
-                set_cell(row.cells[c], v, size=9,
+                set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c != 3 else None)
 
 
@@ -588,16 +795,21 @@ def _fill_group_stats(doc, hosts, checklist):
         vals = [i, grp, npass, nfail, f"{npass / total * 100:.1f}%" if total else "—"]
         for c, v in enumerate(vals):
             if c < len(row.cells):
-                set_cell(row.cells[c], v, size=9,
+                set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
+        # SAMPLE T15: PASSED 92D050, FAILED + Tỉ lệ FBE2D5
+        shade_cell(row.cells[2], "92D050")
+        shade_cell(row.cells[3], "FBE2D5")
+        shade_cell(row.cells[4], "FBE2D5")
     if len(rows) > len(items):
         row = rows[len(items)]
         total = tp + tf
         vals = ["", "Tổng cộng", tp, tf, f"{tp / total * 100:.1f}%" if total else "—"]
         for c, v in enumerate(vals):
             if c < len(row.cells):
-                set_cell(row.cells[c], v, size=9, bold=True,
+                set_cell(row.cells[c], v, bold=True,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
+                shade_cell(row.cells[c], TOTAL_FILL)
 
 
 # ---------------------------------------------------------------- 9. per-host 5.3
@@ -647,7 +859,9 @@ def _fill_per_host_blocks(doc, hosts, checklist, stats):
 
 def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_of):
     p = Paragraph(els[0], doc)
-    _set_para_text(p, f"5.3.{seq}. Máy chủ {host.label} – {host.ip}")
+    _set_para_text(p, f"5.3.{seq}. Máy chủ ")
+    # Không set size: để cả dòng kế thừa style Normal, tránh lệch cỡ chữ với phần tiêu đề
+    p.add_run(f"{host.label} – {host.ip}")
     if len(els) > 1:
         note = Paragraph(els[1], doc)
         _set_para_text(note, f"Ghi chú: Xem chi tiết tại phụ lục {appendix_of.get(host.ip, 'A.1')}")
@@ -672,16 +886,20 @@ def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_o
         vals = [i, grp, npass, nfail, f"{npass / total * 100:.1f}%" if total else "—"]
         for c, v in enumerate(vals):
             if c < len(row.cells):
-                set_cell(row.cells[c], v, size=9,
+                set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
+        shade_cell(row.cells[2], "92D050")
+        shade_cell(row.cells[3], "FBE2D5")
+        shade_cell(row.cells[4], "FBE2D5")
     if len(rows) > len(group_names):
         row = rows[len(group_names)]
         total = tp + tf
         vals = ["", "Tổng cộng", tp, tf, f"{tp / total * 100:.1f}%" if total else "—"]
         for c, v in enumerate(vals):
             if c < len(row.cells):
-                set_cell(row.cells[c], v, size=9, bold=True,
+                set_cell(row.cells[c], v, bold=True,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
+                shade_cell(row.cells[c], TOTAL_FILL)
 
 
 # ---------------------------------------------------------------- 10. roadmap
@@ -697,8 +915,9 @@ def _fill_roadmap(doc, groups):
                 "☐ Chưa thực hiện"]
         for c, v in enumerate(vals):
             if c < len(row.cells):
-                set_cell(row.cells[c], v, size=9,
+                set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 1, 4) else None)
+        style_cell(row.cells[0], PRIO_STYLE, _prio_key(g["severity"]))
 
 
 # ---------------------------------------------------------------- 11. kết luận
@@ -792,6 +1011,49 @@ def _fill_appendix(doc, hosts, checklist):
     _drop_empty_outer_sections(doc, bool(win), bool(lnx))
     _fill_outer_appendix_hosts(doc, os_groups)
     _fix_toc_os_text(doc, os_groups)
+    _rebind_detail_bookmarks(doc, hosts)
+
+
+def _rebind_detail_bookmarks(doc, hosts) -> None:
+    """Gắn lại bookmark Detail_Host_XX vào đúng dòng host trong phụ lục.
+
+    SAMPLE chỉ có 3 bookmark mẫu đặt trên heading A.1/A.2/B.1 — không đủ khi có
+    nhiều host. Hàm này xoá bookmark cũ rồi gắn bookmark mới lên dòng
+    `hostname (IP)` của từng host để link ở bảng 2.2 luôn nhảy đúng chỗ.
+    """
+    body = doc.element.body
+    tags = (qn("w:bookmarkStart"), qn("w:bookmarkEnd"))
+    # 1) xoá bookmark Detail_Host_* cũ
+    for el in list(body.iter()):
+        if el.tag not in tags:
+            continue
+        name = el.get(qn("w:name")) if el.tag == qn("w:bookmarkStart") else None
+        if name and name.startswith("Detail_Host_"):
+            el.getparent().remove(el)
+    # 2) id mới = max id hiện có + 1
+    used = [int(v) for el in body.iter(qn("w:bookmarkStart"))
+            if (v := el.get(qn("w:id"))) and v.lstrip("-").isdigit()]
+    nid = (max(used) + 1) if used else 1
+    # 3) gắn bookmark lên dòng host tương ứng
+    want = {f"{h.label} ({h.ip})": f"Detail_Host_{i:02d}"
+            for i, h in enumerate(hosts, 1)}
+    done = set()
+    for ch in body:
+        if ch.tag != qn("w:p"):
+            continue
+        txt = "".join(t.text or "" for t in ch.iter(qn("w:t"))).strip()
+        name = want.get(txt)
+        if not name or name in done:
+            continue
+        start = OxmlElement("w:bookmarkStart")
+        start.set(qn("w:id"), str(nid))
+        start.set(qn("w:name"), name)
+        end = OxmlElement("w:bookmarkEnd")
+        end.set(qn("w:id"), str(nid))
+        ch.insert(0, start)
+        ch.append(end)
+        nid += 1
+        done.add(name)
 
 
 def _drop_empty_outer_sections(doc, has_win: bool, has_lnx: bool):
@@ -968,8 +1230,9 @@ def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
                     (crit.recommend or "") if overall in ("FAILED", "ERROR") else ""]
             for c, v in enumerate(vals):
                 if c < len(row.cells):
-                    set_cell(row.cells[c], v, size=8,
+                    set_cell(row.cells[c], v,
                              align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 2) else None)
+            style_cell(row.cells[2], RESULT_STYLE, overall)
 
     _rewrite_appendix_heading(doc, blk, label, os_text, fam_hosts)
     _rewrite_group_headings(doc, blk, label, ordered)

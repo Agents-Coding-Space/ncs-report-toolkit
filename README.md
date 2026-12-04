@@ -46,6 +46,7 @@ python ncs_report.py --nessus DIR --zones zones.json --customer "Công ty ABC" -
 | `--template DOCX` | Mẫu báo cáo (mặc định `Assets/SAMPLE.docx`) |
 | `--assets XLSX` | Bổ sung thông tin tài sản (hostname, vai trò, vùng mạng…) |
 | `--zones JSON` | `{"10.0.0.1": "DMZ"}` — vùng mạng theo IP |
+| `--zone-default ZONE` | `DMZ` / `LAN` / `MGMT` — vùng mạng mặc định cho host chưa khai báo (mặc định `LAN`) |
 | `--customer / --system / --period / --staff` | Metadata báo cáo — **mặc định đọc từ Master** (sheet `1. Thông tin khách hàng`), CLI chỉ để ghi đè |
 | `--date DD/MM/YYYY` | Ngày báo cáo (mặc định hôm nay) |
 | `--no-pdf` | Chỉ xuất DOCX |
@@ -90,11 +91,13 @@ Bóc sản phẩm theo thứ tự: CPE → giao thức (nếu là lỗi cấu h�
 | Vùng DMZ / Public / Internet | Cao |
 | Vùng LAN / Nội bộ | Trung bình |
 | Vùng MGMT / Cô lập | Thấp |
-| Chưa khai báo vùng | **để trống** (không tự đoán) |
+| Chưa khai báo vùng | lấy `--zone-default` (mặc định `LAN` → Trung bình) và ghi lý do ở cột `Ghi chú` |
 
 `Rủi ro thực tế = MATRIX[Mức CVSS][Exposure]` · `Mức độ (báo cáo) = Rủi ro thực tế` · thiếu CVSS → `⚠ nhập tay`.
 
-**Nguồn vùng mạng** (ưu tiên giảm dần): `--zones` → `--assets` (`vlan`/`zone`) → cột K `2. Danh mục tài sản` của `<project>_Master.xlsx` lần trước → `Assets/Master.xlsx`.
+**Nguồn vùng mạng** (ưu tiên giảm dần): `--zones` → `--assets` (`vlan`/`zone`) → cột K `2. Danh mục tài sản` của `<project>_Master.xlsx` lần trước → `Assets/Master.xlsx` → `--zone-default` (`LAN`).
+
+**Font/màu báo cáo** — mọi run chèn vào bảng hoặc đoạn đều kế thừa `rPr` của ô/đoạn mẫu trong `SAMPLE.docx`; script **không hardcode cỡ chữ**. Màu `Ưu tiên` (P1 `C00000` · P2 `FFC000` · P3 `FFFF00` · P4 `92D050`) và `Kết quả` (`Đạt` `E2EFDA`/`375623` · `Không đạt` `FBE2D5`/`C00000` · `Cần kiểm tra thủ công` `FFF2CC`/`9C6500` · `Lỗi thực thi` `F8CBAD`/`833C00`) lấy đúng theo SAMPLE.
 
 **Dữ liệu gốc Nessus** — sheet thứ 4 của file VA, 41 trường gốc (`Plugin Name/ID`, `Severity`, `VPR`, `EPSS`, `CVSS v3/v2 base + temporal + vector`, `Exploit *`, `Threat *`, `CISA-KNOWN-EXPLOITED`, `USN`, `Installed/Fixed package`, `Hosts`...). 1 dòng / plugin, gộp mọi host; `Output` nhiều host → gắn nhãn `[IP]`.
 

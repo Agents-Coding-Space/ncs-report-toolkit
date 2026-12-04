@@ -54,6 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--assets", metavar="XLSX", help="Excel/JSON phụ trợ điền thông tin tài sản.")
     p.add_argument("--zones", metavar="JSON",
                    help='{"10.0.0.1": "DMZ"} — vùng mạng theo IP (ưu tiên cao nhất).')
+    p.add_argument("--zone-default", default="", metavar="ZONE",
+                   help="Vùng mạng dùng khi Master/--zones chưa khai báo "
+                        "(DMZ | LAN | MGMT). Bỏ trống = không tự đoán.")
     p.add_argument("--template", default=str(DEFAULT_TEMPLATE), metavar="DOCX",
                    help="SAMPLE.docx dùng để sinh báo cáo.")
     p.add_argument("--out", default=str(DEFAULT_OUT), metavar="DIR", help="Thư mục xuất.")
@@ -123,6 +126,8 @@ def _load_zones(args, out_dir: Path | None = None, project: str = "") -> dict[st
     zones: dict[str, str] = {}
     for layer in layers:
         zones.update({k: v for k, v in (layer or {}).items() if v})
+    if getattr(args, "zone_default", ""):
+        zones["*"] = args.zone_default
     return zones
 
 
@@ -319,13 +324,17 @@ def main(argv: list[str] | None = None) -> int:
               f"bỏ qua ghép Danh mục tài sản.")
 
     zones = _load_zones(args, out_dir, project)
+    default_zone = zones.pop("*", "") or "LAN"      # chưa khai báo → tạm tính LAN
     for h in scan.hosts:
-        h.zone = zones.get(h.ip, h.zone)
+        h.zone = zones.get(h.ip, h.zone or default_zone)
+    if not zones and not any(getattr(h, "zone", "") for h in scan.hosts):
+        print(f"      [WARN] Chưa khai báo «Vùng mạng / VLAN» (Master cột K) — "
+              f"Exposure tạm tính theo LAN (Trung bình). Nhập cột K để chính xác.")
 
     print(f"[2/5] Gộp (host, plugin) + gom nhóm …")
     rows, dedup_c = nessus.dedup_vulns(scan.hosts)
     for r in rows:
-        risk.annotate(r, zones.get(r["host"].ip, ""))
+        risk.annotate(r, r["host"].zone or default_zone, default_zone)
     groups, zm = grouping.build_groups(rows)
     counters = {**scan.counters, **zm}
     counters["pairs"] = dedup_c.get("pairs", 0)
