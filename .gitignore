@@ -14,8 +14,10 @@ credentials*
 
 # Dữ liệu khách hàng & sản phẩm
 Evidence/
+inputs/
 Outputs/
 outputs/
+Assets/_Reference/
 *.nessus
 !tests/fixtures/*.nessus
 *.pdf

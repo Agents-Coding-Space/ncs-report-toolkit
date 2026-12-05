@@ -26,7 +26,7 @@ Python 3.10+ · Windows + Word (xuất PDF; không có Word dùng `--no-pdf`) ·
 ```bash
 python parse_nessus.py                                # menu chọn hệ thống
 python parse_nessus.py --all                          # tất cả, không hỏi
-python parse_nessus.py --system 1.DEMO_SYSTEM   # 1 hệ thống
+python parse_nessus.py --system DEMO_SYSTEM          # 1 hệ thống
 python parse_nessus.py --nessus "D:\scan\abc.nessus" --name DEMO
 python parse_nessus.py --all --qa-only                # chỉ in đối soát, không ghi file
 ```
@@ -34,13 +34,13 @@ python parse_nessus.py --all --qa-only                # chỉ in đối soát, k
 Kết quả — **mỗi máy một thư mục**, mã nhóm `MC-xx` đánh **một lần trên toàn hệ thống** nên giống nhau ở mọi file:
 
 ```text
-outputs/1.DEMO_SYSTEM/
+outputs/DEMO_SYSTEM/
 ├── xlsx/
 │   ├── WEB-01-192.0.2.10/
 │   │   ├── WEB-01-192.0.2.10_VA.xlsx
 │   │   └── WEB-01-192.0.2.10_Audit.xlsx
 │   ├── APP-01-192.0.2.20/ ...
-│   └── 1.DEMO_SYSTEM_Master.xlsx
+│   └── DEMO_SYSTEM_Master.xlsx
 └── (bước 2 ghi Report.docx / .pdf tại đây)
 ```
 
@@ -54,7 +54,7 @@ Mở `<Host>-<IP>_Audit.xlsx` → chọn kết quả cột **J** (`Đạt` / `Kh
 
 ```bash
 python generate_report.py                             # menu
-python generate_report.py --system 1.DEMO_SYSTEM
+python generate_report.py --system DEMO_SYSTEM
 python generate_report.py --va "outputs/X/xlsx/H-IP/H-IP_VA.xlsx" --no-pdf
 ```
 

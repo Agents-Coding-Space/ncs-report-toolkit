@@ -53,7 +53,7 @@ cd Skills\ncs-va-grouper
 `catalog/` là thư mục làm việc tạm (JSON trung gian) — **không commit**, dọn sau khi bàn giao.
 
 `--system-dir` là thư mục **chứa các thư mục máy** (nơi `parse_nessus.py` đổ ra), ví dụ
-`../../Outputs/2.DEMO_SYSTEM/xlsx`. Script tự quét `*/*_VA.xlsx` bên trong.
+`../../Outputs/DEMO_SYSTEM/xlsx`. Script tự quét `*/*_VA.xlsx` bên trong.
 
 ---
 

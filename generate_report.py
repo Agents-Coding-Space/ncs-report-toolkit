@@ -8,7 +8,7 @@ Chạy không tham số để chọn hệ thống bằng menu:
 Hoặc chỉ định trực tiếp:
 
     python generate_report.py --all
-    python generate_report.py --system 1.DEMO_SYSTEM
+    python generate_report.py --system DEMO_SYSTEM
     python generate_report.py --va "outputs/X/<Host>-<IP>/<Host>-<IP>_VA.xlsx" --no-pdf
 
 Trước khi chạy: mở `<Hostname>-<IP>_VA.xlsx` của từng máy, chỉnh dropdown

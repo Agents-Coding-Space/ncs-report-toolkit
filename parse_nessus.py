@@ -8,8 +8,8 @@ Chạy không tham số để chọn hệ thống bằng menu:
 Hoặc chỉ định trực tiếp (dùng cho CI / chạy hàng loạt):
 
     python parse_nessus.py --all
-    python parse_nessus.py --system 1.DEMO_SYSTEM
-    python parse_nessus.py --nessus "Evidence/.nessus/1.DEMO_SYSTEM" --name DEMO
+    python parse_nessus.py --system DEMO_SYSTEM
+    python parse_nessus.py --nessus "Evidence/.nessus/DEMO_SYSTEM" --name DEMO
 
 Đầu ra:  outputs/<TenHeThong>/<Hostname>-<IP>/<Hostname>-<IP>_{VA,Audit}.xlsx
          outputs/<TenHeThong>/<TenHeThong>_Master.xlsx
@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--master", default=str(pipeline.DEFAULT_MASTER), metavar="XLSX")
     p.add_argument("--config", default=str(pipeline.DEFAULT_CONFIG), metavar="JSON")
     p.add_argument("--assets", metavar="XLSX", help="Excel/JSON phụ trợ điền thông tin tài sản.")
-    p.add_argument("--zones", metavar="JSON", help='{"10.0.0.1": "DMZ"}')
+    p.add_argument("--zones", metavar="JSON", help='{"192.0.2.10": "DMZ"}')
     p.add_argument("--zone-default", default="", metavar="ZONE")
     p.add_argument("--date", metavar="DD/MM/YYYY")
     p.add_argument("--customer", metavar="TEXT")

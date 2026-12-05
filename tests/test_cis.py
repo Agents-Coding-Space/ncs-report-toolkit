@@ -154,7 +154,7 @@ def main() -> int:
     if "item compliance (Audit)  : 7" not in (p.stdout or ""):
         fails.append("preamble + UUID phải bị loại, còn đúng 7 item compliance")
     x = out / PROJ / "xlsx"
-    au = x / "fixture-cis-win-01-192.0.2.11" / "fixture-cis-win-01-192.0.2.1_Audit.xlsx"
+    au = x / "fixture-cis-win-01-192.0.2.11" / "fixture-cis-win-01-192.0.2.11_Audit.xlsx"
     if not au.exists():
         fails.append("thiếu _Audit.xlsx của host 192.0.2.11")
     else:
