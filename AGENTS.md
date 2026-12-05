@@ -14,7 +14,7 @@ inputs/<DuAn>/
 
 | # | Việc | Lệnh / Skill |
 |---|---|---|
-| 1 | Chuẩn bị `inputs/<DuAn>/` (Master + `.nessus`) | — |
+| 1 | Chuẩn bị `inputs/<DuAn>/` (Master + `.nessus`) | `python parse_nessus.py --init` |
 | 2 | Dựng checklist riêng cho dự án | Skill `Skills/ncs-checklist-builder/` → `inputs/<DuAn>/Checklist_<DuAn>.xlsx` |
 | 3 | Map/cập nhật CIS ID chéo phiên bản OS | `python map_cis_checklist.py --checklist ... --source <os>.audit` |
 | 4 | Parse → Excel theo máy + Master + `manifest.json` | `python parse_nessus.py --system <DuAn>` |
@@ -44,7 +44,7 @@ Tham số CLI luôn thắng manifest.
 
 1. **Không mở raw** `.nessus` / `.xlsx` lớn vào context — luôn parse bằng script Python streaming.
 2. **Không hardcode / không mock** trong code sản phẩm. Thiếu dữ liệu ⇒ để trống hoặc token
-   `[Cần điền …]` + tô vàng `FFFFEB9C` (Excel) / `w:highlight yellow` (Word). Không tự bịa
+   `[Cần điền …]` + tô vàng `FFFFF2CC` (Excel) / `w:highlight yellow` (Word). Không tự bịa
    CVE, CVSS, KB, phiên bản, tên khách hàng.
 3. **Không commit dữ liệu khách hàng**: `inputs/`, `outputs/`, `Outputs/`, `Evidence/`,
    `*.nessus` thật (chỉ cho phép `tests/fixtures/*.nessus`), `*.pdf`, `Skills/*` (trừ 2 skill).

@@ -54,6 +54,66 @@ def say(opts: Options, msg: str = "") -> None:
 
 
 # ---------------------------------------------------------------- khám phá input
+INPUTS_GUIDE = """# inputs/ — dữ liệu vào của từng dự án
+
+Mỗi dự án là **một thư mục con**, tên thư mục = tên dự án (cũng là tên hệ thống
+xuất hiện trong báo cáo).
+
+```text
+inputs/
+└── <DuAn>/
+    ├── *.nessus                  # BẮT BUỘC — file quét Nessus
+    ├── Checklist_<DuAn>.xlsx     # tuỳ chọn — không có thì dùng checklist mặc định
+    └── Master.xlsx               # tuỳ chọn — không có thì dùng Assets/Master.xlsx
+```
+
+Chạy: `python parse_nessus.py` → tự dò thư mục con, tự nhận checklist/master
+của đúng dự án đó.
+
+Ghi đè khi cần: `python parse_nessus.py --checklist <file> --master <file>`.
+
+> Thư mục này bị `.gitignore` — không commit dữ liệu khách hàng.
+"""
+
+
+OUTPUTS_GUIDE = """# outputs/ — sản phẩm sinh ra (tự động)
+
+Không cần tạo tay. `parse_nessus.py` sinh ra ở đây, mỗi dự án một thư mục:
+
+```text
+outputs/<DuAn>/
+├── manifest.json               # dấu vết dự án: .nessus, checklist, master, hosts
+├── xlsx/
+│   ├── <Host>-<IP>/
+│   │   ├── <Host>-<IP>_VA.xlsx     # review: dropdown CVSS/Exposure + cột Ảnh hưởng
+│   │   └── <Host>-<IP>_Audit.xlsx  # review: cột J kết quả từng tiêu chí
+│   └── <DuAn>_Master.xlsx
+├── <DuAn>_Master.xlsx          # Master đã đồng bộ (sau bước 2)
+└── <DuAn>_Report.docx / .pdf   # báo cáo cuối
+```
+
+Chạy lại cùng tên → tự tạo `_v2`, `_v3`… (`--overwrite` để ghi đè).
+
+> Thư mục này bị `.gitignore` — không commit sản phẩm/dữ liệu khách hàng.
+"""
+
+
+def ensure_dirs(inputs_root: Path | str | None = None,
+                outputs_root: Path | str | None = None) -> tuple[Path, Path]:
+    """Tạo `inputs/` + `outputs/` nếu chưa có; thả README hướng dẫn vào mỗi thư mục."""
+    ins = Path(inputs_root or INPUTS)
+    outs = Path(outputs_root or OUTPUTS)
+    ins.mkdir(parents=True, exist_ok=True)
+    outs.mkdir(parents=True, exist_ok=True)
+    for folder, text in ((ins, INPUTS_GUIDE), (outs, OUTPUTS_GUIDE)):
+        if folder.resolve() not in (INPUTS.resolve(), OUTPUTS.resolve()):
+            continue
+        guide = folder / "README.md"
+        if not guide.exists():
+            guide.write_text(text, encoding="utf-8")
+    return ins, outs
+
+
 def discover(root: Path | None = None, legacy: Path | None = None) -> list[System]:
     """Tìm hệ thống trong `inputs/` (fallback `Evidence/.nessus/`).
 

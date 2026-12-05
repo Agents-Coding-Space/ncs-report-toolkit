@@ -118,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
             sys_dir = p.parent.parent.parent if p.parent.name == "xlsx" else p.parent.parent
             groups.setdefault(name, (sys_dir, []))[1].append(p)
     else:
+        pipeline.ensure_dirs(pipeline.INPUTS, base)
         found = find_systems(base)
         if not found:
             print(f"[ERR] không thấy file *_VA.xlsx trong {base}/*/ — "

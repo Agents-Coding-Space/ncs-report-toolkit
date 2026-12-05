@@ -12,11 +12,13 @@ venv/
 token*
 credentials*
 
-# Dữ liệu khách hàng & sản phẩm
+# Dữ liệu khách hàng & sản phẩm (chỉ giữ file hướng dẫn)
+# Lưu ý: Windows git so khớp KHÔNG phân biệt hoa/thường → không khai báo riêng "Outputs/"
 Evidence/
-inputs/
-Outputs/
-outputs/
+inputs/*
+!inputs/README.md
+outputs/*
+!outputs/README.md
 Assets/_Reference/
 *.nessus
 !tests/fixtures/*.nessus
