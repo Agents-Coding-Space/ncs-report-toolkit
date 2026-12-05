@@ -1,0 +1,1143 @@
+{
+  "schema": 1,
+  "_meta": {
+    "name": "va_glossary_cache",
+    "version": "1.0.0",
+    "updated_at": "2026-12-05T13:47:00",
+    "entries": 104,
+    "note": "Kho mẫu Việt hoá chuẩn cho nhóm VA Nessus. Key = '<Sản phẩm chuẩn>||<Patch|Config|Specific>[||<variant>]'. Placeholder: {product} {n_hosts} {n_vulns} {n_cve} {ports} {kb} {usn} {cves} {zone}. Khối [[...]] chỉ giữ khi mọi placeholder bên trong có giá trị. TUYỆT ĐỐI không chứa IP/hostname/tên khách hàng."
+  },
+  "product_aliases": {
+    "TLS/SSL": [
+      "TLS",
+      "SSL",
+      "TLS/SSL",
+      "SSL/TLS",
+      "OpenSSL TLS",
+      "SSL Certificate",
+      "TLS Certificate"
+    ],
+    "SMB": [
+      "SMB",
+      "CIFS",
+      "SMB/CIFS",
+      "Microsoft SMB",
+      "NetBIOS"
+    ],
+    "SSH": [
+      "SSH",
+      "OpenSSH",
+      "SSHD",
+      "SSH Server"
+    ],
+    "RDP": [
+      "RDP",
+      "Remote Desktop",
+      "Terminal Services",
+      "Microsoft Windows Terminal Services Using RDP"
+    ],
+    "ICMP": [
+      "ICMP",
+      "ICMP Timestamp"
+    ],
+    "HTTP": [
+      "HTTP",
+      "HTTPS",
+      "Web Server",
+      "Apache HTTP Server Web Server",
+      "Microsoft IIS HTTP"
+    ],
+    "SNMP": [
+      "SNMP",
+      "SNMP Agent"
+    ],
+    "DNS": [
+      "DNS",
+      "Domain Name System",
+      "BIND"
+    ],
+    "NTP": [
+      "NTP",
+      "Network Time Protocol"
+    ],
+    "FTP": [
+      "FTP",
+      "FTP Server",
+      "vsftpd",
+      "ProFTPD"
+    ],
+    "SMTP": [
+      "SMTP",
+      "Mail Server",
+      "Postfix",
+      "Sendmail"
+    ],
+    "LDAP": [
+      "LDAP",
+      "LDAPS",
+      "OpenLDAP"
+    ],
+    "Microsoft Windows Server": [
+      "Windows Server",
+      "Windows Server 2008",
+      "Windows Server 2012",
+      "Windows Server 2012 R2",
+      "Windows Server 2016",
+      "Windows Server 2019",
+      "Windows Server 2022",
+      "Windows Server 2025",
+      "Microsoft Windows Server"
+    ],
+    "Microsoft Windows": [
+      "Windows",
+      "Microsoft Windows",
+      "Windows 10",
+      "Windows 11",
+      "Windows 7",
+      "Windows 8.1"
+    ],
+    "Microsoft .NET Framework": [
+      "Microsoft .NET Framework",
+      ".NET Framework",
+      "Microsoft .Net Framework"
+    ],
+    ".NET Core": [
+      ".NET Core",
+      "Microsoft .NET Core",
+      "Dotnet Core"
+    ],
+    "ASP.NET Core": [
+      "ASP.NET Core",
+      "Microsoft ASP.NET Core",
+      "ASP Net Core"
+    ],
+    "Ubuntu Linux": [
+      "Ubuntu",
+      "Ubuntu Linux",
+      "Ubuntu 18.04",
+      "Ubuntu 20.04",
+      "Ubuntu 22.04",
+      "Ubuntu 24.04"
+    ],
+    "Linux Kernel": [
+      "Linux Kernel",
+      "Kernel",
+      "Linux"
+    ],
+    "Debian Linux": [
+      "Debian",
+      "Debian Linux",
+      "Debian GNU/Linux"
+    ],
+    "CentOS": [
+      "CentOS",
+      "Centos",
+      "CentOS Linux",
+      "CentOS Stream"
+    ],
+    "Red Hat": [
+      "Red Hat",
+      "RedHat",
+      "RHEL",
+      "Red Hat Enterprise Linux"
+    ],
+    "Rocky Linux": [
+      "Rocky Linux",
+      "Rocky"
+    ],
+    "AlmaLinux": [
+      "AlmaLinux",
+      "Alma"
+    ],
+    "Oracle Linux": [
+      "Oracle Linux",
+      "Oracle Enterprise Linux"
+    ],
+    "SUSE Linux": [
+      "SUSE",
+      "SLES",
+      "openSUSE",
+      "SUSE Linux Enterprise"
+    ],
+    "OpenSSH": [
+      "OpenSSH",
+      "Openbsd OpenSSH",
+      "OpenBSD OpenSSH"
+    ],
+    "OpenSSL": [
+      "OpenSSL",
+      "Pyopenssl",
+      "OpenSSL Library"
+    ],
+    "Apache HTTP Server": [
+      "Apache HTTP Server",
+      "Apache",
+      "httpd",
+      "Apache httpd"
+    ],
+    "Apache Tomcat": [
+      "Apache Tomcat",
+      "Tomcat"
+    ],
+    "Nginx": [
+      "Nginx",
+      "NGINX"
+    ],
+    "PHP": [
+      "PHP",
+      "PHP-FPM",
+      "PHP Group PHP"
+    ],
+    "Python": [
+      "Python",
+      "Python Software Foundation Python",
+      "CPython"
+    ],
+    "MySQL": [
+      "MySQL",
+      "Mysql",
+      "Oracle MySQL",
+      "MariaDB"
+    ],
+    "PostgreSQL": [
+      "PostgreSQL",
+      "Postgres",
+      "PostgreSQL Global Development Group PostgreSQL"
+    ],
+    "Microsoft SQL Server": [
+      "Microsoft SQL Server",
+      "MSSQL",
+      "SQL Server"
+    ],
+    "Oracle Database Server": [
+      "Oracle Database Server",
+      "Oracle Database",
+      "Oracle DB"
+    ],
+    "Samba": [
+      "Samba",
+      "Samba Team Samba"
+    ],
+    "VMware Tools": [
+      "VMware Tools",
+      "VMware"
+    ],
+    "curl": [
+      "curl",
+      "Haxx Libcurl",
+      "libcurl"
+    ],
+    "GNU C Library": [
+      "GNU C Library",
+      "glibc",
+      "GNU libc"
+    ],
+    "Java / OpenJDK": [
+      "Java",
+      "OpenJDK",
+      "Oracle JDK",
+      "Oracle JRE",
+      "JRE",
+      "JDK",
+      "Eclipse Temurin"
+    ],
+    "Apache Log4j": [
+      "Apache Log4j",
+      "Log4j",
+      "Log4j2"
+    ],
+    "Apache Struts": [
+      "Apache Struts",
+      "Struts",
+      "Struts2"
+    ],
+    "Elasticsearch": [
+      "Elasticsearch",
+      "Elasticsearch Kibana"
+    ],
+    "Redis": [
+      "Redis",
+      "Pivotal Software Redis",
+      "Redis Labs Redis"
+    ],
+    "Node.js": [
+      "Node.js",
+      "Nodejs Node.js",
+      "Node"
+    ],
+    "jQuery": [
+      "jQuery",
+      "Jquery"
+    ],
+    "Microsoft Exchange Server": [
+      "Microsoft Exchange Server",
+      "Exchange Server",
+      "Exchange"
+    ],
+    "Microsoft Internet Explorer": [
+      "Microsoft Ie",
+      "Internet Explorer",
+      "IE"
+    ],
+    "Microsoft Edge": [
+      "Microsoft Edge",
+      "Edge",
+      "Edge Chromium"
+    ],
+    "Mozilla Firefox": [
+      "Mozilla Firefox",
+      "Firefox",
+      "Mozilla Firefox Esr"
+    ],
+    "Google Chrome": [
+      "Google Chrome",
+      "Chrome"
+    ],
+    "7-Zip": [
+      "7-zip",
+      "7-Zip",
+      "7zip"
+    ],
+    "WinRAR": [
+      "WinRAR",
+      "Rarlab Winrar"
+    ],
+    "Notepad++": [
+      "Notepad++",
+      "Notepad-plus-plus Notepad++"
+    ],
+    "Adobe Acrobat Reader": [
+      "Adobe Acrobat Reader",
+      "Adobe Reader",
+      "Acrobat Reader"
+    ],
+    "FileZilla Client": [
+      "FileZilla Client",
+      "Filezilla-project Filezilla Client",
+      "FileZilla"
+    ],
+    "Microsoft Office": [
+      "Microsoft Office",
+      "Microsoft Ofice",
+      "Office"
+    ],
+    "Microsoft SharePoint": [
+      "Microsoft SharePoint",
+      "Microsoft Sharepoint Foundation",
+      "SharePoint"
+    ],
+    "Microsoft IIS": [
+      "Microsoft Iis",
+      "IIS",
+      "Internet Information Services"
+    ],
+    "Unquoted Service Path": [
+      "Unquoted Service Path",
+      "Unquoted Path",
+      "Service Path"
+    ],
+    "PATH Environment Variable": [
+      "Potentially Dangerous PATH Variables",
+      "PATH Variable",
+      "PATH"
+    ],
+    "Windows Update": [
+      "Microsoft Windows Update Reboot Required",
+      "Windows Update",
+      "Reboot Required"
+    ],
+    "MDNS": [
+      "MDNS",
+      "mDNS",
+      "Multicast DNS"
+    ],
+    "WSO2 Identity Server": [
+      "WSO2 Identity Server As Key Manager",
+      "WSO2",
+      "WSO2 Identity Server"
+    ],
+    "GeoServer": [
+      "Geoserver",
+      "GeoServer"
+    ],
+    "Kibana": [
+      "Kibana",
+      "Elasticsearch Kibana"
+    ],
+    "Jinja2": [
+      "Palletsprojects Jinja2",
+      "Jinja2"
+    ],
+    "Pycryptodome": [
+      "Python Pycryptodome",
+      "Pycryptodome"
+    ],
+    "dnspython": [
+      "Dnspython",
+      "dnspython"
+    ],
+    "Spring Security": [
+      "Pivotal Software Spring Security",
+      "Spring Security",
+      "Spring"
+    ],
+    "Kaspersky Anti-Virus": [
+      "Kaspersky Anti-virus",
+      "Kaspersky"
+    ],
+    "Microsoft Visual Studio": [
+      "Microsoft Visual Studio",
+      "Visual Studio"
+    ],
+    "Microsoft Silverlight": [
+      "Microsoft Silverlight",
+      "Silverlight"
+    ],
+    "Microsoft XML Core Services": [
+      "Microsoft Xml Core Services",
+      "MSXML"
+    ],
+    "Microsoft Host Integration Server": [
+      "Microsoft Host Integration Server",
+      "HIS"
+    ],
+    "Command Path Injection": [
+      "Command Path Injection",
+      "PATH Injection"
+    ],
+    "Microsoft Visual Studio Tools For Applications": [],
+    "Microsoft SQL Server Management Studio": []
+  },
+  "entries": {
+    ".NET Core||Patch": {
+      "title_vi": ".NET Core – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm .NET Core đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp .NET Core lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "7-Zip||Patch": {
+      "title_vi": "7-Zip – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm 7-Zip đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp 7-Zip lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "ASP.NET Core||Patch": {
+      "title_vi": "ASP.NET Core – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm ASP.NET Core đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp ASP.NET Core lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Adobe Acrobat Reader||Patch": {
+      "title_vi": "Adobe Acrobat Reader – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Adobe Acrobat Reader đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Adobe Acrobat Reader lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "AlmaLinux||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "Apache HTTP Server||Patch": {
+      "title_vi": "Apache HTTP Server – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Apache HTTP Server đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Apache HTTP Server lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Apache HTTP Server||Patch||eol": {
+      "title_vi": "Apache HTTP Server – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "Apache HTTP Server đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "Apache Log4j||Patch": {
+      "title_vi": "Apache Log4j – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Apache Log4j đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Apache Log4j lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Apache Struts||Patch": {
+      "title_vi": "Apache Struts – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Apache Struts đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Apache Struts lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Apache Tomcat||Patch": {
+      "title_vi": "Apache Tomcat – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Apache Tomcat đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Apache Tomcat lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Apache Tomcat||Patch||eol": {
+      "title_vi": "Apache Tomcat – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "Apache Tomcat đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "CentOS||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "CentOS||Patch||eol": {
+      "title_vi": "CentOS – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "CentOS đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "Command Path Injection||Specific": {
+      "title_vi": "Ứng dụng – Nguy cơ chèn lệnh qua đường dẫn thực thi (Command Path Injection)",
+      "description_vi": "Ứng dụng gọi lệnh hệ thống dựa trên biến môi trường hoặc đường dẫn không được kiểm soát. Kẻ tấn công có thể thay đổi giá trị đầu vào để chèn lệnh ngoài ý muốn.",
+      "impact_vi": "Có thể dẫn tới thực thi mã tùy ý với quyền của tiến trình ứng dụng, chiếm quyền máy chủ hoặc phá hoại dữ liệu.",
+      "solution_vi": "1. Dùng đường dẫn tuyệt đối khi gọi lệnh hệ thống. 2. Kiểm tra và làm sạch dữ liệu đầu vào. 3. Chạy ứng dụng bằng tài khoản có quyền tối thiểu.",
+      "verified": true
+    },
+    "DNS||Config": {
+      "title_vi": "Dịch vụ DNS – Cho phép chuyển vùng zone và đệ quy mở",
+      "description_vi": "Máy chủ DNS cho phép chuyển vùng zone (AXFR) cho mọi nguồn hoặc thực hiện đệ quy mở. Hai cấu hình này thường đi kèm nhau và đều không cần thiết với DNS nội bộ.",
+      "impact_vi": "Lộ toàn bộ bản ghi DNS nội bộ, tạo bản đồ hạ tầng cho kẻ tấn công; đệ quy mở còn bị lợi dụng để khuếch đại tấn công DDoS.",
+      "solution_vi": "1. Giới hạn AXFR chỉ cho máy chủ DNS thứ cấp đã khai báo. 2. Tắt đệ quy (`recursion no`) trên máy chủ DNS công khai. 3. Bật DNSSEC nếu hệ thống cho phép.",
+      "verified": true
+    },
+    "Debian Linux||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "Debian Linux||Patch||esm": {
+      "title_vi": "{product} – Thiếu bản vá bảo mật, một phần yêu cầu gói mở rộng (ESM)",
+      "description_vi": "Hệ điều hành {product} còn thiếu các bản vá bảo mật, trong đó nhiều bản vá chỉ phân phối qua gói mở rộng (Ubuntu Pro/ESM) cho phiên bản LTS đã hết hạn hỗ trợ tiêu chuẩn. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ.",
+      "impact_vi": "Các lỗ hổng đã có bản vá nhưng chưa được áp dụng vẫn có thể bị khai thác để leo thang đặc quyền hoặc thực thi mã từ xa trên máy chủ.",
+      "solution_vi": "1. Chạy `apt update && apt upgrade` để áp dụng các bản vá trong kho tiêu chuẩn. 2. Kích hoạt Ubuntu Pro/ESM để nhận bản vá mở rộng [[(tham chiếu: {usn})]]. 3. Nếu không có ESM, nâng cấp lên phiên bản LTS còn được hỗ trợ.",
+      "verified": true
+    },
+    "Elasticsearch||Patch": {
+      "title_vi": "Elasticsearch – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Elasticsearch đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Elasticsearch lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "FTP||Config": {
+      "title_vi": "Dịch vụ FTP – Cho phép đăng nhập ẩn danh và truyền dữ liệu không mã hóa",
+      "description_vi": "FTP cho phép đăng nhập anonymous và truyền toàn bộ dữ liệu, bao gồm thông tin xác thực, dưới dạng văn bản thuần. Giao thức FTP không có cơ chế mã hóa phiên.",
+      "impact_vi": "Bất kỳ ai truy cập được cổng FTP đều có thể đọc/ghi tệp và bắt được mật khẩu trên đường truyền, dẫn tới lộ lọt dữ liệu và chiếm tài khoản.",
+      "solution_vi": "1. Tắt anonymous login. 2. Chuyển sang SFTP/FTPS và đóng cổng FTP thuần. 3. Giới hạn dải IP được phép kết nối và ghi log phiên truyền.",
+      "verified": true
+    },
+    "FTP||Config||anon": {
+      "title_vi": "Dịch vụ FTP – Cho phép đăng nhập ẩn danh và truyền dữ liệu không mã hóa",
+      "description_vi": "FTP cho phép đăng nhập anonymous và truyền toàn bộ dữ liệu, bao gồm thông tin xác thực, dưới dạng văn bản thuần. Giao thức FTP không có cơ chế mã hóa phiên.",
+      "impact_vi": "Bất kỳ ai truy cập được cổng FTP đều có thể đọc/ghi tệp và bắt được mật khẩu trên đường truyền, dẫn tới lộ lọt dữ liệu và chiếm tài khoản.",
+      "solution_vi": "1. Tắt anonymous login. 2. Chuyển sang SFTP/FTPS và đóng cổng FTP thuần. 3. Giới hạn dải IP được phép kết nối và ghi log phiên truyền.",
+      "verified": true
+    },
+    "FileZilla Client||Patch": {
+      "title_vi": "FileZilla Client – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm FileZilla Client đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp FileZilla Client lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "GNU C Library||Patch": {
+      "title_vi": "GNU C Library – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm GNU C Library đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp GNU C Library lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "GeoServer||Patch": {
+      "title_vi": "GeoServer – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm GeoServer đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp GeoServer lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Google Chrome||Patch": {
+      "title_vi": "Google Chrome – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Google Chrome đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Google Chrome lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "HTTP||Config": {
+      "title_vi": "Dịch vụ HTTP – Cấu hình máy chủ web chưa an toàn",
+      "description_vi": "Máy chủ web còn bật phương thức HTTP nguy hiểm (TRACE/TRACK), hiển thị danh sách thư mục hoặc thiếu các header bảo mật cần thiết (HSTS, X-Content-Type-Options, X-Frame-Options). Cấu hình này làm lộ cấu trúc ứng dụng và thông tin phiên bản.",
+      "impact_vi": "Lộ cấu trúc thư mục và thông tin nội bộ, tạo điều kiện cho Cross-Site Tracing, clickjacking và tấn công XSS. Rủi ro cao với ứng dụng web công khai.",
+      "solution_vi": "1. Tắt phương thức TRACE/TRACK trong cấu hình web server. 2. Tắt directory listing và ẩn thông tin phiên bản trong header. 3. Bổ sung header HSTS, X-Frame-Options, X-Content-Type-Options và Content-Security-Policy.",
+      "verified": true
+    },
+    "HTTP||Config||listing": {
+      "title_vi": "Dịch vụ HTTP – Bật hiển thị danh sách thư mục (Directory Listing)",
+      "description_vi": "Máy chủ web trả về danh sách tệp khi truy cập thư mục không có tệp chỉ mục. Tính năng này thường được bật mặc định trong một số cấu hình Apache/Nginx/IIS.",
+      "impact_vi": "Lộ tệp sao lưu, tệp cấu hình và mã nguồn không được bảo vệ, tạo điều kiện cho kẻ tấn công tìm điểm vào tiếp theo.",
+      "solution_vi": "1. Tắt `Options -Indexes` (Apache) hoặc `autoindex off` (Nginx). 2. Di chuyển tệp nhạy cảm ra ngoài thư mục web. 3. Rà soát quyền truy cập thư mục và bổ sung xác thực nếu cần.",
+      "verified": true
+    },
+    "HTTP||Config||trace": {
+      "title_vi": "Dịch vụ HTTP – Bật phương thức TRACE/TRACK",
+      "description_vi": "Máy chủ web chấp nhận phương thức TRACE (hoặc TRACK của Microsoft IIS). Phương thức này phản hồi nguyên vẹn yêu cầu của client, bao gồm cookie và header xác thực.",
+      "impact_vi": "Hỗ trợ tấn công Cross-Site Tracing (XST) để đánh cắp cookie phiên của người dùng, dẫn tới chiếm tài khoản ứng dụng.",
+      "solution_vi": "1. Tắt TRACE/TRACK trong cấu hình web server (Apache: `TraceEnable Off`). 2. Kiểm tra lại bằng `curl -X TRACE`. 3. Bổ sung header bảo mật và rà soát toàn bộ máy chủ web cùng cấu hình.",
+      "verified": true
+    },
+    "ICMP||Config": {
+      "title_vi": "Giao thức ICMP – Phản hồi yêu cầu timestamp",
+      "description_vi": "Máy chủ trả lời bản tin ICMP timestamp request (type 13) và reply (type 14). Đây là hành vi mặc định của nhiều hệ điều hành nhưng không cần thiết cho hoạt động nghiệp vụ.",
+      "impact_vi": "Lộ thông tin đồng hồ hệ thống và hỗ trợ kỹ thuật fingerprint hệ điều hành. Tác động trực tiếp ở mức thấp, chủ yếu tạo tiền đề cho các bước trinh sát tiếp theo.",
+      "solution_vi": "1. Chặn ICMP type 13/14 tại firewall biên hoặc trên máy chủ (`iptables -A INPUT -p icmp --icmp-type timestamp-request -j DROP`). 2. Với Windows, bổ sung rule chặn ICMP timestamp trong Windows Firewall. 3. Chỉ mở ICMP echo nếu thực sự cần giám sát.",
+      "verified": true
+    },
+    "Java / OpenJDK||Patch": {
+      "title_vi": "Java / OpenJDK – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Java / OpenJDK đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Java / OpenJDK lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Java / OpenJDK||Patch||eol": {
+      "title_vi": "Java / OpenJDK – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "Java / OpenJDK đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "Jinja2||Patch": {
+      "title_vi": "Jinja2 – Thư viện lỗi thời còn tồn tại lỗ hổng đã công bố",
+      "description_vi": "Thư viện Jinja2 được ứng dụng sử dụng đang ở phiên bản cũ, còn tồn tại các lỗ hổng đã được công bố. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ.",
+      "impact_vi": "Lỗ hổng trong thư viện có thể bị khai thác gián tiếp qua ứng dụng gọi đến nó, dẫn tới thực thi mã từ xa hoặc rò rỉ dữ liệu xử lý trong tiến trình.",
+      "solution_vi": "1. Nâng cấp Jinja2 lên bản vá mới nhất. 2. Cập nhật tệp phụ thuộc của ứng dụng và build lại. 3. Kiểm tra lại bằng bộ quét sau khi triển khai.",
+      "verified": true
+    },
+    "Kaspersky Anti-Virus||Specific": {
+      "title_vi": "Kaspersky Anti-Virus – Phiên bản cũ hoặc cấu hình bảo vệ chưa đầy đủ",
+      "description_vi": "Phần mềm diệt virus Kaspersky trên máy chủ đang ở phiên bản cũ hoặc thiếu cấu hình bảo vệ theo khuyến nghị của nhà sản xuất. Bộ quét ghi nhận phát hiện thuộc nhóm này trên {n_hosts} máy chủ.",
+      "impact_vi": "Giảm khả năng phát hiện và ngăn chặn mã độc, khiến máy chủ dễ bị nhiễm mã hóa tống tiền hoặc backdoor.",
+      "solution_vi": "1. Cập nhật phần mềm lên bản mới nhất. 2. Bật bảo vệ thời gian thực và cập nhật cơ sở dữ liệu nhận diện. 3. Rà soát ngoại lệ quét để tránh bỏ sót thư mục quan trọng.",
+      "verified": true
+    },
+    "Kibana||Patch": {
+      "title_vi": "Kibana – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Kibana đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Kibana lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "LDAP||Config": {
+      "title_vi": "Dịch vụ LDAP – Cho phép truy vấn ẩn danh và truyền dữ liệu không mã hóa",
+      "description_vi": "LDAP chấp nhận bind ẩn danh và/hoặc truyền dữ liệu qua cổng 389 không mã hóa. Thông tin người dùng, nhóm và cấu trúc thư mục có thể bị đọc bởi người không có quyền.",
+      "impact_vi": "Lộ danh sách tài khoản và cấu trúc tổ chức, tạo điều kiện cho tấn công dò mật khẩu và leo thang đặc quyền trong miền.",
+      "solution_vi": "1. Tắt anonymous bind. 2. Bắt buộc LDAPS (636) hoặc StartTLS. 3. Giới hạn quyền đọc của tài khoản dịch vụ theo nguyên tắc tối thiểu.",
+      "verified": true
+    },
+    "Linux Kernel||Patch": {
+      "title_vi": "Linux Kernel – Nhân hệ điều hành lỗi thời còn lỗ hổng leo thang đặc quyền",
+      "description_vi": "Nhân Linux trên máy chủ chưa được cập nhật lên bản vá mới nhất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, gồm các lỗ hổng cục bộ cho phép leo thang đặc quyền hoặc gây từ chối dịch vụ.",
+      "impact_vi": "Người dùng có quyền thấp trên máy chủ có thể khai thác để giành quyền root; một số lỗ hổng còn gây treo hoặc khởi động lại hệ thống ngoài kế hoạch.",
+      "solution_vi": "1. Cập nhật gói nhân qua trình quản lý gói của bản phân phối. 2. Khởi động lại vào nhân mới trong cửa sổ bảo trì. 3. Xác nhận phiên bản bằng `uname -r` sau khi khởi động lại.",
+      "verified": true
+    },
+    "MDNS||Specific": {
+      "title_vi": "Giao thức mDNS – Dịch vụ phát hiện mạng cục bộ bị lộ ngoài phạm vi cần thiết",
+      "description_vi": "Máy chủ phản hồi truy vấn mDNS (UDP 5353), cho phép thiết bị trong cùng miền quảng bá phát hiện tên, địa chỉ và dịch vụ đang chạy. Tính năng này thường không cần thiết trên máy chủ.",
+      "impact_vi": "Lộ thông tin tài nguyên và dịch vụ nội bộ, hỗ trợ kẻ tấn công lập bản đồ hệ thống. Tác động trực tiếp ở mức thấp nhưng làm tăng bề mặt trinh sát.",
+      "solution_vi": "1. Tắt dịch vụ mDNS/avahi trên máy chủ nếu không sử dụng. 2. Chặn UDP 5353 tại firewall giữa các vùng mạng. 3. Rà soát lại các dịch vụ quảng bá không cần thiết.",
+      "verified": true
+    },
+    "Microsoft .NET Framework||Patch": {
+      "title_vi": "Microsoft .NET Framework – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft .NET Framework đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft .NET Framework lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft Edge||Patch": {
+      "title_vi": "Microsoft Edge – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft Edge đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft Edge lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft Exchange Server||Patch": {
+      "title_vi": "Microsoft Exchange Server – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft Exchange Server đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft Exchange Server lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft Host Integration Server||Patch": {
+      "title_vi": "Microsoft Host Integration Server – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft Host Integration Server đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft Host Integration Server lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft IIS||Patch": {
+      "title_vi": "Microsoft IIS – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft IIS đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft IIS lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft Internet Explorer||Patch": {
+      "title_vi": "Microsoft Internet Explorer – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft Internet Explorer đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft Internet Explorer lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft Office||Patch": {
+      "title_vi": "Microsoft Office – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft Office đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft Office lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft SQL Server Management Studio||Patch": {
+      "title_vi": "Microsoft SQL Server Management Studio – Phiên bản lỗi thời còn lỗ hổng đã công bố",
+      "description_vi": "Công cụ Microsoft SQL Server Management Studio (SSMS) trên máy chủ chưa được cập nhật lên bản phát hành mới nhất. Bộ quét ghi nhận 2 phát hiện trên 2 máy chủ, thuộc nhóm lỗ hổng đã được Microsoft vá trong bản SSMS mới hơn.",
+      "impact_vi": "Công cụ quản trị cơ sở dữ liệu lỗi thời có thể bị khai thác khi mở tệp hoặc kết nối tới nguồn không tin cậy, dẫn tới thực thi mã trên máy trạm quản trị và lộ thông tin đăng nhập cơ sở dữ liệu.",
+      "solution_vi": "1. Nâng cấp SSMS lên phiên bản mới nhất từ trang tải chính thức của Microsoft. 2. Gỡ các bản SSMS cũ song song nếu không còn sử dụng. 3. Rà soát lại quyền tài khoản dùng để kết nối cơ sở dữ liệu từ máy chủ này.",
+      "verified": true,
+      "learned_at": "2026-12-05T13:47:00"
+    },
+    "Microsoft SQL Server||Patch": {
+      "title_vi": "Microsoft SQL Server – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft SQL Server đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft SQL Server lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft SharePoint||Patch": {
+      "title_vi": "Microsoft SharePoint – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft SharePoint đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft SharePoint lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft Silverlight||Patch": {
+      "title_vi": "Microsoft Silverlight – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft Silverlight đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft Silverlight lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft Visual Studio Tools For Applications||Patch": {
+      "title_vi": "Microsoft Visual Studio Tools for Applications – Phiên bản lỗi thời tồn tại lỗ hổng leo thang đặc quyền",
+      "description_vi": "Thành phần Microsoft Visual Studio Tools for Applications (VSTA) cài trên máy chủ đang ở phiên bản cũ hơn bản phát hành được hỗ trợ. Bộ quét ghi nhận 2 phát hiện trên 2 máy chủ, gồm lỗ hổng leo thang đặc quyền đã được Microsoft công bố và vá ở bản cập nhật mới hơn.",
+      "impact_vi": "Người dùng cục bộ có quyền thấp có thể khai thác để chạy mã với đặc quyền cao hơn, từ đó chiếm quyền quản trị máy chủ nếu tài khoản dịch vụ đang chạy bằng quyền SYSTEM.",
+      "solution_vi": "1. Cài bản cập nhật Microsoft Visual Studio Tools for Applications mới nhất qua Windows Update hoặc bộ cài chính thức. 2. Gỡ thành phần VSTA nếu không có ứng dụng nào sử dụng. 3. Quét lại để xác nhận phiên bản đã được nâng cấp.",
+      "verified": true,
+      "learned_at": "2026-12-05T13:47:00"
+    },
+    "Microsoft Visual Studio||Patch": {
+      "title_vi": "Microsoft Visual Studio – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft Visual Studio đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft Visual Studio lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft Windows Server||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "Microsoft Windows Server||Patch||eol": {
+      "title_vi": "Microsoft Windows Server – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "Microsoft Windows Server đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft Windows Terminal Services Using RDP||Specific": {
+      "title_vi": "Dịch vụ RDP – Cấu hình Terminal Services chưa được gia cố",
+      "description_vi": "Cấu hình Terminal Services/RDP trên máy chủ chưa áp dụng đầy đủ các thiết lập gia cố: chưa giới hạn thời gian phiên, chưa khóa tài khoản khi đăng nhập sai và chưa tắt các tính năng không cần thiết.",
+      "impact_vi": "Tăng khả năng bị dò mật khẩu thành công và duy trì phiên trái phép trên máy chủ, dẫn tới chiếm quyền điều khiển từ xa.",
+      "solution_vi": "1. Áp dụng baseline RDP: bật NLA, giới hạn thời gian phiên, khóa tài khoản sau số lần đăng nhập sai. 2. Chỉ cho phép RDP từ jump host/VPN. 3. Ghi log và giám sát sự kiện đăng nhập RDP.",
+      "verified": true
+    },
+    "Microsoft Windows||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "Microsoft Windows||Patch||eol": {
+      "title_vi": "Microsoft Windows – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "Microsoft Windows đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "Microsoft XML Core Services||Patch": {
+      "title_vi": "Microsoft XML Core Services – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Microsoft XML Core Services đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Microsoft XML Core Services lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Mozilla Firefox||Patch": {
+      "title_vi": "Mozilla Firefox – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Mozilla Firefox đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Mozilla Firefox lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "MySQL||Patch": {
+      "title_vi": "MySQL – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm MySQL đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp MySQL lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "MySQL||Patch||eol": {
+      "title_vi": "MySQL – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "MySQL đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "NTP||Config": {
+      "title_vi": "Dịch vụ NTP – Cho phép truy vấn giám sát và thiếu xác thực",
+      "description_vi": "Dịch vụ NTP trả lời lệnh monlist/readvar cho mọi nguồn và không dùng khóa xác thực. Đây là cấu hình mặc định của nhiều bản NTPd cũ.",
+      "impact_vi": "Bị lợi dụng để khuếch đại tấn công DDoS (monlist) và cho phép kẻ tấn công làm sai lệch đồng hồ hệ thống, ảnh hưởng tới log và xác thực.",
+      "solution_vi": "1. Nâng cấp NTPd lên bản đã vô hiệu hóa monlist hoặc thêm `disable monitor`. 2. Cấu hình `restrict` chỉ cho phép dải mạng nội bộ. 3. Bật xác thực khóa đối xứng giữa máy chủ và client.",
+      "verified": true
+    },
+    "Nginx||Patch": {
+      "title_vi": "Nginx – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Nginx đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Nginx lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Nginx||Patch||eol": {
+      "title_vi": "Nginx – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "Nginx đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "Node.js||Patch": {
+      "title_vi": "Node.js – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Node.js đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Node.js lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Notepad++||Patch": {
+      "title_vi": "Notepad++ – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Notepad++ đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Notepad++ lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "OpenSSH||Patch": {
+      "title_vi": "OpenSSH – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm OpenSSH đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp OpenSSH lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "OpenSSH||Patch||eol": {
+      "title_vi": "OpenSSH – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "OpenSSH đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "OpenSSL||Patch": {
+      "title_vi": "OpenSSL – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm OpenSSL đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp OpenSSL lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Oracle Database Server||Patch": {
+      "title_vi": "Oracle Database Server – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Oracle Database Server đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Oracle Database Server lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Oracle Linux||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "PATH Environment Variable||Config": {
+      "title_vi": "Biến môi trường PATH – Chứa thư mục có quyền ghi cho người dùng thường",
+      "description_vi": "Biến PATH của hệ thống hoặc tài khoản dịch vụ có chứa thư mục mà người dùng không đặc quyền có thể ghi. Khi tiến trình gọi lệnh không dùng đường dẫn tuyệt đối, hệ điều hành sẽ ưu tiên tệp trong thư mục đó.",
+      "impact_vi": "Kẻ tấn công cục bộ có thể đặt tệp cùng tên để chèn lệnh, chạy với quyền của tiến trình gọi (có thể là SYSTEM hoặc root).",
+      "solution_vi": "1. Loại bỏ thư mục ghi được của người dùng thường khỏi PATH hệ thống. 2. Siết ACL trên các thư mục còn lại trong PATH. 3. Dùng đường dẫn tuyệt đối trong script và dịch vụ.",
+      "verified": true
+    },
+    "PHP||Patch": {
+      "title_vi": "PHP – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm PHP đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp PHP lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "PHP||Patch||eol": {
+      "title_vi": "PHP – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "PHP đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "PostgreSQL||Patch": {
+      "title_vi": "PostgreSQL – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm PostgreSQL đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp PostgreSQL lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "PostgreSQL||Patch||eol": {
+      "title_vi": "PostgreSQL – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "PostgreSQL đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "Pycryptodome||Patch": {
+      "title_vi": "Pycryptodome – Thư viện lỗi thời còn tồn tại lỗ hổng đã công bố",
+      "description_vi": "Thư viện Pycryptodome được ứng dụng sử dụng đang ở phiên bản cũ, còn tồn tại các lỗ hổng đã được công bố. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ.",
+      "impact_vi": "Lỗ hổng trong thư viện có thể bị khai thác gián tiếp qua ứng dụng gọi đến nó, dẫn tới thực thi mã từ xa hoặc rò rỉ dữ liệu xử lý trong tiến trình.",
+      "solution_vi": "1. Nâng cấp Pycryptodome lên bản vá mới nhất. 2. Cập nhật tệp phụ thuộc của ứng dụng và build lại. 3. Kiểm tra lại bằng bộ quét sau khi triển khai.",
+      "verified": true
+    },
+    "Python||Patch": {
+      "title_vi": "Python – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Python đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Python lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Python||Patch||eol": {
+      "title_vi": "Python – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "Python đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "RDP||Config": {
+      "title_vi": "Dịch vụ RDP – Chưa bật Network Level Authentication và mã hóa yếu",
+      "description_vi": "Dịch vụ Remote Desktop chưa yêu cầu Network Level Authentication (NLA) và/hoặc dùng mức mã hóa thấp. Phiên đăng nhập được thiết lập trước khi xác thực, tạo điều kiện cho tấn công dò mật khẩu và khai thác lỗ hổng tiền xác thực.",
+      "impact_vi": "Kẻ tấn công có thể brute-force hoặc khai thác lỗ hổng tiền xác thực để chiếm phiên làm việc từ xa, dẫn tới chiếm quyền điều khiển máy chủ.",
+      "solution_vi": "1. Bật `Require user authentication for remote connections by using Network Level Authentication` qua GPO. 2. Đặt mức mã hóa RDP ở High. 3. Giới hạn RDP qua VPN/jump host và bật khóa tài khoản khi đăng nhập sai nhiều lần.",
+      "verified": true
+    },
+    "Red Hat||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "Redis||Config": {
+      "title_vi": "Redis – Chưa bật xác thực và cho phép truy cập từ mọi địa chỉ",
+      "description_vi": "Redis đang lắng nghe trên mọi giao diện mạng và không yêu cầu mật khẩu, hoặc dùng mật khẩu yếu. Cấu hình mặc định này cho phép bất kỳ ai kết nối được cổng 6379 đều đọc/ghi toàn bộ dữ liệu.",
+      "impact_vi": "Kẻ tấn công có thể đọc dữ liệu trong bộ nhớ đệm, ghi khóa độc hại và trong nhiều trường hợp ghi tệp để thực thi mã từ xa trên máy chủ.",
+      "solution_vi": "1. Đặt `requirepass` mạnh và bật ACL cho từng ứng dụng. 2. Đặt `bind 127.0.0.1` hoặc dải IP nội bộ. 3. Tắt lệnh nguy hiểm (CONFIG, MODULE) và chạy Redis bằng tài khoản không đặc quyền.",
+      "verified": true
+    },
+    "Rocky Linux||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "SMB||Config": {
+      "title_vi": "Dịch vụ SMB – Chưa bật ký xác thực gói tin (SMB Signing)",
+      "description_vi": "Máy chủ chưa yêu cầu ký SMB (SMB Signing) nên các gói tin SMB không được xác thực tính toàn vẹn. Kẻ tấn công trong cùng vùng mạng có thể chèn hoặc sửa gói tin trong phiên SMB.",
+      "impact_vi": "Cho phép tấn công NTLM Relay, chiếm quyền tài khoản dịch vụ và di chuyển ngang trong hệ thống nội bộ. Rủi ro đặc biệt nghiêm trọng ở vùng mạng LAN dùng chung.",
+      "solution_vi": "1. Bật chính sách `Microsoft network server: Digitally sign communications (always)` và chính sách tương ứng phía client qua GPO. 2. Với Samba, đặt `server signing = mandatory` trong smb.conf. 3. Rà soát lại sau khi áp dụng.",
+      "verified": true
+    },
+    "SMB||Config||smbv1": {
+      "title_vi": "Dịch vụ SMB – Còn hỗ trợ giao thức SMBv1 lỗi thời",
+      "description_vi": "Máy chủ vẫn chấp nhận giao thức SMBv1, phiên bản không còn được Microsoft hỗ trợ và từng là nguồn gốc của các chiến dịch khai thác quy mô lớn (WannaCry, EternalBlue).",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng SMBv1 để thực thi mã từ xa với quyền SYSTEM, lây lan sang toàn bộ máy trong cùng miền.",
+      "solution_vi": "1. Tắt tính năng SMBv1 trên máy chủ và client. 2. Rà soát thiết bị cũ chỉ hỗ trợ SMBv1 để có kế hoạch thay thế. 3. Chặn cổng 445/139 tại biên mạng.",
+      "verified": true
+    },
+    "SMTP||Config": {
+      "title_vi": "Dịch vụ SMTP – Cấu hình chuyển tiếp thư mở (Open Relay)",
+      "description_vi": "Máy chủ SMTP chấp nhận chuyển tiếp thư từ miền bên ngoài tới miền bên ngoài mà không yêu cầu xác thực. Đây là cấu hình mặc định nguy hiểm của nhiều MTA.",
+      "impact_vi": "Bị lợi dụng làm bàn đạp phát tán thư rác và phishing, khiến địa chỉ IP của đơn vị bị đưa vào blacklist và ảnh hưởng uy tín thương hiệu.",
+      "solution_vi": "1. Yêu cầu xác thực SMTP-AUTH cho mọi phiên gửi thư. 2. Giới hạn relay theo miền nội bộ và dải IP tin cậy. 3. Bật SPF, DKIM, DMARC cho miền gửi thư.",
+      "verified": true
+    },
+    "SMTP||Config||relay": {
+      "title_vi": "Dịch vụ SMTP – Cấu hình chuyển tiếp thư mở (Open Relay)",
+      "description_vi": "Máy chủ SMTP chấp nhận chuyển tiếp thư từ miền bên ngoài tới miền bên ngoài mà không yêu cầu xác thực. Đây là cấu hình mặc định nguy hiểm của nhiều MTA.",
+      "impact_vi": "Bị lợi dụng làm bàn đạp phát tán thư rác và phishing, khiến địa chỉ IP của đơn vị bị đưa vào blacklist và ảnh hưởng uy tín thương hiệu.",
+      "solution_vi": "1. Yêu cầu xác thực SMTP-AUTH cho mọi phiên gửi thư. 2. Giới hạn relay theo miền nội bộ và dải IP tin cậy. 3. Bật SPF, DKIM, DMARC cho miền gửi thư.",
+      "verified": true
+    },
+    "SNMP||Config": {
+      "title_vi": "Dịch vụ SNMP – Dùng community string mặc định hoặc yếu",
+      "description_vi": "SNMP đang dùng community string mặc định (public/private) hoặc chuỗi dễ đoán, đồng thời có thể đang chạy phiên bản SNMPv1/v2c không mã hóa. Thông tin quản trị thiết bị vì vậy có thể bị đọc bởi bất kỳ ai trong vùng mạng.",
+      "impact_vi": "Kẻ tấn công có thể đọc toàn bộ cấu hình thiết bị, liệt kê tài nguyên và đôi khi ghi thay đổi cấu hình, dẫn tới lộ lọt thông tin và gián đoạn dịch vụ.",
+      "solution_vi": "1. Chuyển sang SNMPv3 với xác thực (authPriv) và mã hóa. 2. Thay community string mặc định bằng chuỗi mạnh, duy nhất cho từng thiết bị. 3. Giới hạn ACL chỉ cho phép máy chủ giám sát truy vấn SNMP.",
+      "verified": true
+    },
+    "SSH||Config": {
+      "title_vi": "Dịch vụ SSH – Cấu hình thuật toán mã hóa và trao đổi khóa yếu",
+      "description_vi": "SSH đang cho phép các thuật toán yếu như arcfour, 3des-cbc, hmac-md5 hoặc diffie-hellman-group1-sha1. Những thuật toán này không còn đáp ứng yêu cầu bảo mật hiện hành và có thể bị phân tích offline.",
+      "impact_vi": "Kẻ tấn công có thể bắt phiên SSH và bẻ khóa để chiếm quyền quản trị máy chủ, từ đó kiểm soát toàn bộ dữ liệu và cấu hình hệ thống.",
+      "solution_vi": "1. Chỉnh `/etc/ssh/sshd_config` với các giá trị Ciphers, MACs, KexAlgorithms chỉ gồm thuật toán mạnh. 2. Khởi động lại sshd. 3. Kiểm tra lại bằng `ssh -Q cipher` và bộ quét.",
+      "verified": true
+    },
+    "SUSE Linux||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "Samba||Patch": {
+      "title_vi": "Samba – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm Samba đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp Samba lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Spring Security||Patch": {
+      "title_vi": "Spring Security – Thư viện lỗi thời còn tồn tại lỗ hổng đã công bố",
+      "description_vi": "Thư viện Spring Security được ứng dụng sử dụng đang ở phiên bản cũ, còn tồn tại các lỗ hổng đã được công bố. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ.",
+      "impact_vi": "Lỗ hổng trong thư viện có thể bị khai thác gián tiếp qua ứng dụng gọi đến nó, dẫn tới thực thi mã từ xa hoặc rò rỉ dữ liệu xử lý trong tiến trình.",
+      "solution_vi": "1. Nâng cấp Spring Security lên bản vá mới nhất. 2. Cập nhật tệp phụ thuộc của ứng dụng và build lại. 3. Kiểm tra lại bằng bộ quét sau khi triển khai.",
+      "verified": true
+    },
+    "TLS/SSL||Config": {
+      "title_vi": "Giao thức TLS/SSL – Hỗ trợ phiên bản cũ (TLS 1.0/1.1) và thuật toán mã hóa yếu",
+      "description_vi": "Dịch vụ TLS/SSL trên máy chủ vẫn chấp nhận giao thức đã lỗi thời (SSLv2/SSLv3, TLS 1.0/1.1) và/hoặc bộ mã hóa yếu (RC4, 3DES, EXPORT). Các giao thức này không còn được nhà sản xuất và chuẩn PCI DSS chấp nhận. Cấu hình hiện tại cho phép hạ cấp phiên truyền trong quá trình bắt tay.",
+      "impact_vi": "Kẻ tấn công đứng giữa có thể hạ cấp và giải mã phiên truyền (MITM), đánh cắp thông tin xác thực và dữ liệu nghiệp vụ. Mức độ rủi ro cao nhất với dịch vụ công khai ở vùng DMZ.",
+      "solution_vi": "1. Vô hiệu hóa SSLv2/SSLv3, TLS 1.0 và TLS 1.1; chỉ cho phép TLS 1.2 trở lên. 2. Loại bỏ bộ mã hóa yếu (RC4, 3DES, NULL, EXPORT), ưu tiên ECDHE kèm AES-GCM. 3. Khởi động lại dịch vụ và quét lại để xác nhận.",
+      "verified": true
+    },
+    "TLS/SSL||Config||cert": {
+      "title_vi": "Chứng chỉ TLS/SSL – Chứng chỉ tự ký, hết hạn hoặc không tin cậy",
+      "description_vi": "Chứng chỉ đang dùng là chứng chỉ tự ký, đã hết hạn hoặc không có chuỗi tin cậy tới CA công khai. Trình duyệt và ứng dụng client sẽ cảnh báo và người dùng có xu hướng bỏ qua cảnh báo.",
+      "impact_vi": "Tạo điều kiện cho tấn công MITM vì người dùng quen với việc chấp nhận cảnh báo chứng chỉ; đồng thời làm gián đoạn các kết nối yêu cầu xác thực chứng chỉ nghiêm ngặt.",
+      "solution_vi": "1. Thay bằng chứng chỉ do CA tin cậy cấp, đúng tên miền. 2. Thiết lập quy trình gia hạn trước khi hết hạn ít nhất 30 ngày. 3. Cấu hình chuỗi chứng chỉ trung gian đầy đủ trên máy chủ.",
+      "verified": true
+    },
+    "TLS/SSL||Config||hsts": {
+      "title_vi": "Giao thức HTTPS – Thiếu header Strict-Transport-Security (HSTS)",
+      "description_vi": "Máy chủ HTTPS không trả về header HSTS, nên trình duyệt không ghi nhớ việc chỉ dùng HTTPS cho tên miền này. Lần truy cập đầu tiên vẫn có thể đi qua HTTP và bị chặn bắt.",
+      "impact_vi": "Kẻ tấn công trong cùng mạng có thể hạ cấp kết nối xuống HTTP để đánh cắp cookie phiên và thông tin đăng nhập.",
+      "solution_vi": "1. Thêm header `Strict-Transport-Security: max-age=31536000; includeSubDomains`. 2. Chuyển hướng toàn bộ HTTP sang HTTPS. 3. Chỉ bật `preload` sau khi đã kiểm tra đầy đủ các tên miền con.",
+      "verified": true
+    },
+    "TLS/SSL||Config||sweet32": {
+      "title_vi": "Giao thức TLS/SSL – Dùng mã hóa khối 64-bit dễ bị tấn công SWEET32",
+      "description_vi": "Dịch vụ TLS/SSL chấp nhận bộ mã hóa dùng khối 64-bit (3DES, Blowfish, IDEA). Với khối nhỏ, kẻ tấn công thu thập đủ lượng bản mã có thể khôi phục dữ liệu phiên theo phương pháp SWEET32.",
+      "impact_vi": "Dữ liệu phiên truyền có thể bị giải mã trong các phiên kéo dài, làm lộ thông tin xác thực hoặc dữ liệu nghiệp vụ.",
+      "solution_vi": "1. Loại bỏ toàn bộ bộ mã hóa khối 64-bit (3DES, DES, IDEA, Blowfish) khỏi cấu hình TLS. 2. Chỉ giữ AES-128/256-GCM hoặc ChaCha20-Poly1305. 3. Quét lại để xác nhận.",
+      "verified": true
+    },
+    "Ubuntu Linux||Patch": {
+      "title_vi": "{product} – Thiếu các bản vá bảo mật định kỳ",
+      "description_vi": "Hệ điều hành {product} chưa được cập nhật đầy đủ các bản vá bảo mật do nhà sản xuất phát hành. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, tập trung ở các lỗ hổng đã được công bố công khai. Việc trì hoãn vá lỗi tạo khoảng trống khai thác kéo dài, đặc biệt với các lỗ hổng đã có mã khai thác.",
+      "impact_vi": "Kẻ tấn công có thể khai thác lỗ hổng đã công bố để leo thang đặc quyền hoặc thực thi mã từ xa, chiếm quyền điều khiển máy chủ và mở rộng sang các hệ thống khác trong cùng vùng mạng.",
+      "solution_vi": "1. Cài đặt đầy đủ bản vá tích lũy mới nhất [[(tham chiếu: {kb})]] theo quy trình vá của đơn vị. 2. Khởi động lại máy chủ trong khung thời gian đã thống nhất. 3. Duy trì chu kỳ rà soát và vá bảo mật định kỳ hàng tháng.",
+      "verified": true
+    },
+    "Ubuntu Linux||Patch||eol": {
+      "title_vi": "Ubuntu Linux – Phiên bản đã hết vòng đời hỗ trợ (EoL) và tồn tại nhiều lỗ hổng",
+      "description_vi": "Ubuntu Linux đang chạy phiên bản đã hết vòng đời hỗ trợ (EoL), không còn nhận bản vá bảo mật từ nhà sản xuất. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, trong đó nhiều lỗ hổng không có bản vá cho nhánh phiên bản này.",
+      "impact_vi": "Mọi lỗ hổng mới phát sinh sẽ không được khắc phục, khiến máy chủ duy trì trạng thái dễ bị khai thác lâu dài; rủi ro chiếm quyền điều khiển và gián đoạn dịch vụ tăng theo thời gian.",
+      "solution_vi": "1. Lập kế hoạch nâng cấp lên phiên bản còn được hỗ trợ. 2. Trong thời gian chờ, cô lập máy chủ sau firewall, hạn chế tối đa cổng/dịch vụ công khai. 3. Ghi nhận rủi ro chấp nhận (risk acceptance) nếu chưa thể nâng cấp.",
+      "verified": true
+    },
+    "Ubuntu Linux||Patch||esm": {
+      "title_vi": "{product} – Thiếu bản vá bảo mật, một phần yêu cầu gói mở rộng (ESM)",
+      "description_vi": "Hệ điều hành {product} còn thiếu các bản vá bảo mật, trong đó nhiều bản vá chỉ phân phối qua gói mở rộng (Ubuntu Pro/ESM) cho phiên bản LTS đã hết hạn hỗ trợ tiêu chuẩn. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ.",
+      "impact_vi": "Các lỗ hổng đã có bản vá nhưng chưa được áp dụng vẫn có thể bị khai thác để leo thang đặc quyền hoặc thực thi mã từ xa trên máy chủ.",
+      "solution_vi": "1. Chạy `apt update && apt upgrade` để áp dụng các bản vá trong kho tiêu chuẩn. 2. Kích hoạt Ubuntu Pro/ESM để nhận bản vá mở rộng [[(tham chiếu: {usn})]]. 3. Nếu không có ESM, nâng cấp lên phiên bản LTS còn được hỗ trợ.",
+      "verified": true
+    },
+    "Unquoted Service Path||Config": {
+      "title_vi": "Dịch vụ Windows – Đường dẫn tệp thực thi không đặt trong dấu nháy (Unquoted Service Path)",
+      "description_vi": "Một số dịch vụ Windows đăng ký đường dẫn thực thi chứa khoảng trắng nhưng không đặt trong dấu nháy. Windows sẽ lần lượt thử các đường dẫn rút gọn trước khi tới tệp thật.",
+      "impact_vi": "Người dùng có quyền ghi vào thư mục trung gian có thể đặt tệp thực thi cùng tên để được chạy với quyền SYSTEM, dẫn tới leo thang đặc quyền cục bộ.",
+      "solution_vi": "1. Sửa ImagePath của dịch vụ, bao toàn bộ đường dẫn trong dấu nháy kép. 2. Rà soát quyền ghi trên các thư mục nằm trong đường dẫn dịch vụ. 3. Khởi động lại dịch vụ và kiểm tra lại.",
+      "verified": true
+    },
+    "VMware Tools||Patch": {
+      "title_vi": "VMware Tools – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm VMware Tools đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp VMware Tools lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "WSO2 Identity Server||Patch": {
+      "title_vi": "WSO2 Identity Server – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm WSO2 Identity Server đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp WSO2 Identity Server lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "WinRAR||Patch": {
+      "title_vi": "WinRAR – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm WinRAR đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp WinRAR lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "Windows Update||Specific": {
+      "title_vi": "Hệ điều hành Windows – Yêu cầu khởi động lại để hoàn tất cập nhật bảo mật",
+      "description_vi": "Máy chủ đang ở trạng thái chờ khởi động lại để hoàn tất cài đặt bản vá. Một số bản vá chỉ có hiệu lực sau khi tiến trình khởi động lại hoàn tất.",
+      "impact_vi": "Các lỗ hổng đã được vá vẫn có thể khai thác cho tới khi máy chủ khởi động lại, kéo dài cửa sổ rủi ro ngoài kế hoạch.",
+      "solution_vi": "1. Lên lịch khởi động lại trong cửa sổ bảo trì gần nhất. 2. Xác nhận không còn bản vá chờ sau khi khởi động lại. 3. Bổ sung bước kiểm tra trạng thái reboot vào quy trình vá.",
+      "verified": true
+    },
+    "curl||Patch": {
+      "title_vi": "curl – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm curl đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp curl lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    },
+    "dnspython||Patch": {
+      "title_vi": "dnspython – Thư viện lỗi thời còn tồn tại lỗ hổng đã công bố",
+      "description_vi": "Thư viện dnspython được ứng dụng sử dụng đang ở phiên bản cũ, còn tồn tại các lỗ hổng đã được công bố. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ.",
+      "impact_vi": "Lỗ hổng trong thư viện có thể bị khai thác gián tiếp qua ứng dụng gọi đến nó, dẫn tới thực thi mã từ xa hoặc rò rỉ dữ liệu xử lý trong tiến trình.",
+      "solution_vi": "1. Nâng cấp dnspython lên bản vá mới nhất. 2. Cập nhật tệp phụ thuộc của ứng dụng và build lại. 3. Kiểm tra lại bằng bộ quét sau khi triển khai.",
+      "verified": true
+    },
+    "jQuery||Patch": {
+      "title_vi": "jQuery – Phiên bản lỗi thời chứa nhiều lỗ hổng bảo mật",
+      "description_vi": "Phần mềm jQuery đang dùng phiên bản cũ hơn bản phát hành được nhà sản xuất hỗ trợ. Bộ quét ghi nhận {n_vulns} phát hiện trên {n_hosts} máy chủ, bao gồm các lỗ hổng đã được công bố và vá ở phiên bản mới hơn.",
+      "impact_vi": "Lỗ hổng trong thành phần cài đặt sẵn có thể bị khai thác để thực thi mã từ xa, đọc dữ liệu nhạy cảm hoặc làm gián đoạn dịch vụ do phần mềm cung cấp.",
+      "solution_vi": "1. Nâng cấp jQuery lên phiên bản mới nhất còn được hỗ trợ. 2. Sao lưu cấu hình và dữ liệu trước khi nâng cấp, kiểm thử trên môi trường staging. 3. Gỡ bỏ thành phần không còn sử dụng nếu không thể nâng cấp.",
+      "verified": true
+    }
+  }
+}

@@ -479,6 +479,9 @@ def apply_va_edits(ctx: dict, va_paths: list[Path] | Path) -> list[str]:
                     cur["impact"] = e["impact"]
                 elif e["impact"] not in cur["impact"]:
                     cur["impact"] += f" [{host_tag}] {e['impact']}" if host_tag else f"; {e['impact']}"
+            for field in ("title", "solutions"):
+                if e.get(field) and not cur.get(field):
+                    cur[field] = e[field]
             if host_tag:
                 cur.setdefault("_tags", []).append(host_tag)
 
@@ -488,6 +491,10 @@ def apply_va_edits(ctx: dict, va_paths: list[Path] | Path) -> list[str]:
             continue
         if e.get("impact"):
             g["impact"] = e["impact"]
+        if e.get("title"):
+            g["title"] = e["title"]
+        if e.get("solutions"):
+            g["solutions"] = e["solutions"]
         if e.get("score") is not None:
             g["cvss_max"] = e["score"]
         if e.get("exposure"):
@@ -504,6 +511,44 @@ def apply_va_edits(ctx: dict, va_paths: list[Path] | Path) -> list[str]:
     if missing:
         warn.append(f"{len(missing)} nhóm chưa nhập 'Ảnh hưởng' — để trống + highlight vàng.")
     return warn
+
+
+def apply_va_groups_vi(ctx: dict, system_dir: Path) -> int:
+    """Nạp `va_groups_vi.json` (do skill ncs-va-grouper sinh) vào ctx["groups"].
+
+    File này chứa title/description/impact/solutions tiếng Việt đã chuẩn hoá — ưu
+    tiên hơn giá trị đọc từ Excel vì đã qua bước gộp nhóm & kiểm định.
+    """
+    import json
+
+    def _candidates(root: Path) -> list[Path]:
+        """va_groups_vi.json có thể nằm ngay system_dir hoặc trong <system_dir>/xlsx."""
+        found = [root / "va_groups_vi.json"]
+        found += sorted(root.glob("*/va_groups_vi.json"))
+        found += sorted(root.glob("*/*/va_groups_vi.json"))
+        return [p for p in found if p.exists()]
+
+    paths = _candidates(Path(system_dir))
+    if not paths:
+        return 0
+    path = max(paths, key=lambda p: p.stat().st_mtime)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"  [WARN] {path.name} lỗi: {exc}")
+        return 0
+    groups = data.get("groups") or {}
+    n = 0
+    for g in ctx.get("groups") or []:
+        rec = groups.get(g.get("code"))
+        if not rec:
+            continue
+        for field in ("title", "description", "impact", "solutions"):
+            value = (rec.get(field) or "").strip()
+            if value:
+                g[field] = value
+        n += 1
+    return n
 
 
 def _host_tag_from_path(path: Path) -> str:

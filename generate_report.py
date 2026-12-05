@@ -158,6 +158,10 @@ def main(argv: list[str] | None = None) -> int:
         for w in pipeline.apply_va_edits(ctx, vas):
             print(f"  [WARN] {w}")
 
+        n_vi = pipeline.apply_va_groups_vi(ctx, sys_dir)
+        if n_vi:
+            print(f"  [OK] nạp {n_vi} nhóm tiếng Việt từ va_groups_vi.json")
+
         if not args.no_audit_read:
             n = _apply_audit_edits(ctx, sys_dir)
             if n:

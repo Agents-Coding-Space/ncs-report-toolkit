@@ -36,7 +36,7 @@ def _num(val):
 
 
 def read(path: str | Path) -> dict:
-    """Trả {code: {impact, score, exposure, risk, report, priority}} + danh sách WARN."""
+    """Trả {code: {title, solutions, impact, score, exposure, risk, report, priority}} + WARN."""
     path = Path(path)
     res: dict[str, dict] = {}
     warn: list[str] = []
@@ -53,6 +53,8 @@ def read(path: str | Path) -> dict:
     ws = wb_cached[name]
     hdr = _header_map(ws)
     c_code = hdr.get("Mã nhóm")
+    c_title = hdr.get("Nguyên nhân gốc")
+    c_sol = hdr.get("Khuyến nghị khắc phục")
     c_impact = hdr.get("Ảnh hưởng")
     c_score = hdr.get("Điểm CVSS TB (tính lại)") or hdr.get("Điểm CVSS TB")
     c_exp = hdr.get("Exposure (tổng hợp)") or hdr.get("Exposure (tính lại)")
@@ -71,6 +73,10 @@ def read(path: str | Path) -> dict:
             continue
         last = r
         rec = {
+            "title": (str(ws.cell(r, c_title).value).strip()
+                      if c_title and ws.cell(r, c_title).value else ""),
+            "solutions": (str(ws.cell(r, c_sol).value).strip()
+                          if c_sol and ws.cell(r, c_sol).value else ""),
             "impact": (str(ws.cell(r, c_impact).value).strip()
                        if c_impact and ws.cell(r, c_impact).value else ""),
             "score": _num(ws.cell(r, c_score).value) if c_score else None,

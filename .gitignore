@@ -27,6 +27,9 @@ Skills/*
 # Skill ncs-checklist-builder: commit code, KHÔNG commit bộ .audit nguồn
 !Skills/ncs-checklist-builder/
 Skills/ncs-checklist-builder/assets/
+# Skill ncs-va-grouper: commit code + cache mẫu, KHÔNG commit catalog/
+!Skills/ncs-va-grouper/
+Skills/ncs-va-grouper/catalog/
 
 # Tạm
 scratch/
