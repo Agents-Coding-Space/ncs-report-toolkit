@@ -142,9 +142,15 @@ def scan_files(files: list[Path], rep: Report) -> tuple[dict[str, dict], dict[st
                 c3_cve = hdr3.get(DETAIL_COLS["cves"])
                 c3_kb = hdr3.get(DETAIL_COLS["kb"])
                 c3_sol = hdr3.get(DETAIL_COLS["solution"])
-                dv = len(ws3.data_validations.dataValidation)
-                if dv != 9:
-                    rep.fail("2", f"{path.name}: cần 9 dropdown, có {dv}")
+                # Mỗi cột nhập liệu phải có dropdown riêng (8 metric + Exposure + 6 nghiệp vụ)
+                covered = " ".join(str(x.sqref) for x in ws3.data_validations.dataValidation)
+                missing = [c for c in ("D", "K", "N", "O", "P", "Q", "V", "AF")
+                           if f"{c}{HDR_ROW + 1}" not in covered]
+                if missing:
+                    rep.fail("2", f"{path.name}: thiếu dropdown cột {', '.join(missing)}")
+                if len(ws3.data_validations.dataValidation) < 15:
+                    rep.fail("2", f"{path.name}: cần ít nhất 15 dropdown, có "
+                                 f"{len(ws3.data_validations.dataValidation)}")
                 for col in (36, 45):
                     letter = ws3.cell(HDR_ROW, col).column_letter
                     if not ws3.column_dimensions[letter].hidden:

@@ -36,6 +36,9 @@ CPE_BRAND: dict[tuple[str, str], str] = {}
 PRODUCT_ALIAS: dict[str, str] = {}          # "vendor:product" → tên chuẩn hoá
 PLUGIN_OVERRIDE: dict[str, dict] = {}       # plugin_id → {"product","action"}
 
+# 3 loại xử lý duy nhất (dùng cho dropdown cột D ở sheet Chi tiết lỗ hổng)
+ACTIONS = ("Patch", "Config", "Specific")
+
 SVC_ALIAS_DEFAULT = {
     "www": "HTTP", "http": "HTTP", "https": "HTTP", "http-alt": "HTTP",
     "cifs": "SMB", "microsoft-ds": "SMB", "netbios-ssn": "SMB", "netbios-ns": "SMB",

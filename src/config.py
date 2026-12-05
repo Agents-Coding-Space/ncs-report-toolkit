@@ -81,6 +81,12 @@ DEFAULTS: dict = {
         "extra_sheets": False,
         "protect": True,
     },
+    # File Master.xlsx tổng hợp
+    "master": {
+        # Audit_Failed_Detail đã có đầy đủ trong từng <Host>-<IP>_Audit.xlsx
+        # → mặc định không tạo (bật True nếu vẫn muốn sheet tổng hợp này).
+        "include_failed_detail": False,
+    },
     # Ghi đè nhận diện sản phẩm / loại xử lý / giao thức khi heuristic sai.
     # Khoá là chuỗi; rỗng = dùng thuật toán tự động trong src/grouping.py.
     "overrides": {

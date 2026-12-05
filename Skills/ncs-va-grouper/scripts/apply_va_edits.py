@@ -154,7 +154,7 @@ def write_file(path: Path, groups: dict[str, dict]) -> tuple[int, int, list[str]
                 value = clean(item.get(field))
                 if value:
                     ws.cell(row, col).value = value[:MAX_CELL]
-            autofit_row(ws, row, size=10, ncols=max(len(hdr), 25))
+            autofit_row(ws, row, size=10, ncols=max(len(hdr), 25), cap=50)
             seen.add(code)
 
         detail_rows = 0
@@ -171,7 +171,7 @@ def write_file(path: Path, groups: dict[str, dict]) -> tuple[int, int, list[str]
                     title = clean(groups[code].get("title"))
                     if title:
                         ws3.cell(row, c3_title).value = title[:MAX_CELL]
-                        autofit_row(ws3, row, size=9, ncols=21)
+                        autofit_row(ws3, row, size=9, ncols=21, cap=50)
                     detail_rows += 1
 
         wb.calculation.fullCalcOnLoad = True

@@ -471,9 +471,9 @@ def _wrap_count(text: str, cpl: int) -> int:
     return max(1, lines)
 
 
-def autofit_row(ws, row: int, size: float = 10, cap: float = 600,
+def autofit_row(ws, row: int, size: float = 10, cap: float = 50,
                 ncols: int | None = None) -> None:
-    """Tính lại chiều cao theo nội dung thật + độ rộng cột (không cắt chữ)."""
+    """Tính lại chiều cao theo nội dung thật + độ rộng cột (cap 50pt ≈ 3 dòng)."""
     ncols = ncols or ws.max_column or 0
     lines = 1
     for col in range(1, ncols + 1):

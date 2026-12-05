@@ -25,20 +25,21 @@ from openpyxl import Workbook
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Protection
 from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.datavalidation import DataValidation
 
 from .theme import (AUTOFILL, BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
-                    RESULT_VI, WHITE, YELLOW, AL, clip, is_missing, need)
-from .xlsx_util import (autoheight_all, header_row, page, set_widths,
-                        title_block, zebra)
+                    RESULT_VI, ROW_CAP, WHITE, YELLOW, AL, clip, is_missing, need,
+                    sev_levels)
+from .xlsx_util import (add_dropdown, autoheight_all, header_row, page,
+                        set_widths, title_block, zebra)
 
-CHECK_HDR = ["STT", "Hostname", "IP", "Mã kiểm tra", "Nhóm", "Hạng mục kiểm tra",
-             "Mức độ rủi ro", "Tiêu chí đạt (khuyến nghị)", "Cách thức đánh giá",
-             "Kết quả", "Bằng chứng", "Ghi chú", "Khuyến nghị khắc phục",
-             "Tham chiếu", "Số sub-control", "CIS ID", "Hình thức"]
-CHECK_W = {"A": 5, "B": 22, "C": 15, "D": 13, "E": 26, "F": 44, "G": 11, "H": 40,
-           "I": 40, "J": 15, "K": 60, "L": 34, "M": 46, "N": 22, "O": 9,
-           "P": 18, "Q": 11, "R": 9}
+CHECK_HDR = ["STT", "Mã kiểm tra", "Nhóm", "Hạng mục kiểm tra", "Mức độ rủi ro",
+             "Tiêu chí đạt (khuyến nghị)", "Cách thức đánh giá", "Kết quả",
+             "Bằng chứng", "Ghi chú", "Khuyến nghị khắc phục", "Tham chiếu",
+             "Số sub-control", "CIS ID", "Hình thức"]
+CHECK_W = {"A": 5, "B": 13, "C": 26, "D": 44, "E": 11, "F": 40, "G": 40,
+           "H": 15, "I": 60, "J": 34, "K": 46, "L": 22, "M": 9, "N": 18, "O": 11}
+# cột text dài → căn trên để 3 dòng đầu đọc được khi dòng bị giới hạn chiều cao
+CHECK_TEXT_COLS = {2, 3, 4, 6, 7, 9, 10, 11, 12}
 
 GROUP_HDR = ["STT", "Nhóm nội dung", "Số tiêu chí", "Pass", "Failed", "N/A",
              "Chưa đánh giá", "Tỉ lệ Pass"]
@@ -55,8 +56,10 @@ SUM_W = {"A": 6, "B": 26, "C": 16, "D": 20, "E": 46, "F": 24,
          "G": 10, "H": 10, "I": 10, "J": 16}
 
 CHECK_FIRST = 7
-GROUPIDX_COL = 18          # cột R (ẩn, sau CIS ID / Hình thức)
-RESULT_COL = 10            # cột J
+GROUPIDX_COL = 16          # cột P (ẩn, sau Hình thức)
+RESULT_COL = 8             # cột H
+RISK_COL = 5               # cột E
+FORM_COL = 15              # cột O
 MANUAL_RESULT = "Cần kiểm tra thủ công"
 RESULTS = [RESULT_VI[k] for k in ("PASSED", "FAILED", "N/A", "WARNING", "ERROR")]
 RESULT_REV = {v: k for k, v in RESULT_VI.items()}
@@ -204,16 +207,16 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row):
                 ws.cell(r, c).fill = P(YELLOW)
         if auto_bench:
             ws.cell(r, 6).fill = P(AUTOFILL)
-        ip = f"Checklist!$C${CHECK_FIRST}:$C${n}"
-        res = f"Checklist!$J${CHECK_FIRST}:$J${n}"
-        grp = f"Checklist!$E${CHECK_FIRST}:$E${n}"
+        # 1 file = 1 máy → không cần lọc theo IP, đếm trực tiếp trên Checklist
+        grp = f"Checklist!$C${CHECK_FIRST}:$C${n}"
+        res = f"Checklist!$H${CHECK_FIRST}:$H${n}"
         formulas = [
-            f'=COUNTIFS({ip},$C{r},{grp},"<>",{res},"Đạt")',
-            f'=COUNTIFS({ip},$C{r},{grp},"<>",{res},"Không đạt")'
-            f'+COUNTIFS({ip},$C{r},{grp},"<>",{res},"Lỗi thực thi")',
-            f'=COUNTIFS({ip},$C{r},{grp},"<>",{res},"Không áp dụng")',
-            f'=COUNTIFS({ip},$C{r},{grp},"<>",{res},"Cần kiểm tra thủ công")'
-            f'+COUNTIFS({ip},$C{r},{grp},"<>",{res},"")',
+            f'=COUNTIFS({grp},"<>",{res},"Đạt")',
+            f'=COUNTIFS({grp},"<>",{res},"Không đạt")'
+            f'+COUNTIFS({grp},"<>",{res},"Lỗi thực thi")',
+            f'=COUNTIFS({grp},"<>",{res},"Không áp dụng")',
+            f'=COUNTIFS({grp},"<>",{res},"Cần kiểm tra thủ công")'
+            f'+COUNTIFS({grp},"<>",{res},"")',
         ]
         fills = ("FFC6EFCE", "FFFFC7CE", "FFF2F2F2", YELLOW)
         for j, f in enumerate(formulas):
@@ -263,10 +266,10 @@ def _mac_cell(mac: str, keep: int = 3) -> str:
 # ---------------------------------------------------------------- sheet 2
 def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
     set_widths(ws, CHECK_W)
-    title_block(ws, "Q", "CHI TIẾT KIỂM TRA CẤU HÌNH AN TOÀN", project, date,
-                "Mỗi dòng = 1 cặp (máy chủ, mã kiểm tra). Cột Kết quả/Bằng chứng/Ghi chú "
+    title_block(ws, "P", "CHI TIẾT KIỂM TRA CẤU HÌNH AN TOÀN", project, date,
+                "Mỗi dòng = 1 mã kiểm tra của máy này. Cột Kết quả/Bằng chứng/Ghi chú "
                 "được điền tự động từ kết quả .nessus; nhiều sub-control được gộp theo mức "
-                "xấu nhất. Cột Kết quả có dropdown — sửa tay để ghi đè.")
+                "xấu nhất. Dropdown ở cột E (mức độ), H (kết quả), O (hình thức).")
     header_row(ws, 6, CHECK_HDR, height=46)
 
     widths = {i: CHECK_W[k] for i, k in enumerate(CHECK_W, 1)}
@@ -280,7 +283,7 @@ def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
             stt += 1
             ro = rollup(h, crit, idx)
             shown = RESULT_VI.get(ro["result"], ro["result"]) or ro.get("display", "")
-            vals = [stt, h.label, h.ip, crit.code, crit.group or "—", crit.title,
+            vals = [stt, crit.code, crit.group or "—", crit.title,
                     crit.risk or "—", crit.criteria or "—", crit.method or "—",
                     shown,
                     clip(ro["evidence"]) if ro["evidence"] else "",
@@ -292,8 +295,8 @@ def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
                 cell = ws.cell(r, c, clip(v))
                 cell.font = F(9)
                 cell.border = BORDER
-                cell.alignment = AL("left" if c in (2, 5, 6, 8, 9, 11, 12, 13, 14, 16)
-                                    else "center", "center")
+                cell.alignment = (AL("left", "top") if c in CHECK_TEXT_COLS
+                                  else AL("center", "center"))
             zebra(ws, r, len(CHECK_HDR))
             fill, font = RESULT_FILL.get(ro["result"], ("FFFFFFFF", "FF000000"))
             rc = ws.cell(r, RESULT_COL)
@@ -302,39 +305,39 @@ def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
             if ro.get("manual") and not ro["result"]:
                 rc.fill = P(YELLOW)
                 rc.font = F(9, True, "FF9C0006")
-            autoheight_all(ws, r, widths, len(CHECK_HDR), cap=600)
+            autoheight_all(ws, r, widths, len(CHECK_HDR), cap=ROW_CAP)
             r += 1
 
     last_row = max(r - 1, 6)
     span = max(last_row + 100, 300)
 
-    # cột R — GroupIdx: đánh số nhóm theo lần xuất hiện đầu tiên (ẩn)
+    # cột P — GroupIdx: đánh số nhóm theo lần xuất hiện đầu tiên (ẩn)
     hdr = ws.cell(6, GROUPIDX_COL, "GroupIdx")
     hdr.font = F(9, True, WHITE)
     hdr.fill = P("FF7F7F7F")
     hdr.alignment = AL("center", "center")
     for row in range(CHECK_FIRST, span + 1):
-        e = f"$E{row}"
-        f = (f'=IF(OR({e}="",{e}="—"),"",'
-             f'IF(COUNTIF($E${CHECK_FIRST}:{e},{e})=1,'
-             f'MAX($R${CHECK_FIRST - 1}:$R{row - 1})+1,""))')
+        grp = f"$C{row}"
+        f = (f'=IF(OR({grp}="",{grp}="—"),"",'
+             f'IF(COUNTIF($C${CHECK_FIRST}:{grp},{grp})=1,'
+             f'MAX($P${CHECK_FIRST - 1}:$P{row - 1})+1,""))')
         cell = ws.cell(row, GROUPIDX_COL, f)
         cell.font = F(9)
         cell.alignment = AL("center", "center")
     ws.column_dimensions[get_column_letter(GROUPIDX_COL)].hidden = True
 
-    # dropdown cột J — 5 kết quả chuẩn (mở khoá để người dùng sửa)
-    dv = DataValidation(type="list", formula1='"' + ",".join(RESULTS) + '"',
-                        allow_blank=True, showDropDown=False,
-                        errorTitle="Kết quả không hợp lệ",
-                        error="Chọn: " + ", ".join(RESULTS))
-    dv.add(f"J{CHECK_FIRST}:J{span}")
-    ws.add_data_validation(dv)
+    # 3 dropdown: Mức độ rủi ro (E), Kết quả (H), Hình thức (O)
+    add_dropdown(ws, f"E{CHECK_FIRST}:E{span}", sev_levels(include_info=False),
+                 title="Mức độ rủi ro")
+    add_dropdown(ws, f"H{CHECK_FIRST}:H{span}", RESULTS, title="Kết quả")
+    add_dropdown(ws, f"O{CHECK_FIRST}:O{span}", ["Automated", "Manual"],
+                 title="Hình thức")
 
     ws.protection.sheet = False
     for row in range(CHECK_FIRST, span + 1):
-        ws.cell(row, RESULT_COL).protection = Protection(locked=False)
-    page(ws, "Q", last_row, 6, "D7")
+        for col in (RISK_COL, RESULT_COL, FORM_COL):
+            ws.cell(row, col).protection = Protection(locked=False)
+    page(ws, "P", last_row, 6, "C7")
     return last_row
 
 
@@ -349,9 +352,9 @@ def _sheet_groups(ws, project, date, last_row, stats):
 
     span = max(last_row + 100, 300)
     n_rows = max(20, len(stats.get("cats") or {}) + 5)
-    e = f"Checklist!$E${CHECK_FIRST}:$E${span}"
-    j = f"Checklist!$J${CHECK_FIRST}:$J${span}"
-    p = f"Checklist!$R${CHECK_FIRST}:$R${span}"
+    e = f"Checklist!$C${CHECK_FIRST}:$C${span}"
+    j = f"Checklist!$H${CHECK_FIRST}:$H${span}"
+    p = f"Checklist!$P${CHECK_FIRST}:$P${span}"
 
     r = 7
     for _ in range(n_rows):
@@ -447,7 +450,7 @@ def _sheet_coverage(ws, project, date, hosts, checklist, stats):
             elif not n_items and manual:
                 ws.cell(r, 4).fill = P(YELLOW)
             autoheight_all(ws, r, {1: 5, 2: 16, 3: 56, 4: 16, 5: 14, 6: 16, 7: 46},
-                           len(COVER_HDR), cap=300)
+                           len(COVER_HDR), cap=ROW_CAP)
             r += 1
 
     page(ws, "G", r - 1, 6, "A7", landscape=False)

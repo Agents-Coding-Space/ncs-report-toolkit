@@ -19,7 +19,7 @@ inputs/<DuAn>/
 | 3 | Map/cập nhật CIS ID chéo phiên bản OS | `python map_cis_checklist.py --checklist ... --source <os>.audit` |
 | 4 | Parse → Excel theo máy + Master + `manifest.json` | `python parse_nessus.py --system <DuAn>` |
 | 5 | Rà soát nhóm & Việt hoá VA (cache 0 token) | Skill `Skills/ncs-va-grouper/` |
-| 6 | Auditor review dropdown CVSS/Exposure + mục `Manual` trong `_Audit.xlsx` → `Ctrl+S` | — |
+| 6 | Auditor review dropdown (VA: `C`/`D` sheet nhóm + `D`,`K`,`N`,`O`,`P`,`Q`,`V–AC`,`AF` sheet chi tiết; Audit: `E`,`H`,`O`) → `Ctrl+S` | — |
 | 7 | Sinh báo cáo | `python generate_report.py --system <DuAn>` |
 
 `parse_nessus.py` tự dò `inputs/<DuAn>/Checklist*.xlsx` + `Master*.xlsx` (ưu tiên `*_Mapped.xlsx`).

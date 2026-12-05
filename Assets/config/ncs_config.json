@@ -148,6 +148,9 @@
     "extra_sheets": false,
     "protect": true
   },
+  "master": {
+    "include_failed_detail": false
+  },
   "overrides": {
     "_comment": "Bổ sung 1 dòng ở đây khi QA báo plugin rơi vào 'Khác'/'Specific' — KHÔNG cần sửa Python.",
     "cpe_brand": {},

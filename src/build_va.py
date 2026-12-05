@@ -2,13 +2,14 @@
 
 Sheet 1  Thông tin chung            — trạng thái quét từng máy
 Sheet 2  Tổng hợp theo nhóm         — 1 dòng / nhóm (MC-xx); cột cuối = Ảnh hưởng (nhập tay)
-Sheet 3  Chi tiết lỗ hổng           — 1 dòng / (host, plugin) + 9 dropdown + công thức
+Sheet 3  Chi tiết lỗ hổng           — 1 dòng / (host, plugin) + 15 dropdown + công thức
 Sheet 4  _CVSS (veryHidden)         — bảng tra hệ số / ngưỡng / ma trận / ưu tiên
 
 Tuỳ chọn (config `va.extra_sheets = true`): thêm "Dữ liệu gốc Nessus" + "Đối soát dữ liệu".
 
-Mọi cột công thức đều khoá khi bật `va.protect`; chỉ 9 cột dropdown (V..AF) và cột
-"Ảnh hưởng" của sheet nhóm được mở khoá để người dùng sửa.
+Mọi cột công thức đều khoá khi bật `va.protect`; chỉ các cột nhập liệu (D, K, N, O,
+V..AC, AF) và cột "Ảnh hưởng" của sheet nhóm được mở khoá; P/Q chỉ mở cho dòng
+thiếu CVSS (nhập tay).
 """
 from __future__ import annotations
 
@@ -17,13 +18,13 @@ from pathlib import Path
 from openpyxl import Workbook
 from openpyxl.styles import Protection
 from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.datavalidation import DataValidation
 
-from . import config, cvss, cvss_excel, risk, theme
-from .theme import (BORDER, F, GRAY_TXT, NAVY, P, SEV_EN, SEV_FILL,
-                    SEV_FONT, SEV_INT, SEV_ORDER, WHITE, YELLOW, AL, clip)
-from .xlsx_util import (autoheight_all, header_row, page, set_widths,
-                        title_block, zebra)
+from . import config, cvss, cvss_excel, grouping, risk, theme
+from .theme import (BORDER, F, GRAY_TXT, NAVY, P, ROW_CAP, SEV_EN, SEV_FILL,
+                    SEV_FONT, SEV_INT, SEV_ORDER, WHITE, YELLOW, AL, clip,
+                    sev_levels)
+from .xlsx_util import (add_dropdown, autoheight_all, cf_level, header_row, page,
+                        set_widths, title_block, zebra)
 
 INFO_HDR = ["STT", "Tên máy", "Địa chỉ IP", "Hệ điều hành", "Trạng thái xác thực",
             "Mức độ cao nhất", "Nghiêm trọng", "Cao", "Trung bình", "Thấp",
@@ -69,10 +70,16 @@ _EXP_ORDER = EXP_ORDER
 HELPER_FIRST = 36
 DETAIL_LAST_COL = HELPER_FIRST + len(HELPER_HDR) - 1      # 45
 
+MANUAL_TAG = "⚠ nhập tay"              # dòng thiếu CVSS — người dùng tự chọn
+GROUP_TEXT_COLS = {5, 7, 11, 12, 13, 14, 15, 16, 17, 18, 25}
+DETAIL_TEXT_COLS = {3, 5, 8, 9, 10, 13, 18, 19, 20, 21}
+
 # Vùng người dùng được sửa (mở khoá khi protect)
 # AD (Điểm CVSS) và AE (Mức CVSS) là CÔNG THỨC → phải khoá, không nằm trong vùng mở.
-EDIT_DETAIL = ("V7:AC{R}", "AF7:AF{R}")   # 8 metric + Exposure
-EDIT_GROUP = ("Y7:Y{R}",)                  # Ảnh hưởng
+# P/Q chỉ mở cho từng dòng thiếu CVSS (xem _sheet_detail).
+EDIT_DETAIL = ("D7:D{R}", "K7:K{R}", "N7:N{R}", "O7:O{R}",
+               "V7:AC{R}", "AF7:AF{R}")
+EDIT_GROUP = ("C7:D{R}", "Y7:Y{R}")      # mức độ (review) + Ảnh hưởng
 
 RAW_HDR = ["Plugin Name", "Plugin ID", "Severity", "Risk Factor", "Family", "Type",
            "Version", "Published Date", "Modified Date", "VPR", "EPSS",
@@ -92,6 +99,16 @@ RAW_W = {"A": 44, "B": 10, "C": 11, "D": 11, "E": 22, "F": 12, "G": 9,
          "X": 11, "Y": 13, "Z": 13, "AA": 8, "AB": 26, "AC": 40, "AD": 13,
          "AE": 13, "AF": 32, "AG": 12, "AH": 26, "AI": 40, "AJ": 60, "AK": 50,
          "AL": 60, "AM": 26, "AN": 26, "AO": 20}
+
+
+def _sev_values() -> list[str]:
+    """5 mức độ chuẩn (config) + nhãn cảnh báo cho dòng thiếu CVSS."""
+    return sev_levels() + [MANUAL_TAG]
+
+
+def _prio_values() -> list[str]:
+    """P1..P4/Theo dõi suy ra từ bảng ánh xạ mức độ → ưu tiên trong config."""
+    return list(dict.fromkeys(risk.PRIO[s] for s in sev_levels() if s in risk.PRIO))
 
 
 def _sev_fill(cell, sev: str) -> None:
@@ -266,23 +283,13 @@ def _sheet_info(ws, project, date, hosts, note, rows=(), last_group=0):
         else:
             ac.font = F(10, True, "FFC00000")
             ac.fill = P("FFFCE4D6")
-        autoheight_all(ws, r, widths, len(INFO_HDR), cap=600)
+        autoheight_all(ws, r, widths, len(INFO_HDR), cap=ROW_CAP)
         r += 1
 
     last = r - 1
     if last >= 7:
-        _cf_level(ws, f"F7:F{last}")
+        cf_level(ws, f"F7:F{last}", size=10)
     page(ws, "L", last, 6, "A7")
-
-
-def _cf_level(ws, rng: str) -> None:
-    """Tô màu 'Mức độ cao nhất' bằng conditional formatting → đúng cả khi số liệu đổi."""
-    from openpyxl.formatting.rule import FormulaRule
-    first = rng.split(":")[0]
-    for sev, fill in SEV_FILL.items():
-        ws.conditional_formatting.add(rng, FormulaRule(
-            formula=[f'{first}="{sev}"'], fill=P(fill),
-            font=F(10, True, SEV_FONT[sev]), stopIfTrue=True))
 
 
 # ---------------------------------------------------------------- sheet 2
@@ -305,8 +312,8 @@ def _sheet_groups(ws, project, date, groups, note, last_detail=0):
             cell = ws.cell(r, c, clip(v))
             cell.font = F(10)
             cell.border = BORDER
-            cell.alignment = AL("left" if c in (5, 7, 11, 12, 13, 14, 15, 16, 17, 18)
-                                else "center", "center")
+            cell.alignment = (AL("left", "top") if c in GROUP_TEXT_COLS
+                              else AL("center", "center"))
         # cột 20..24: công thức Excel thuần (tự nhảy khi đổi dropdown ở sheet chi tiết)
         for col, formula in cvss_excel.group_formulas(r, last_detail).items():
             cell = ws.cell(r, col, formula)
@@ -317,7 +324,7 @@ def _sheet_groups(ws, project, date, groups, note, last_detail=0):
         cell = ws.cell(r, 25, None)
         cell.font = F(10)
         cell.border = BORDER
-        cell.alignment = AL("left", "center")
+        cell.alignment = AL("left", "top")
 
         zebra(ws, r, len(GROUP_HDR))
         _sev_fill(ws.cell(r, 3), g["severity"])
@@ -326,16 +333,21 @@ def _sheet_groups(ws, project, date, groups, note, last_detail=0):
         if rep:
             _sev_fill(ws.cell(r, 4), rep)
         elif all(m.get("manual") for m in g["members"]):
-            ws.cell(r, 4, "⚠ nhập tay")
+            ws.cell(r, 4, MANUAL_TAG)
             ws.cell(r, 4).fill = P(YELLOW)
             ws.cell(r, 4).font = F(10, True, "FF9C0006")
         else:
             ws.cell(r, 4).fill = P(YELLOW)
         ws.cell(r, 25).fill = P(YELLOW)
-        autoheight_all(ws, r, widths, len(GROUP_HDR), cap=600)
+        autoheight_all(ws, r, widths, len(GROUP_HDR), cap=ROW_CAP)
         r += 1
 
-    page(ws, "Y", r - 1, 6, "A7")
+    last = max(7, r - 1)
+    if r > 7:
+        add_dropdown(ws, f"C7:D{last}", _sev_values(), title="Mức độ")
+        cf_level(ws, f"C7:D{last}", size=10)
+        cf_level(ws, f"V7:W{last}", size=10)
+    page(ws, "Y", last, 6, "A7")
 
 
 # ---------------------------------------------------------------- sheet 3
@@ -348,7 +360,8 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
             code_of[id(m)] = (g["code"], g["title"], g["action"])
 
     title_block(ws, "AI", "CHI TIẾT LỖ HỔNG THEO TỪNG MÁY CHỦ (VA)", project, date,
-                f"1 dòng = 1 cặp (máy chủ, plugin). 8 cột V..AC là metric CVSS "
+                f"1 dòng = 1 cặp (máy chủ, plugin). Các cột D, K, N, O, P, Q là dropdown "
+                f"(loại xử lý / mức độ / exposure / ưu tiên); 8 cột V..AC là metric CVSS "
                 f"v{cvss.VERSION} (dropdown); cột AF là Exposure (dropdown) — đổi giá trị, "
                 f"các cột AD..AI tự tính lại bằng công thức Excel, không cần chạy script.")
     header_row(ws, 6, DETAIL_HDR, widths=widths)
@@ -391,8 +404,8 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
             cell = ws.cell(r, c, clip(v))
             cell.font = F(9)
             cell.border = BORDER
-            cell.alignment = AL("left" if c in (3, 5, 8, 9, 10, 13, 18, 19, 20, 21)
-                                else "center", "center")
+            cell.alignment = (AL("left", "top") if c in DETAIL_TEXT_COLS
+                              else AL("center", "center"))
         for col, formula in cvss_excel.detail_formulas(r).items():
             cell = ws.cell(r, col, formula)
             cell.font = F(9, True if col <= 35 else False)
@@ -405,38 +418,44 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
         if m.get("manual"):
             ws.cell(r, 16).fill = P(YELLOW)
             ws.cell(r, 16).font = F(9, True, "FF9C0006")
+            # dòng thiếu CVSS → mở khoá P/Q để người dùng tự chọn mức độ / ưu tiên
+            for col in (16, 17):
+                ws.cell(r, col).protection = Protection(locked=False)
         elif not (m.get("re") or {}).get("exposure"):
             # thiếu vùng mạng → Exposure để trống + vàng, người dùng tự chọn
             ws.cell(r, 32).fill = P(YELLOW)
-        autoheight_all(ws, r, widths, len(DETAIL_HDR), cap=600)
+        autoheight_all(ws, r, widths, len(DETAIL_HDR), cap=ROW_CAP)
         r += 1
 
     last = r - 1
     _add_dropdowns(ws, last)
+    if last >= 7:
+        for rng in (f"K7:K{last}", f"O7:O{last}", f"P7:P{last}",
+                    f"AE7:AE{last}", f"AG7:AG{last}", f"AH7:AH{last}"):
+            cf_level(ws, rng, size=9)
     page(ws, "AI", last, 6, "A7")
     return last
 
 
 def _add_dropdowns(ws, last_row: int) -> None:
-    """8 dropdown metric (V..AC) + dropdown Exposure (AF)."""
+    """15 dropdown: 8 metric CVSS (V..AC) + Exposure (AF) + 6 cột nghiệp vụ (D,K,N,O,P,Q)."""
     if last_row < 7:
         return
     for col, key in VEC_COLS.items():
         letter = get_column_letter(col)
-        vals = ",".join(cvss.VALUES[key])
-        dv = DataValidation(type="list", formula1=f'"{vals}"',
-                            allow_blank=True, showDropDown=False,
-                            errorTitle="Giá trị CVSS không hợp lệ",
-                            error=f"{key} chỉ nhận: {', '.join(cvss.VALUES[key])}")
-        dv.add(f"{letter}7:{letter}{last_row}")
-        ws.add_data_validation(dv)
+        add_dropdown(ws, f"{letter}7:{letter}{last_row}", cvss.VALUES[key],
+                     title=f"Metric {key}")
 
-    rng = f"{cvss_excel.SHEET}!$D${cvss_excel.EXP_FIRST}:$D${cvss_excel.EXP_LAST}"
-    dv = DataValidation(type="list", formula1=rng, allow_blank=True,
-                        showDropDown=False, errorTitle="Exposure không hợp lệ",
-                        error="Chọn: " + ", ".join(cvss_excel.EXPOSURES))
-    dv.add(f"AF7:AF{last_row}")
-    ws.add_data_validation(dv)
+    src = f"{cvss_excel.SHEET}!$D${cvss_excel.EXP_FIRST}:$D${cvss_excel.EXP_LAST}"
+    add_dropdown(ws, f"AF7:AF{last_row}", source=src, title="Exposure")
+    add_dropdown(ws, f"N7:N{last_row}", source=src, title="Exposure")
+
+    sev = _sev_values()
+    add_dropdown(ws, f"D7:D{last_row}", list(grouping.ACTIONS), title="Loại xử lý")
+    add_dropdown(ws, f"K7:K{last_row}", sev, title="Mức CVSS")
+    add_dropdown(ws, f"O7:O{last_row}", sev, title="Rủi ro thực tế")
+    add_dropdown(ws, f"P7:P{last_row}", sev, title="Mức độ (báo cáo)")
+    add_dropdown(ws, f"Q7:Q{last_row}", _prio_values(), title="Ưu tiên")
 
 
 # ---------------------------------------------------------------- sheet phụ (tuỳ chọn)
@@ -556,7 +575,7 @@ def _sheet_raw(ws, project, date, hosts, note):
         _sev_fill(ws.cell(r, 3), rec["Severity"])
         if rec.get("CISA-KNOWN-EXPLOITED"):
             ws.cell(r, 33).font = F(9, True, "FFC00000")
-        autoheight_all(ws, r, widths, len(RAW_HDR), cap=600)
+        autoheight_all(ws, r, widths, len(RAW_HDR), cap=ROW_CAP)
         r += 1
 
     if not recs:

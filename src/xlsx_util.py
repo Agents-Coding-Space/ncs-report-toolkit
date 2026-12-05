@@ -203,3 +203,38 @@ def zebra(ws, row: int, ncols: int) -> None:
             cell = ws.cell(row, c)
             if cell.fill is None or cell.fill.fill_type != "solid":
                 cell.fill = P(BAND)
+
+
+# ---------------------------------------------------------------- dropdown + màu mức độ
+def add_dropdown(ws, rng: str, values=None, source: str = "",
+                 title: str = "Giá trị") -> None:
+    """Gắn dropdown list: `values` (inline) hoặc `source` (vùng tham chiếu)."""
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    values = list(values or [])
+    formula = source or ('"' + ",".join(values) + '"')
+    hint = ", ".join(values) if values else "giá trị trong danh sách"
+    dv = DataValidation(type="list", formula1=formula, allow_blank=True,
+                        showDropDown=False, errorTitle=f"{title} không hợp lệ",
+                        error=f"Chọn: {hint}")
+    dv.add(rng)
+    ws.add_data_validation(dv)
+
+
+def cf_level(ws, rng: str, size: float = 9, stop: bool = True) -> None:
+    """Conditional formatting 5 mức độ → đổi dropdown là nền/chữ tự đổi.
+
+    `rng` dạng `C7:C20`; công thức neo theo ô đầu tiên nên Excel tự dời xuống.
+    """
+    from openpyxl.formatting.rule import FormulaRule
+    from .theme import SEV_FILL, SEV_FONT
+
+    first = rng.split(":")[0]
+    for sev, fill in SEV_FILL.items():
+        ws.conditional_formatting.add(rng, FormulaRule(
+            formula=[f'{first}="{sev}"'], fill=P(fill),
+            font=F(size, True, SEV_FONT[sev]), stopIfTrue=stop))
+    # dòng thiếu CVSS → "⚠ nhập tay": tô vàng để người review thấy ngay
+    ws.conditional_formatting.add(rng, FormulaRule(
+        formula=[f'ISNUMBER(SEARCH("nhập tay",{first}))'],
+        fill=P(YELLOW), font=F(size, True, "FF9C0006"), stopIfTrue=stop))

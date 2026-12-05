@@ -19,7 +19,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from _common import (clean, dump_json, jaccard, load_json, norm,
+from _common import (dump_json, jaccard, load_json,
                      render_template, resolve_product, setup_stdout)
 
 # Biến thể nội dung: cùng sản phẩm + hành động nhưng vấn đề khác nhau

@@ -84,12 +84,21 @@ giống nhau ở mọi file máy.
 
 | File | Sheet | Cột | Việc cần làm |
 |---|---|---|---|
+| `_VA.xlsx` | `Tổng hợp theo nhóm` | `C` `D` | chọn lại mức độ / mức độ (báo cáo) — dropdown, nền tự đổi màu |
 | `_VA.xlsx` | `Tổng hợp theo nhóm` | `Y` Ảnh hưởng | nhập nội dung card MC-xx |
+| `_VA.xlsx` | `Chi tiết lỗ hổng` | `D` `K` `N` `O` `P` `Q` | loại xử lý / mức CVSS / Exposure / rủi ro / mức báo cáo / ưu tiên (dropdown) |
 | `_VA.xlsx` | `Chi tiết lỗ hổng` | `V–AC` + `AF` | chỉnh 8 metric CVSS + Exposure (dropdown) |
-| `_Audit.xlsx` | `Checklist` | `J` | chọn `Đạt` / `Không đạt` / `N/A` / `Cần kiểm tra thủ công` |
+| `_Audit.xlsx` | `Checklist` | `H` | chọn `Đạt` / `Không đạt` / `N/A` / `Cần kiểm tra thủ công` (dropdown) |
 
 Xong → **Ctrl+S** từng file. Điểm CVSS / rủi ro / ưu tiên là **công thức Excel thuần** nên đổi
-dropdown là nhảy ngay; `AD/AE` bị khoá để không xoá mất công thức.
+dropdown là nhảy ngay; `AD/AE` (điểm & mức tính lại) bị khoá để không xoá mất công thức. Cột
+`P/Q` của sheet chi tiết chỉ mở khoá ở những dòng thiếu CVSS (phải nhập tay).
+
+Chiều cao dòng dữ liệu bị chặn ở **50pt** (~3 dòng chữ) cho bảng gọn — xem toàn văn bằng
+Formula Bar hoặc kéo giãn dòng cần xem.
+
+`Audit_Failed_Detail` không còn trong `Master.xlsx` (chi tiết đã nằm trong từng `_Audit.xlsx`);
+bật lại bằng `"master": {"include_failed_detail": true}` trong `Assets/config/ncs_config.json`.
 
 ## Bước ② — Sinh báo cáo
 

@@ -195,7 +195,7 @@ python scripts/validate_va_enrichment.py --system-dir <system-dir> `
 Sáu cổng:
 
 1. **Zero-Miss** — mọi `MC-xx` trong Excel và trong `va_extracted.json` phải có trong `va_groups_vi.json`.
-2. **Toàn vẹn Excel** — đủ sheet, `_CVSS` `veryHidden`, `fullCalcOnLoad`, 9 dropdown, cột phụ ẩn,
+2. **Toàn vẹn Excel** — đủ sheet, `_CVSS` `veryHidden`, `fullCalcOnLoad`, 15 dropdown, cột phụ ẩn,
    protection, công thức còn đủ, trạng thái khoá ô không đổi.
 3. **Không còn tiếng Anh thô / placeholder** — chặn `[Ảnh hưởng tới máy chủ....]`, hậu tố
    `— Thiếu bản vá…`, `— Chỉnh cấu hình`, `— Lỗ hổng đặc thù`.

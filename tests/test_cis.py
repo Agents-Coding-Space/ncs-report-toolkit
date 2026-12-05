@@ -162,9 +162,9 @@ def main() -> int:
         ws = wb["Checklist"]
         res = {}
         for r in range(7, ws.max_row + 1):
-            code = ws.cell(r, 4).value
+            code = ws.cell(r, 2).value
             if code:
-                res[str(code)] = (ws.cell(r, 10).value, ws.cell(r, 10).fill.fgColor.rgb)
+                res[str(code)] = (ws.cell(r, 8).value, ws.cell(r, 8).fill.fgColor.rgb)
         if res.get("WIN-AUTH-01", ("",))[0] != "Đạt":
             fails.append(f"WIN-AUTH-01 (1.1.1) phải Đạt, có {res.get('WIN-AUTH-01')}")
         if res.get("WIN-AUTH-02", ("",))[0] != "Không đạt":

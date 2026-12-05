@@ -18,10 +18,11 @@ import argparse
 from datetime import datetime
 from pathlib import Path
 
-from _common import (ACTION_RAW_LABEL, SEV_ORDER, clean, cves_in, cvss_value,
-                     dump_json, find_va_files, has_esm, is_eol, jaccard,
-                     kbs_in, list_items, load_json, product_root, read_workbook,
-                     setup_stdout, split_title, system_of, truncate, usns_in)
+from _common import (ACTION_RAW_LABEL, GROUPS_SHEET, SEV_ORDER, clean, cves_in,
+                     cvss_value, dump_json, find_va_files, has_esm, is_eol,
+                     jaccard, kbs_in, list_items, load_json, product_root,
+                     read_workbook, setup_stdout, split_title, system_of,
+                     truncate, usns_in)
 
 DESC_LIMIT = 350
 SOL_LIMIT = 350
@@ -214,8 +215,6 @@ def _has_raw_label(title: str) -> bool:
 
 def _mark_anomalies(groups: list[dict]) -> None:
     """Gắn cờ bất thường + quan hệ tách lẻ ngay trong từng record."""
-    raw_labels = {v.lower() for v in ACTION_RAW_LABEL.values()}
-    raw_labels = {v.lower() for v in ACTION_RAW_LABEL.values()}
     for g in groups:
         anomalies = []
         if not clean(g["product"]) or g["product"] == "Khác":

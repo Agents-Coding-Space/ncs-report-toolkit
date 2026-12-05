@@ -18,10 +18,10 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from .theme import (AUTOFILL, BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
-                    RESULT_VI, SEV_FILL, SEV_FONT, WHITE, AL, clip, is_missing, need,
-                    YELLOW)
-from .xlsx_util import fit_header_block, fit_height
-from . import master_input
+                    RESULT_VI, ROW_CAP, SEV_FILL, SEV_FONT, WHITE, AL, clip, is_missing,
+                    need, sev_levels, YELLOW)
+from .xlsx_util import add_dropdown, cf_level, fit_header_block, fit_height
+from . import config, master_input
 
 SURVEY_SHEETS = ["0. Mô tả", "1. Thông tin khách hàng", "2. Danh mục tài sản",
                  "3. Compromise Assessment", "4. VA & Security Audit", "5. Pentest ứng dụng"]
@@ -72,7 +72,10 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
 
     _build_va_sheet(wb.create_sheet("VA"), hosts, rows, groups, benchmark)
     _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist, benchmark)
-    _build_failed_sheet(wb.create_sheet("Audit_Failed_Detail"), hosts, checklist)
+    # Audit_Failed_Detail đã có đầy đủ trong từng <Host>-<IP>_Audit.xlsx → mặc định TẮT
+    # (bật lại bằng "master": {"include_failed_detail": true} trong ncs_config.json).
+    if config.get("master", "include_failed_detail", False):
+        _build_failed_sheet(wb.create_sheet("Audit_Failed_Detail"), hosts, checklist)
     _build_grouped_sheet(wb.create_sheet("VA_Grouped"), groups)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -416,7 +419,7 @@ def _build_failed_sheet(ws, hosts, checklist):
             fill, font = RESULT_FILL.get(worst, ("FFFFFFFF", "FF000000"))
             ws.cell(r, 9).fill = P(fill)
             ws.cell(r, 9).font = F(9, True, font)
-            fit_height(ws, r, FAIL_W, size=9, min_h=24.0, pad=4.0, cap=600.0)
+            fit_height(ws, r, FAIL_W, size=9, min_h=24.0, pad=4.0, cap=ROW_CAP)
             r += 1
 
     if r == 2:
@@ -434,6 +437,7 @@ GRP_HDR = ["STT", "Mã nhóm", "Mức độ", "Mức độ (báo cáo)", "Nguyê
            "Cổng / Dịch vụ", "Khuyến nghị khắc phục", "Plugin tiêu biểu", "Ngày quét"]
 GRP_W = {"A": 5, "B": 10, "C": 12, "D": 13, "E": 34, "F": 40, "G": 8, "H": 30, "I": 8, "J": 10,
          "K": 8, "L": 30, "M": 22, "N": 30, "O": 20, "P": 50, "Q": 32, "R": 12}
+GRP_TEXT_COLS = {5, 6, 8, 12, 13, 14, 15, 16, 17}   # text dài → căn trên, wrap
 
 
 def _build_grouped_sheet(ws, groups):
@@ -459,15 +463,20 @@ def _build_grouped_sheet(ws, groups):
             cell = ws.cell(r, c, clip(v))
             cell.font = F(9)
             cell.border = BORDER
-            cell.alignment = AL("left" if c in (5, 6, 8, 12, 13, 14, 15, 16, 17) else "center",
-                                "center")
+            cell.alignment = (AL("left", "top") if c in GRP_TEXT_COLS
+                              else AL("center", "center"))
         for col, key in ((3, "severity"), (4, "report_level")):
             sev = g.get(key) or g["severity"]
             if sev in SEV_FILL:
                 ws.cell(r, col).fill = P(SEV_FILL[sev])
                 ws.cell(r, col).font = F(9, True, SEV_FONT[sev])
-        fit_height(ws, r, GRP_W, size=9, min_h=24.0, pad=4.0, cap=600.0)
+        fit_height(ws, r, GRP_W, size=9, min_h=24.0, pad=4.0, cap=ROW_CAP)
         r += 1
+
+    last = max(2, r - 1)
+    # Dropdown cho người review chỉnh tay mức độ → CF tự đổi màu ngay
+    add_dropdown(ws, f"C2:D{max(last, 2)}", sev_levels(), title="Mức độ")
+    cf_level(ws, f"C2:D{last}", size=9)
 
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:R{max(1, r - 1)}"

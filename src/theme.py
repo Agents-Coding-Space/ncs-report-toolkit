@@ -89,6 +89,17 @@ SEV_EN_REV = {v.upper(): k for k, v in SEV_EN.items()}
 # ---------------------------------------------------------------- giới hạn Excel
 MAX_CELL = 32000          # ngưỡng an toàn dưới 32.767
 MAX_ROWS_ASSET = 103      # Master template: dữ liệu tài sản bắt đầu dòng 7 → 103
+# Chiều cao dòng tối đa (~3 dòng chữ 9–10pt) — giữ bảng gọn, không cuộn sâu.
+# Muốn xem toàn văn: click ô (Formula Bar) hoặc tự kéo giãn dòng đó.
+ROW_CAP = 50
+
+
+def sev_levels(include_info: bool = True) -> list[str]:
+    """Nhãn mức độ theo thứ tự nặng → nhẹ, lấy từ config (`labels.severity`)."""
+    keys = sorted(SEV_INT, reverse=True)
+    if not include_info:
+        keys = [k for k in keys if k > 0]
+    return [SEV_INT[k] for k in keys]
 
 # ---------------------------------------------------------------- style helper
 FONT_NAME = "Times New Roman"

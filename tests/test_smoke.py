@@ -114,8 +114,18 @@ def main() -> int:
                 fails.append("sheet nhóm chưa protect")
             if wsg.cell(7, 25).protection.locked:
                 fails.append("cột 'Ảnh hưởng' phải được mở khoá")
-            if not wsg.cell(7, 3).protection.locked:
-                fails.append("cột 'Mức độ' (gốc) phải bị khoá")
+            if wsg.cell(7, 3).protection.locked:
+                fails.append("cột 'Mức độ' (C) phải mở khoá để chọn dropdown")
+            if wsg.cell(7, 4).protection.locked:
+                fails.append("cột 'Mức độ (báo cáo)' (D) phải mở khoá")
+            if not any("C7" in str(dv.sqref) for dv in wsg.data_validations.dataValidation):
+                fails.append("sheet nhóm thiếu dropdown mức độ ở C7:D")
+            if len(wsg.conditional_formatting) < 2:
+                fails.append("sheet nhóm thiếu conditional formatting cho C/D/V/W")
+            tall = [r for r in range(7, wsg.max_row + 1)
+                    if (wsg.row_dimensions[r].height or 0) > 50]
+            if tall:
+                fails.append(f"sheet nhóm còn dòng cao > 50pt: {tall[:5]}")
             if "$2000" in str(wsg.cell(7, 20).value or ""):
                 fails.append("công thức nhóm còn chặn cứng dòng 2000")
         codes_by_host[vp.parent.name] = codes
@@ -134,8 +144,14 @@ def main() -> int:
 
         if "Chi tiết lỗ hổng" in wb.sheetnames:
             ws = wb["Chi tiết lỗ hổng"]
-            if len(ws.data_validations.dataValidation) != 9:
-                fails.append(f"cần 9 dropdown, có {len(ws.data_validations.dataValidation)}")
+            if len(ws.data_validations.dataValidation) != 15:
+                fails.append(f"cần 15 dropdown, có {len(ws.data_validations.dataValidation)}")
+            if len(ws.conditional_formatting) < 6:
+                fails.append("sheet chi tiết thiếu conditional formatting K/O/P/AE/AG/AH")
+            tall = [r for r in range(7, ws.max_row + 1)
+                    if (ws.row_dimensions[r].height or 0) > 50]
+            if tall:
+                fails.append(f"sheet chi tiết còn dòng cao > 50pt: {tall[:5]}")
             for col in (36, 45):
                 if not ws.column_dimensions[get_column_letter(col)].hidden:
                     fails.append(f"cột helper {col} phải ẩn")
@@ -143,7 +159,11 @@ def main() -> int:
                 fails.append("cột AD sheet chi tiết phải là công thức")
             if not str(ws.cell(7, 44).value or "").startswith("="):
                 fails.append("cột AR (helper score) phải là công thức")
-            for col, want_locked, label in ((22, False, "V (AV)"), (29, False, "AC (A)"),
+            for col, want_locked, label in ((4, False, "D (Loại xử lý)"),
+                                            (11, False, "K (Mức CVSS)"),
+                                            (14, False, "N (Exposure)"),
+                                            (15, False, "O (Rủi ro thực tế)"),
+                                            (22, False, "V (AV)"), (29, False, "AC (A)"),
                                             (30, True, "AD (Điểm CVSS)"),
                                             (31, True, "AE (Mức CVSS)"),
                                             (32, False, "AF (Exposure)")):
@@ -186,22 +206,32 @@ def main() -> int:
                              f"(thêm tiêu chí mới vẫn tự nhảy): {f[:90]}")
         if "Checklist" in wb.sheetnames:
             ws = wb["Checklist"]
-            if str(ws.cell(6, 18).value or "") != "GroupIdx":
-                fails.append("Checklist thiếu cột R 'GroupIdx'")
-            f7 = str(ws.cell(7, 18).value or "")
-            if "COUNTIF($E$7:$E7" not in f7 or "MAX($R$6:$R6)+1" not in f7:
+            if str(ws.cell(6, 16).value or "") != "GroupIdx":
+                fails.append("Checklist thiếu cột P 'GroupIdx'")
+            f7 = str(ws.cell(7, 16).value or "")
+            if "COUNTIF($C$7:$C7" not in f7 or "MAX($P$6:$P6)+1" not in f7:
                 fails.append(f"công thức GroupIdx sai: {f7[:90]}")
-            if not str(ws.cell(300, 18).value or "").startswith("="):
+            if not str(ws.cell(300, 16).value or "").startswith("="):
                 fails.append("GroupIdx phải mở rộng tới ít nhất dòng 300")
             dvs = ws.data_validations.dataValidation
-            if not any("Đạt" in (dv.formula1 or "") for dv in dvs):
-                fails.append("Checklist thiếu dropdown kết quả ở cột J")
-            if not ws.column_dimensions["R"].hidden:
-                fails.append("cột R (GroupIdx) phải ẩn")
-            hdr17 = [ws.cell(6, c).value for c in range(1, 19)]
+            if len(dvs) != 3:
+                fails.append(f"Checklist cần 3 dropdown (E/H/O), có {len(dvs)}")
+            for want in ("Nghiêm trọng", "Đạt", "Automated"):
+                if not any(want in (dv.formula1 or "") for dv in dvs):
+                    fails.append(f"Checklist thiếu dropdown '{want}'")
+            if not ws.column_dimensions["P"].hidden:
+                fails.append("cột P (GroupIdx) phải ẩn")
+            hdr17 = [ws.cell(6, c).value for c in range(1, 17)]
             for need in ("CIS ID", "Hình thức"):
                 if need not in hdr17:
                     fails.append(f"Checklist thiếu cột '{need}' (PART 3)")
+            for banned in ("Hostname", "IP"):
+                if banned in hdr17:
+                    fails.append(f"Checklist không được có cột '{banned}' (1 file / 1 máy)")
+            tall = [r for r in range(7, ws.max_row + 1)
+                    if (ws.row_dimensions[r].height or 0) > 50]
+            if tall:
+                fails.append(f"Checklist còn dòng cao > 50pt: {tall[:5]}")
         if "Tổng hợp nhóm" in wb.sheetnames:
             ws = wb["Tổng hợp nhóm"]
             b7 = str(ws.cell(7, 2).value or "")
@@ -232,14 +262,24 @@ def main() -> int:
     mp = x / f"{PROJ}_Master.xlsx"
     if mp.exists():
         wb = openpyxl.load_workbook(str(mp))
-        for need in ("VA", "Audit", "Audit_Failed_Detail", "VA_Grouped"):
+        for need in ("VA", "Audit", "VA_Grouped"):
             if need not in wb.sheetnames:
                 fails.append(f"Master thiếu sheet {need}")
+        if "Audit_Failed_Detail" in wb.sheetnames:
+            fails.append("Master không tạo Audit_Failed_Detail khi config tắt (mặc định)")
         if "VA_Grouped" in wb.sheetnames:
             ws = wb["VA_Grouped"]
             hdr = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
             if "Mức độ (báo cáo)" not in hdr:
                 fails.append("VA_Grouped thiếu cột 'Mức độ (báo cáo)'")
+            if not any("C2" in str(dv.sqref) for dv in ws.data_validations.dataValidation):
+                fails.append("VA_Grouped thiếu dropdown mức độ ở C2:D")
+            if not ws.conditional_formatting:
+                fails.append("VA_Grouped thiếu conditional formatting cho C2:D")
+            tall = [r for r in range(2, ws.max_row + 1)
+                    if (ws.row_dimensions[r].height or 0) > 50]
+            if tall:
+                fails.append(f"VA_Grouped còn dòng cao > 50pt: {tall[:5]}")
         for sh in ("VA", "Audit"):
             if sh in wb.sheetnames:
                 ws = wb[sh]
