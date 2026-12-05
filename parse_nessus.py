@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -45,8 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", metavar="NAME", help="Tên hệ thống khi dùng --nessus.")
     p.add_argument("--system", metavar="NAME", help="Tên hệ thống cần xử lý (bỏ qua menu).")
     p.add_argument("--all", action="store_true", help="Xử lý mọi hệ thống, không hỏi.")
-    p.add_argument("--checklist", default=str(pipeline.DEFAULT_CHECKLIST), metavar="XLSX")
-    p.add_argument("--master", default=str(pipeline.DEFAULT_MASTER), metavar="XLSX")
+    p.add_argument("--checklist", metavar="XLSX",
+                   help="Checklist cụ thể (mặc định: tự dò inputs/<DuAn>/Checklist*.xlsx).")
+    p.add_argument("--master", metavar="XLSX",
+                   help="Master cụ thể (mặc định: tự dò inputs/<DuAn>/Master*.xlsx).")
     p.add_argument("--config", default=str(pipeline.DEFAULT_CONFIG), metavar="JSON")
     p.add_argument("--assets", metavar="XLSX", help="Excel/JSON phụ trợ điền thông tin tài sản.")
     p.add_argument("--zones", metavar="JSON", help='{"192.0.2.10": "DMZ"}')
@@ -71,7 +74,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[WARN] config: {w}")
 
     opts = pipeline.Options(
-        checklist=Path(args.checklist), master=Path(args.master),
         config_path=Path(args.config), zones=args.zones, assets=args.assets,
         zone_default=args.zone_default, customer=args.customer or "",
         system=args.system_name or "", period=args.period or "",
@@ -106,6 +108,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{'=' * 70}\n### {sysobj.name}\n{'=' * 70}")
         out_dir = (base_out / sysobj.name if args.overwrite
                    else pipeline.next_output_dir(base_out, sysobj.name))
+        # Checklist/Master: CLI > manifest cũ > inputs/<DuAn>/ > mặc định
+        prev = pipeline.read_manifest(out_dir)
+        ck_path, ck_src = pipeline.resolve_checklist(args.checklist, args.inputs,
+                                                     sysobj.name, prev)
+        ms_path, ms_src = pipeline.resolve_master(args.master, args.inputs,
+                                                  sysobj.name, prev)
+        print(f"[INFO] dùng checklist: {ck_path}  ({ck_src})")
+        print(f"[INFO] dùng master   : {ms_path}  ({ms_src})")
+        opts = replace(opts, checklist=ck_path, master=ms_path)
         try:
             ctx = pipeline.load_system(sysobj, opts, out_dir)
         except Exception as exc:
@@ -120,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
 
         xlsx_dir = out_dir / "xlsx"
         xlsx_dir.mkdir(parents=True, exist_ok=True)
-        pipeline.write_workbooks(ctx, xlsx_dir, opts)
+        outputs = pipeline.write_workbooks(ctx, xlsx_dir, opts)
+        manifest = pipeline.write_manifest(ctx, out_dir, sysobj.paths, outputs, opts)
+        print(f"[INFO] manifest: {manifest}")
         print(f"\nXong: {out_dir}")
         print("Bước tiếp theo: mở Excel, chỉnh dropdown CVSS/Exposure + cột 'Ảnh hưởng', "
               "Ctrl+S rồi chạy generate_report.py")

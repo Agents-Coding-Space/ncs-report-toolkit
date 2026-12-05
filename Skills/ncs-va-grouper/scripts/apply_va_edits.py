@@ -18,6 +18,7 @@ lệch → khôi phục bản gốc và báo lỗi (không để lại file hỏ
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -30,7 +31,7 @@ from _common import (CVSS_SHEET, DETAIL_COLS, DETAIL_SHEET, GROUP_COLS,
                      GROUPS_SHEET, GROUPS_SHEET_OLD, HDR_ROW, INFO_SHEET,
                      MAX_CELL, autofit_row, clean, cves_in, dump_json,
                      find_va_files, header_map, kbs_in, load_json,
-                     private_ips, render_template, resolve_product,
+                     private_ips, resolve_product,
                      setup_stdout, usns_in)
 
 FORMULA_COLS_S2 = ("T", "U", "V", "W", "X")
@@ -252,6 +253,30 @@ def learn(cache_path: Path, groups: dict[str, dict], llm_codes: set[str]) -> tup
     return added, skipped
 
 
+def update_manifest(system_dir: Path, payload: dict) -> Path | None:
+    """Cập nhật `outputs/<DuAn>/manifest.json`: va_groups_vi=true + stage 'va_enrich'."""
+    path = Path(system_dir) / "manifest.json"
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        print(f"  [WARN] manifest.json lỗi: {exc}")
+        return None
+    if not isinstance(data, dict):
+        return None
+    stages = list(data.get("stages_done") or [])
+    for stage in ("va_enrich",):
+        if stage not in stages:
+            stages.append(stage)
+    data["stages_done"] = stages
+    data["va_groups_vi"] = True
+    data["va_groups"] = len(payload.get("groups") or {})
+    data["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 # ---------------------------------------------------------------- main
 def main() -> int:
     setup_stdout()
@@ -327,6 +352,9 @@ def main() -> int:
         } for code, item in sorted(groups.items())},
     }
     dump_json(out_json, payload)
+    manifest = update_manifest(base, payload)
+    if manifest:
+        print(f"      manifest: {manifest}  (va_groups_vi=true)")
 
     overrides = [ov for item in enriched for ov in (item.get("overrides") or []) if ov]
     if args.overrides_out and overrides:

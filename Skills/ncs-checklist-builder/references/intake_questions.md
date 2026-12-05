@@ -118,7 +118,7 @@ Quy ước nhãn nguồn: `[Master]` = đã có trong `Master.xlsx`, chỉ xác 
 
 | # | Câu hỏi | Lựa chọn | Nguồn |
 |---|---|---|---|
-| F1 | Tên file & nơi lưu? | `(Khuyến nghị) Outputs/<DuAn>/Checklist_<DuAn>.xlsx` · `Đường dẫn khác` | `[HỎI]` |
+| F1 | Tên file & nơi lưu? | `(Khuyến nghị) inputs/<DuAn>/Checklist_<DuAn>.xlsx` · `Đường dẫn khác` | `[HỎI]` |
 | F2 | Gộp hay tách file? | `(Khuyến nghị) 1 file nhiều sheet theo OS/vai trò` · `Tách riêng từng OS` | `[HỎI]` |
 | F3 | Gắn `Policy_Key`/`Tech_Key` + `_CIS_Catalog`? | `(Khuyến nghị) Có — chạy thẳng map_cis_checklist.py` · `Không cần` | `[HỎI]`, mặc định **CÓ** |
 

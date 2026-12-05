@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import argparse
 import re
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 

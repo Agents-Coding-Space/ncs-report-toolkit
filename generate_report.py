@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -46,8 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "dùng khi nguồn không nằm trong inputs/ hay Evidence/.nessus/.")
     p.add_argument("--system", metavar="NAME", help="Tên hệ thống cần xuất báo cáo.")
     p.add_argument("--all", action="store_true", help="Xuất mọi hệ thống, không hỏi.")
-    p.add_argument("--checklist", default=str(pipeline.DEFAULT_CHECKLIST), metavar="XLSX")
-    p.add_argument("--master", default=str(pipeline.DEFAULT_MASTER), metavar="XLSX")
+    p.add_argument("--checklist", metavar="XLSX",
+                   help="Checklist cụ thể (mặc định: manifest.json → inputs/<DuAn>/Checklist*.xlsx).")
+    p.add_argument("--master", metavar="XLSX",
+                   help="Master cụ thể (mặc định: manifest.json → inputs/<DuAn>/Master*.xlsx).")
     p.add_argument("--template", default=str(pipeline.DEFAULT_TEMPLATE), metavar="DOCX")
     p.add_argument("--config", default=str(pipeline.DEFAULT_CONFIG), metavar="JSON")
     p.add_argument("--assets", metavar="XLSX")
@@ -100,7 +103,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[WARN] config: {w}")
 
     opts = pipeline.Options(
-        checklist=Path(args.checklist), master=Path(args.master),
         template=Path(args.template), config_path=Path(args.config),
         zones=args.zones, assets=args.assets, zone_default=args.zone_default,
         customer=args.customer or "", system=args.system_name or "",
@@ -137,7 +139,14 @@ def main(argv: list[str] | None = None) -> int:
     for name, (sys_dir, vas) in groups.items():
         print(f"\n{'=' * 70}\n### {name}  ({len(vas)} máy)\n{'=' * 70}")
 
-        paths = find_source(name)
+        # Nguồn .nessus: manifest.json (Bước 1) → CLI → inputs/ → Evidence/
+        manifest = pipeline.read_manifest(sys_dir)
+        paths = [pipeline.abs_path(p) for p in (manifest.get("nessus_paths") or [])]
+        paths = [p for p in paths if p.exists()]
+        if paths:
+            print(f"  [INFO] .nessus từ manifest.json: {len(paths)} file")
+        if not paths:
+            paths = find_source(name)
         if not paths and args.nessus:
             paths = [p for raw in args.nessus for p in
                      (sorted(Path(raw).rglob("*.nessus")) if Path(raw).is_dir()
@@ -148,8 +157,17 @@ def main(argv: list[str] | None = None) -> int:
             rc = 1
             continue
 
+        # Checklist/Master: CLI > manifest.json > inputs/<DuAn>/ > mặc định
+        ck_path, ck_src = pipeline.resolve_checklist(args.checklist, pipeline.INPUTS,
+                                                     name, manifest)
+        ms_path, ms_src = pipeline.resolve_master(args.master, pipeline.INPUTS,
+                                                  name, manifest)
+        print(f"  [INFO] checklist: {ck_path}  ({ck_src})")
+        print(f"  [INFO] master   : {ms_path}  ({ms_src})")
+        sys_opts = replace(opts, checklist=ck_path, master=ms_path)
+
         try:
-            ctx = pipeline.load_system(pipeline.System(name, paths), opts, sys_dir)
+            ctx = pipeline.load_system(pipeline.System(name, paths), sys_opts, sys_dir)
         except Exception as exc:
             print(f"[ERR] {name}: {exc}")
             rc = 1
@@ -171,10 +189,14 @@ def main(argv: list[str] | None = None) -> int:
             print("[1/3] Đồng bộ Master …")
             from src import build_master
             res = build_master.build(ctx, sys_dir / f"{name}_Master.xlsx",
-                                     template=Path(args.master))
+                                     template=ms_path)
             print(f"      {res['path']}")
 
-        pipeline.write_report(ctx, sys_dir, opts, no_pdf=args.no_pdf)
+        pipeline.write_report(ctx, sys_dir, sys_opts, no_pdf=args.no_pdf)
+        manifest = pipeline.update_manifest(
+            sys_dir, stages=["report"],
+            report=pipeline.rel_path(sys_dir / f"{name}_Report.docx", sys_dir))
+        print(f"  [INFO] manifest: {manifest}")
         print(f"\nXong: {sys_dir}")
     return rc
 

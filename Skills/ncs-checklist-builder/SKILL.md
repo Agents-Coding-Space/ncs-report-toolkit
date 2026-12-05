@@ -8,6 +8,10 @@ description: "Dựng Checklist đánh giá cấu hình an toàn (NCS) cho một 
 Sinh `Checklist_<DuAn>.xlsx` **đúng schema, đúng nguồn, không bịa dữ liệu** để
 `ncs-report-toolkit` đọc được ngay mà không cần sửa tay.
 
+> **Vị trí lưu chuẩn:** `inputs/<DuAn>/Checklist_<DuAn>.xlsx` (cùng chỗ với `*.nessus`
+> và `Master.xlsx` của dự án). `parse_nessus.py` tự dò file này khi chạy
+> `--system <DuAn>` mà không cần truyền `--checklist`.
+
 - Quy chuẩn cứng về file đầu ra: [`references/checklist_schema.md`](references/checklist_schema.md)
 - Bộ câu hỏi phỏng vấn bắt buộc: [`references/intake_questions.md`](references/intake_questions.md)
 
@@ -245,7 +249,7 @@ Với TCVN, `Cấp độ CIS` và `Mức độ rủi ro` lấy trực tiếp t�
 python scripts/build_checklist_xlsx.py `
     --catalog catalog/catalog.json `
     --merge-catalog catalog/manual_ubuntu24.json `
-    --out ../../Outputs/<DuAn>/Checklist_<DuAn>.xlsx `
+    --out ../../inputs/<DuAn>/Checklist_<DuAn>.xlsx `
     --master ../../Assets/Master.xlsx `
     --project "<Khách hàng> — <Hệ thống>" `
     --system "<Hệ thống thông tin>" `
@@ -304,9 +308,9 @@ Bộ cột mở rộng lấy **nguyên văn từ nguồn**, không suy diễn:
 # Bước 5 — Kiểm định trước khi bàn giao
 
 ```powershell
-python scripts/validate_checklist.py ../../Outputs/<DuAn>/Checklist_<DuAn>.xlsx `
+python scripts/validate_checklist.py ../../inputs/<DuAn>/Checklist_<DuAn>.xlsx `
     --toolkit ../.. `
-    --json ../../Outputs/<DuAn>/validate_report.json
+    --json ../../inputs/<DuAn>/validate_report.json
 ```
 
 `--toolkit ../..` trỏ về gốc `ncs-report-toolkit` để validator **import thật**

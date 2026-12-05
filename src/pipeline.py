@@ -76,6 +76,135 @@ def discover(root: Path | None = None, legacy: Path | None = None) -> list[Syste
     return out
 
 
+# ------------------------------------------------ inputs/<DuAn>/ + manifest.json
+MANIFEST_NAME = "manifest.json"
+
+
+def project_inputs(inputs_root: Path | str, name: str) -> Path:
+    """Thư mục dữ liệu vào của 1 dự án: `inputs/<DuAn>/` (fallback chính `inputs/`)."""
+    root = Path(inputs_root)
+    d = root / name
+    return d if d.is_dir() else root
+
+
+def _pick(folder: Path, patterns: tuple[str, ...], prefer: tuple[str, ...] = ()) -> Path | None:
+    """File .xlsx đầu tiên khớp `prefer` rồi tới `patterns` (bỏ file khoá ~$)."""
+    if not folder.is_dir():
+        return None
+    for pat in (*prefer, *patterns):
+        hits = sorted(p for p in folder.glob(pat)
+                      if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() == ".xlsx")
+        if hits:
+            return hits[0]
+    return None
+
+
+def abs_path(value) -> Path:
+    """Đường dẫn trong manifest: tuyệt đối giữ nguyên, tương đối tính từ gốc repo."""
+    p = Path(str(value or ""))
+    return p if p.is_absolute() else (ROOT / p)
+
+
+def rel_path(path, base: Path = ROOT) -> str:
+    """Chuẩn hoá về posix, tương đối so với `base` khi nằm trong cây đó."""
+    p = Path(str(path))
+    try:
+        return p.resolve().relative_to(Path(base).resolve()).as_posix()
+    except Exception:
+        return p.as_posix()
+
+
+_rel = rel_path                      # alias nội bộ
+
+
+def resolve_checklist(cli_value, inputs_root: Path | str, name: str,
+                      manifest: dict | None = None) -> tuple[Path, str]:
+    """Thứ tự ưu tiên: CLI → manifest.json → `inputs/<DuAn>/Checklist*.xlsx` → mặc định."""
+    if cli_value:
+        return Path(cli_value), "tham số --checklist"
+    if manifest and manifest.get("checklist"):
+        p = abs_path(manifest["checklist"])
+        if p.exists():
+            return p, "manifest.json"
+    hit = _pick(project_inputs(inputs_root, name),
+                ("Checklist*.xlsx", "*Checklist*.xlsx"),
+                prefer=("Checklist*_Mapped.xlsx", "*Checklist*_Mapped.xlsx"))
+    if hit:
+        return hit, f"dự án ({hit.parent.name}/)"
+    return DEFAULT_CHECKLIST, "mặc định Assets/Checklists"
+
+
+def resolve_master(cli_value, inputs_root: Path | str, name: str,
+                   manifest: dict | None = None) -> tuple[Path, str]:
+    """Thứ tự ưu tiên: CLI → manifest.json → `inputs/<DuAn>/Master*.xlsx` → mặc định."""
+    if cli_value:
+        return Path(cli_value), "tham số --master"
+    if manifest and manifest.get("master"):
+        p = abs_path(manifest["master"])
+        if p.exists():
+            return p, "manifest.json"
+    hit = _pick(project_inputs(inputs_root, name), ("Master*.xlsx", "*Master*.xlsx"))
+    if hit:
+        return hit, f"dự án ({hit.parent.name}/)"
+    return DEFAULT_MASTER, "mặc định Assets/Master.xlsx"
+
+
+def read_manifest(system_dir: Path | str) -> dict:
+    """Đọc `outputs/<DuAn>/manifest.json` (không có → {})."""
+    import json
+    p = Path(system_dir) / MANIFEST_NAME
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception as exc:
+        print(f"  [WARN] {p.name} lỗi: {exc}")
+        return {}
+
+
+def update_manifest(system_dir: Path | str, stages: list[str] | None = None,
+                    **fields) -> Path:
+    """Ghi/merge `manifest.json`: giữ khoá cũ, chỉ thêm stage mới (idempotent)."""
+    import json
+    d = Path(system_dir)
+    data = read_manifest(d)
+    done = list(data.get("stages_done") or [])
+    for s in stages or []:
+        if s and s not in done:
+            done.append(s)
+    data.update({k: v for k, v in fields.items() if v is not None})
+    data["stages_done"] = done
+    data.setdefault("project", d.name)
+    data.setdefault("created_at", datetime.now().isoformat(timespec="seconds"))
+    data["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    p = d / MANIFEST_NAME
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def write_manifest(ctx: dict, out_dir: Path, nessus_paths: list[Path],
+                   outputs: dict, opts: Options) -> Path:
+    """Manifest sau Bước 1 — đủ để Bước 2 chạy lại mà không cần nhập tham số."""
+    by_ip = {h.ip: h for h in ctx.get("hosts") or []}
+    hosts = []
+    for rec in outputs.get("hosts") or []:
+        h = by_ip.get(rec.get("host"))
+        hosts.append({
+            "label": getattr(h, "label", "") or rec.get("host", ""),
+            "ip": rec.get("host", ""),
+            "os_family": getattr(h, "os_family", "") or "",
+            "va": rel_path(rec.get("va", "")),
+            "audit": rel_path(rec.get("audit", "")),
+        })
+    return update_manifest(
+        out_dir, stages=["parse"], project=ctx.get("project") or out_dir.name,
+        nessus_paths=[rel_path(p) for p in nessus_paths],
+        checklist=rel_path(opts.checklist), master=rel_path(opts.master),
+        config=rel_path(opts.config_path), hosts=hosts, va_groups_vi=False)
+
+
 def next_output_dir(base: Path, name: str) -> Path:
     """outputs/<name>; nếu đã tồn tại → _v2, _v3, …"""
     p = base / name
@@ -479,9 +608,9 @@ def apply_va_edits(ctx: dict, va_paths: list[Path] | Path) -> list[str]:
                     cur["impact"] = e["impact"]
                 elif e["impact"] not in cur["impact"]:
                     cur["impact"] += f" [{host_tag}] {e['impact']}" if host_tag else f"; {e['impact']}"
-            for field in ("title", "solutions"):
-                if e.get(field) and not cur.get(field):
-                    cur[field] = e[field]
+            for key in ("title", "solutions"):
+                if e.get(key) and not cur.get(key):
+                    cur[key] = e[key]
             if host_tag:
                 cur.setdefault("_tags", []).append(host_tag)
 
@@ -543,10 +672,10 @@ def apply_va_groups_vi(ctx: dict, system_dir: Path) -> int:
         rec = groups.get(g.get("code"))
         if not rec:
             continue
-        for field in ("title", "description", "impact", "solutions"):
-            value = (rec.get(field) or "").strip()
+        for key in ("title", "description", "impact", "solutions"):
+            value = (rec.get(key) or "").strip()
             if value:
-                g[field] = value
+                g[key] = value
         n += 1
     return n
 
