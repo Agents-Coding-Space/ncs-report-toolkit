@@ -291,8 +291,83 @@ def ensure_rows(tbl: Table, n: int, keep: int = 1, template_idx: int = -1):
     return rows
 
 
+def _sub_paragraph(paragraph, pat, mapping: dict[str, str], mark: str) -> int:
+    """Thay token kể cả khi bị tách qua nhiều run, chỉ tô vàng đúng phần [Cần điền ...]."""
+    runs = paragraph.runs
+    if not runs:
+        return 0
+    full = "".join(r.text or "" for r in runs)
+    if not full:
+        return 0
+    matches = list(pat.finditer(full))
+    if not matches:
+        return 0
+
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for r in runs:
+        ln = len(r.text or "")
+        spans.append((pos, pos + ln))
+        pos += ln
+
+    n = 0
+    for m in reversed(matches):
+        m_start, m_end = m.start(), m.end()
+        repl = mapping[m.group(0)]
+        i0 = next(i for i, (a, b) in enumerate(spans) if b > m_start)
+        i1 = next(i for i, (a, b) in enumerate(spans) if b >= m_end)
+        rel_s = m_start - spans[i0][0]
+        rel_e = m_end - spans[i1][0]
+        if i0 == i1:
+            t = runs[i0].text or ""
+            runs[i0].text = t[:rel_s] + repl + t[rel_e:]
+            if mark in repl:
+                _highlight_run(runs[i0])
+        else:
+            prefix = (runs[i0].text or "")[:rel_s]
+            suffix = (runs[i1].text or "")[rel_e:]
+            for k in range(i0 + 1, i1):
+                runs[k].text = ""
+            if not prefix:
+                runs[i0].text = repl
+                runs[i1].text = suffix
+                if mark in repl:
+                    _highlight_run(runs[i0])
+            elif not suffix:
+                runs[i0].text = prefix
+                runs[i1].text = repl
+                if mark in repl:
+                    _highlight_run(runs[i1])
+            elif i0 + 1 < i1:
+                runs[i0].text = prefix
+                runs[i0 + 1].text = repl
+                runs[i1].text = suffix
+                if mark in repl:
+                    _highlight_run(runs[i0 + 1])
+            else:
+                runs[i0].text = prefix
+                runs[i1].text = suffix
+                new_r = OxmlElement("w:r")
+                proto_rpr = runs[i1]._r.find(qn("w:rPr")) or runs[i0]._r.find(qn("w:rPr"))
+                if proto_rpr is not None:
+                    rpr = copy.deepcopy(proto_rpr)
+                    for hl in rpr.findall(qn("w:highlight")):
+                        rpr.remove(hl)
+                    new_r.append(rpr)
+                wt = OxmlElement("w:t")
+                if repl.startswith(" ") or repl.endswith(" "):
+                    wt.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                wt.text = repl
+                new_r.append(wt)
+                if mark in repl:
+                    _highlight_run(new_r)
+                runs[i1]._r.addprevious(new_r)
+        n += 1
+    return n
+
+
 def replace_text_everywhere(doc, mapping: dict[str, str]) -> int:
-    """Thay token trong mọi paragraph + table cell, giữ định dạng run.
+    """Thay token trong mọi paragraph + table cell (kể cả tách qua nhiều run).
 
     Highlight vàng của template được xoá trước khi thay; sau khi thay, run nào còn
     chứa token `[Cần điền ...]` sẽ được bật lại highlight để người review thấy ngay.
@@ -301,39 +376,27 @@ def replace_text_everywhere(doc, mapping: dict[str, str]) -> int:
     pat = re.compile("|".join(re.escape(k) for k in sorted(mapping, key=len, reverse=True)))
     mark = theme.MISSING_TMPL.split("{")[0]
 
-    def sub_runs(paragraph):
-        nonlocal n
-        for run in paragraph.runs:
-            if not run.text:
-                continue
-            new = pat.sub(lambda m: mapping[m.group(0)], run.text)
-            if new != run.text:
-                run.text = new
-                n += 1
-            if mark in new:
-                _highlight_run(run)
-
     _clear_highlights(doc)
     for p in doc.paragraphs:
-        sub_runs(p)
+        n += _sub_paragraph(p, pat, mapping, mark)
     for t in doc.tables:
         for row in t.rows:
             for cell in row.cells:
                 for p in cell.paragraphs:
-                    sub_runs(p)
+                    n += _sub_paragraph(p, pat, mapping, mark)
     for sec in doc.sections:
         for hf in (sec.header, sec.footer):
             for p in hf.paragraphs:
-                sub_runs(p)
+                n += _sub_paragraph(p, pat, mapping, mark)
     # Textbox / shape trên trang bìa không nằm trong doc.paragraphs → quét thẳng w:t
     for t in doc.element.body.iter(qn("w:t")):
         if t.text and pat.search(t.text):
             t.text = pat.sub(lambda m: mapping[m.group(0)], t.text)
             n += 1
-            if mark in t.text:
-                r = t.getparent()
-                if r is not None and r.tag == qn("w:r"):
-                    _highlight_run(r)
+        if t.text and mark in t.text:
+            r = t.getparent()
+            if r is not None and r.tag == qn("w:r"):
+                _highlight_run(r)
     return n
 
 
@@ -391,11 +454,37 @@ def _level(g: dict) -> str:
     return (g.get("report_level") or g.get("severity") or "")
 
 
+def _rollup_host(host, checklist) -> list[tuple]:
+    """Roll-up kết quả Audit theo từng Mã kiểm tra — khớp Bảng 5.2/5.3 và _Audit.xlsx."""
+    fam = getattr(host, "os_family", "") or ""
+    crits = checklist.criteria(fam) if checklist else []
+    if crits:
+        out = []
+        for crit in crits:
+            wanted = {crit.code} | set(crit.cis_ids)
+            items = [a for a in host.audits if a.code in wanted]
+            if not items:
+                res = "WARNING" if crit.is_manual else ""
+            else:
+                res = max(items, key=lambda a: RESULT_RANK.get(a.result, 0)).result
+            out.append((crit, res))
+        return out
+    by_code: dict[str, list] = defaultdict(list)
+    for a in host.audits:
+        by_code[a.code or ""].append(a)
+    idx = checklist.index(fam) if checklist else {}
+    return [
+        (idx.get(code), max(items, key=lambda a: RESULT_RANK.get(a.result, 0)).result)
+        for code, items in by_code.items()
+    ]
+
+
 def _host_stats(hosts, checklist, groups=None):
     """Thống kê theo host.
 
     crit/high/med/low = số NHÓM nguyên nhân (MC-xx) ảnh hưởng host đó — khớp bảng
-    4.1 với 4.2 (mỗi nhóm là 1 dòng). raw_* = số plugin gốc (chỉ để đối soát).
+    4.1 với 4.2 (mỗi nhóm là 1 dòng). pass/fail/na/warn = số MÃ KIỂM TRA đã roll-up
+    để khớp 100% Bảng 2.1/2.2/5.1 với Bảng 5.2/5.3 và file _Audit.xlsx.
     """
     by_host = defaultdict(lambda: Counter())
     for g in (groups or []):
@@ -404,7 +493,7 @@ def _host_stats(hosts, checklist, groups=None):
     out = {}
     for h in hosts:
         cnt = Counter(v.severity for v in h.vulns)
-        res = Counter(a.result for a in h.audits)
+        res = Counter(r for _, r in _rollup_host(h, checklist))
         gc = by_host[h.ip]
         n_pass = res.get("PASSED", 0)
         n_fail = res.get("FAILED", 0) + res.get("ERROR", 0)
@@ -415,18 +504,30 @@ def _host_stats(hosts, checklist, groups=None):
             "info": gc.get("Thông tin", 0),
             "raw_crit": cnt.get(4, 0), "raw_high": cnt.get(3, 0),
             "raw_med": cnt.get(2, 0), "raw_low": cnt.get(1, 0), "raw_info": cnt.get(0, 0),
-            "pass": n_pass, "fail": n_fail, "na": res.get("N/A", 0) + res.get("", 0),
-            "warn": res.get("WARNING", 0),
+            "pass": n_pass, "fail": n_fail, "na": res.get("N/A", 0),
+            "warn": res.get("WARNING", 0) + res.get("", 0),
             "rate": f"{n_pass / total * 100:.1f}%" if total else "—",
         }
     return out
 
 
+def _normalize_os(os_str: str) -> str:
+    """Chuẩn hoá tên HĐH: gộp bản patch/build cùng đời, tách khác phiên bản (2016 vs 2022)."""
+    s = re.sub(r"\s+", " ", (os_str or "")).strip()
+    if not s:
+        return "Không xác định"
+    s = re.sub(r"^Linux\s+Kernel\s+[\d.\-\w]+\s+on\s+", "", s, flags=re.I)
+    s = re.sub(r"\b(Ubuntu\s+\d+\.\d+)\.\d+\b", r"\1", s, flags=re.I)
+    s = re.sub(r"\s*\(?Build\s+\d+[^)]*\)?", "", s, flags=re.I)
+    return re.sub(r"\s+", " ", s).strip() or "Không xác định"
+
+
 def _os_groups(hosts):
-    """Nhóm host theo (os_family, os_string) → danh sách host."""
+    """Nhóm host theo (os_family, os_normalized, benchmark) → danh sách host."""
     g = defaultdict(list)
     for h in hosts:
-        g[(h.os_family, h.os or "Không xác định")].append(h)
+        bench = (getattr(h, "benchmark_name", "") or "").strip().lower()
+        g[(h.os_family, _normalize_os(h.os), bench)].append(h)
     return g
 
 
@@ -502,7 +603,9 @@ def build(ctx: dict, out_docx: Path, template: Path) -> dict:
     _fill_group_stats(doc, hosts, checklist)
     _fill_per_host_blocks(doc, hosts, checklist, stats)
     _fill_roadmap(doc, groups)
+    _fill_conclusion(doc, meta, hosts, groups, stats, tot)
     _fill_appendix(doc, hosts, checklist)
+    _ensure_appendix_c(doc)
 
     out_docx.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_docx))
@@ -546,6 +649,7 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
     author = (meta.get("author") or "").strip()
     reviewer = (meta.get("reviewer") or "").strip()
     approver = (meta.get("approver") or "").strip()
+    cvss_short = re.sub(r"^CVSS\s+", "", cvss_label, flags=re.I).strip() or cvss_label
 
     # 1) thay token trong toàn tài liệu TRƯỚC (hàm này xoá mọi highlight cũ)
     replace_text_everywhere(doc, {
@@ -564,7 +668,7 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
         "CVSS v3.1": cvss_label,        # câu phương pháp luận trong SAMPLE
         "[Tên bộ tiêu chuẩn, phiên bản, mức áp dụng]":
             benchmark or _need("Bộ tiêu chuẩn đánh giá"),
-        "[Phiên bản áp dụng]": cvss_label,
+        "[Phiên bản áp dụng]": cvss_short,
         "[Nessus Professional]": va_tool or _need("Công cụ rà quét"),
         "[CIS Benchmark cho hệ điều hành máy chủ]":
             benchmark or _need("Bộ tiêu chuẩn đánh giá"),
@@ -624,7 +728,8 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
         if not val:
             set_cell(row.cells[1], _need(labels.get(key, key)), highlight=True)
         else:
-            set_cell(row.cells[1], val, highlight=yellow and not val.strip())
+            has_need = theme.MISSING_MARK in val
+            set_cell(row.cells[1], val, highlight=has_need or (yellow and not val.strip()))
 
 
 def _month_year(date: str) -> str:
@@ -947,21 +1052,21 @@ def _fill_audit_overview(doc, hosts, stats):
 def _group_stats(hosts, checklist):
     agg = defaultdict(Counter)
     for h in hosts:
-        idx = checklist.index(h.os_family)
-        for a in h.audits:
-            crit = idx.get(a.code)
-            if not crit:
-                continue
-            agg[crit.group or "Khác"][a.result] += 1
+        for crit, res in _rollup_host(h, checklist):
+            grp = (crit.group or "Khác") if crit else "Khác"
+            agg[grp][res] += 1
     return agg
 
 
 def _ordered_groups(agg, hosts, checklist):
     """Giữ thứ tự nhóm theo checklist gốc; nhóm lạ xếp cuối."""
-    fam = hosts[0].os_family if hosts else ""
-    order = checklist.group_order(fam)
+    order: list[str] = []
+    for h in hosts:
+        for g in checklist.group_order(h.os_family):
+            if g not in order:
+                order.append(g)
     items = list(agg.items())
-    items.sort(key=lambda kv: (order.index(kv[0]) if kv[0] in order else 99, kv[0]))
+    items.sort(key=lambda kv: (order.index(kv[0]) if kv[0] in order else 999, kv[0]))
     return items
 
 
@@ -1041,6 +1146,51 @@ def _fill_per_host_blocks(doc, hosts, checklist, stats):
         cursor = new_els[-1]
 
 
+def _set_appendix_note(p: Paragraph, apx_label: str) -> None:
+    """'Ghi chú: Xem chi tiết tại ' + hyperlink 'phụ lục X.Y' trỏ xuống Appendix_X_Y."""
+    proto = None
+    if p.runs:
+        rpr = p.runs[0]._r.find(qn("w:rPr"))
+        if rpr is not None:
+            proto = copy.deepcopy(rpr)
+            for hl in proto.findall(qn("w:highlight")):
+                proto.remove(hl)
+    for ch in list(p._p):
+        if ch.tag not in (qn("w:pPr"), qn("w:bookmarkStart"), qn("w:bookmarkEnd")):
+            p._p.remove(ch)
+
+    lead = p.add_run("Ghi chú: Xem chi tiết tại ")
+    if proto is not None:
+        old = lead._r.find(qn("w:rPr"))
+        if old is not None:
+            lead._r.remove(old)
+        lead._r.insert(0, copy.deepcopy(proto))
+
+    anchor = f"Appendix_{apx_label.replace('.', '_')}"
+    hl = OxmlElement("w:hyperlink")
+    hl.set(qn("w:anchor"), anchor)
+    hl.set(qn("w:history"), "1")
+    r = OxmlElement("w:r")
+    rpr = copy.deepcopy(proto) if proto is not None else OxmlElement("w:rPr")
+    for tag in ("w:color", "w:u"):
+        for old in rpr.findall(qn(tag)):
+            rpr.remove(old)
+    if rpr.find(qn("w:i")) is None:
+        rpr.append(OxmlElement("w:i"))
+    col = OxmlElement("w:color")
+    col.set(qn("w:val"), "0563C1")
+    rpr.append(col)
+    u = OxmlElement("w:u")
+    u.set(qn("w:val"), "single")
+    rpr.append(u)
+    r.append(rpr)
+    t = OxmlElement("w:t")
+    t.text = f"phụ lục {apx_label}"
+    r.append(t)
+    hl.append(r)
+    p._p.append(hl)
+
+
 def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_of):
     p = Paragraph(els[0], doc)
     _set_para_text(p, f"5.3.{seq}. Máy chủ ")
@@ -1050,21 +1200,19 @@ def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_o
         note = Paragraph(els[1], doc)
         apx = appendix_of.get(host.ip, "")
         if apx:
-            _set_para_text(note, f"Ghi chú: Xem chi tiết tại phụ lục {apx}")
+            _set_appendix_note(note, apx)
         else:
             delete_element(els[1])
 
     tbl = Table(els[2], doc)
-    idx = checklist.index(host.os_family)
     per = defaultdict(Counter)
-    for a in host.audits:
-        crit = idx.get(a.code)
-        if not crit:
-            continue
-        per[crit.group or "Khác"][a.result] += 1
-    rows = ensure_rows(tbl, len(group_names) + 1, keep=1, template_idx=1)
+    for crit, res in _rollup_host(host, checklist):
+        grp = (crit.group or "Khác") if crit else "Khác"
+        per[grp][res] += 1
+    host_groups = [g for g, _ in _ordered_groups(per, [host], checklist)] or list(group_names)
+    rows = ensure_rows(tbl, len(host_groups) + 1, keep=1, template_idx=1)
     tp = tf = 0
-    for i, (row, grp) in enumerate(zip(rows, group_names), 1):
+    for i, (row, grp) in enumerate(zip(rows, host_groups), 1):
         res = per.get(grp, Counter())
         npass = res.get("PASSED", 0)
         nfail = res.get("FAILED", 0) + res.get("ERROR", 0)
@@ -1079,8 +1227,8 @@ def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_o
         shade_cell(row.cells[2], "92D050")
         shade_cell(row.cells[3], "FBE2D5")
         shade_cell(row.cells[4], "FBE2D5")
-    if len(rows) > len(group_names):
-        row = rows[len(group_names)]
+    if len(rows) > len(host_groups):
+        row = rows[len(host_groups)]
         total = tp + tf
         vals = ["", "Tổng cộng", tp, tf, f"{tp / total * 100:.1f}%" if total else "—"]
         for c, v in enumerate(vals):
@@ -1109,6 +1257,79 @@ def _fill_roadmap(doc, groups):
                          align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 1, 4) else None)
         style_cell(row.cells[0], _prio_style(), _prio_key(_level(g)))
         _text_color(row.cells[4], theme.ROADMAP_STATUS_FONT)
+
+
+# ---------------------------------------------------------------- 11. kết luận
+def _fill_conclusion(doc, meta, hosts, groups, stats, tot):
+    """Xoá sạch đoạn mẫu giả ở '7. KẾT LUẬN' → điền từ Master hoặc tóm tắt số liệu thật + vàng."""
+    body = doc.element.body
+    children = list(body)
+    start = None
+    for i, ch in enumerate(children):
+        if ch.tag.split("}")[-1] != "p":
+            continue
+        p = Paragraph(ch, doc)
+        if _is_toc(p):
+            continue
+        if (p.text or "").strip().startswith("7. KẾT LUẬN"):
+            start = i
+            break
+    if start is None:
+        return
+
+    end = len(children)
+    for i in range(start + 1, len(children)):
+        ch = children[i]
+        if ch.tag.split("}")[-1] != "p":
+            continue
+        p = Paragraph(ch, doc)
+        if _is_toc(p):
+            continue
+        txt = (p.text or "").strip().upper()
+        if (p.style is not None and p.style.name == "Heading 2" and txt) or txt.startswith("PHỤ LỤC"):
+            end = i
+            break
+
+    proto_p = next((copy.deepcopy(ch) for ch in children[start + 1:end]
+                    if ch.tag.split("}")[-1] == "p" and _p_text(ch).strip()), None)
+    for ch in children[start + 1:end]:
+        delete_element(ch)
+
+    def _append_p(text: str, highlight: bool = False) -> None:
+        nonlocal anchor
+        if proto_p is not None:
+            el = copy.deepcopy(proto_p)
+            anchor.getparent().insert(list(anchor.getparent()).index(anchor) + 1, el)
+            _set_para_text(Paragraph(el, doc), text, highlight=highlight)
+        else:
+            np = doc.add_paragraph()
+            el = np._p
+            anchor.getparent().insert(list(anchor.getparent()).index(anchor) + 1, el)
+            r = np.add_run(text)
+            if highlight:
+                _highlight_run(r)
+        anchor = el
+
+    anchor = children[start]
+    custom = (meta.get("conclusion") or "").strip()
+    if custom:
+        for line in custom.splitlines():
+            line = line.strip()
+            if line:
+                _append_p(line, highlight=False)
+        return
+
+    total_audit = tot["pass"] + tot["fail"]
+    rate = f"{tot['pass'] / total_audit * 100:.1f}%" if total_audit else "—"
+    total_va = tot["crit"] + tot["high"] + tot["med"] + tot["low"]
+    summary = (
+        f"Qua đánh giá an toàn thông tin trên {len(hosts)} máy chủ, hệ thống ghi nhận "
+        f"{total_va} nhóm lỗ hổng bảo mật ({tot['crit']} Nghiêm trọng, {tot['high']} Cao, "
+        f"{tot['med']} Trung bình, {tot['low']} Thấp) và kết quả kiểm tra cấu hình an toàn "
+        f"đạt {tot['pass']}/{total_audit} tiêu chí ({rate})."
+    )
+    _append_p(summary, highlight=False)
+    _append_p(_need("Kết luận chi tiết và kiến nghị ưu tiên"), highlight=True)
 
 
 # ---------------------------------------------------------------- 12. phụ lục
@@ -1141,6 +1362,7 @@ def _fill_appendix(doc, hosts, checklist):
             if src is None:
                 continue
             blk = _clone_appendix_block(doc, src)
+            pool.append(blk)
         used.add(id(blk))
         _fill_appendix_block(doc, blk, os_groups[key], checklist, label, key[1])
 
@@ -1151,32 +1373,50 @@ def _fill_appendix(doc, hosts, checklist):
                 delete_element(el)
 
     _drop_empty_outer_sections(doc, {k[0] for k in os_groups})
-    _fill_outer_appendix_hosts(doc, os_groups)
+    _remove_outer_appendix_apply_to(doc)
     _fix_toc_os_text(doc, os_groups)
     _rebind_detail_bookmarks(doc, hosts)
+    _rebind_appendix_bookmarks(doc)
+
+
+def _strip_bookmarks(body, prefix: str) -> None:
+    """Xoá cặp bookmarkStart/bookmarkEnd có tên bắt đầu bằng `prefix`."""
+    drop_ids = set()
+    for el in list(body.iter(qn("w:bookmarkStart"))):
+        name = el.get(qn("w:name")) or ""
+        if name.startswith(prefix):
+            bid = el.get(qn("w:id"))
+            if bid is not None:
+                drop_ids.add(bid)
+            el.getparent().remove(el)
+    if drop_ids:
+        for el in list(body.iter(qn("w:bookmarkEnd"))):
+            if el.get(qn("w:id")) in drop_ids:
+                el.getparent().remove(el)
+
+
+def _next_bookmark_id(body) -> int:
+    used = [int(v) for el in body.iter(qn("w:bookmarkStart"))
+            if (v := el.get(qn("w:id"))) and v.lstrip("-").isdigit()]
+    return (max(used) + 1) if used else 1
+
+
+def _attach_bookmark(p_el, nid: int, name: str) -> None:
+    start = OxmlElement("w:bookmarkStart")
+    start.set(qn("w:id"), str(nid))
+    start.set(qn("w:name"), name)
+    end = OxmlElement("w:bookmarkEnd")
+    end.set(qn("w:id"), str(nid))
+    pos = 1 if len(p_el) and p_el[0].tag == qn("w:pPr") else 0
+    p_el.insert(pos, start)
+    p_el.append(end)
 
 
 def _rebind_detail_bookmarks(doc, hosts) -> None:
-    """Gắn lại bookmark Detail_Host_XX vào đúng dòng host trong phụ lục.
-
-    SAMPLE chỉ có 3 bookmark mẫu đặt trên heading A.1/A.2/B.1 — không đủ khi có
-    nhiều host. Hàm này xoá bookmark cũ rồi gắn bookmark mới lên dòng
-    `hostname (IP)` của từng host để link ở bảng 2.2 luôn nhảy đúng chỗ.
-    """
+    """Gắn lại bookmark Detail_Host_XX vào đúng dòng host trong phụ lục."""
     body = doc.element.body
-    tags = (qn("w:bookmarkStart"), qn("w:bookmarkEnd"))
-    # 1) xoá bookmark Detail_Host_* cũ
-    for el in list(body.iter()):
-        if el.tag not in tags:
-            continue
-        name = el.get(qn("w:name")) if el.tag == qn("w:bookmarkStart") else None
-        if name and name.startswith("Detail_Host_"):
-            el.getparent().remove(el)
-    # 2) id mới = max id hiện có + 1
-    used = [int(v) for el in body.iter(qn("w:bookmarkStart"))
-            if (v := el.get(qn("w:id"))) and v.lstrip("-").isdigit()]
-    nid = (max(used) + 1) if used else 1
-    # 3) gắn bookmark lên dòng host tương ứng
+    _strip_bookmarks(body, "Detail_Host_")
+    nid = _next_bookmark_id(body)
     want = {f"{h.label} ({h.ip})": f"Detail_Host_{i:02d}"
             for i, h in enumerate(hosts, 1)}
     done = set()
@@ -1187,15 +1427,32 @@ def _rebind_detail_bookmarks(doc, hosts) -> None:
         name = want.get(txt)
         if not name or name in done:
             continue
-        start = OxmlElement("w:bookmarkStart")
-        start.set(qn("w:id"), str(nid))
-        start.set(qn("w:name"), name)
-        end = OxmlElement("w:bookmarkEnd")
-        end.set(qn("w:id"), str(nid))
-        ch.insert(0, start)
-        ch.append(end)
+        _attach_bookmark(ch, nid, name)
         nid += 1
         done.add(name)
+
+
+def _rebind_appendix_bookmarks(doc) -> None:
+    """Gắn bookmark Appendix_X_Y lên từng heading X.Y. Kết quả chi tiết..."""
+    body = doc.element.body
+    _strip_bookmarks(body, "Appendix_")
+    nid = _next_bookmark_id(body)
+    done = set()
+    for ch in body:
+        if ch.tag != qn("w:p"):
+            continue
+        p = Paragraph(ch, doc)
+        if _is_toc(p):
+            continue
+        m = re.match(r"^([A-Z]\.\d+)\.\s*Kết quả chi tiết", (p.text or "").strip())
+        if not m:
+            continue
+        anchor = f"Appendix_{m.group(1).replace('.', '_')}"
+        if anchor in done:
+            continue
+        _attach_bookmark(ch, nid, anchor)
+        nid += 1
+        done.add(anchor)
 
 
 def _drop_empty_outer_sections(doc, families: set[str]):
@@ -1234,13 +1491,11 @@ def _flush_outer(doc, fam, pending, families: set[str]):
         delete_element(ch)
 
 
-def _fill_outer_appendix_hosts(doc, os_groups):
-    """Điền danh sách host cho khối 'PHỤ LỤC A/B' (trước heading A.1/B.1)."""
+def _remove_outer_appendix_apply_to(doc) -> None:
+    """Xoá dòng 'Áp dụng cho:' + [hostname] ([IP]) bị lặp thừa ở đầu PHỤ LỤC A/B."""
     body = doc.element.body
-    children = list(body)
-    cur_fam = None
-    pending = []
-    for ch in children:
+    in_outer = False
+    for ch in list(body):
         if ch.tag.split("}")[-1] != "p":
             continue
         p = Paragraph(ch, doc)
@@ -1248,30 +1503,16 @@ def _fill_outer_appendix_hosts(doc, os_groups):
             continue
         txt = (p.text or "").strip()
         if p.style is not None and p.style.name == "Heading 2" and txt.upper().startswith("PHỤ LỤC"):
-            cur_fam = _family_of_heading(txt)
-            pending = []
+            in_outer = bool(_family_of_heading(txt))
             continue
         if re.match(r"^[A-Z]\.\d+\.\s*Kết quả chi tiết", txt):
-            cur_fam = None
+            in_outer = False
             continue
-        if cur_fam and (txt.startswith("[hostname") or ("[IP]" in txt and
-                                                       p.style is not None and
-                                                       p.style.name == "List Paragraph")):
-            pending.append((ch, p))
-            continue
-        if pending and txt and not txt.startswith("Áp dụng cho"):
-            _apply_outer_hosts(pending, cur_fam, os_groups)
-            pending = []
-    if pending:
-        _apply_outer_hosts(pending, cur_fam, os_groups)
-
-
-def _apply_outer_hosts(pending, fam, os_groups):
-    hosts = [h for k, v in os_groups.items() if k[0] == fam for h in v]
-    for i, (ch, p) in enumerate(pending):
-        if i < len(hosts):
-            _set_para_text(p, f"{hosts[i].label} ({hosts[i].ip})")
-        else:
+        if in_outer and (
+            txt.startswith("Áp dụng cho")
+            or txt.startswith("[hostname")
+            or (p.style is not None and p.style.name == "List Paragraph" and "[IP]" in txt)
+        ):
             delete_element(ch)
 
 
@@ -1337,6 +1578,42 @@ def _clone_appendix_block(doc, blk) -> dict:
             "prefix": blk.get("prefix", "A")}
 
 
+def _is_merged_appendix_table(tbl: Table) -> tuple[bool, int, int]:
+    """Nhận diện bảng phụ lục gộp mới (có dòng ngăn cách N1, N2… + gridSpan=4)."""
+    grp_idx = -1
+    item_idx = -1
+    for r_idx in range(1, len(tbl.rows)):
+        tr = tbl.rows[r_idx]._tr
+        tcs = tr.findall(qn("w:tc"))
+        first_txt = _p_text(tcs[0]).strip() if tcs else ""
+        if grp_idx < 0 and (len(tcs) == 2 or re.fullmatch(r"N\d+", first_txt)):
+            grp_idx = r_idx
+            continue
+        if grp_idx >= 0 and len(tcs) >= 5 and "tự bổ sung" not in first_txt.lower():
+            item_idx = r_idx
+            break
+    return (grp_idx >= 1 and item_idx >= 1, grp_idx, item_idx)
+
+
+def _crit_overall(crit, fam_hosts) -> tuple[str, list[str]]:
+    """Tổng hợp kết quả 1 tiêu chí trên cả nhóm máy (khớp cả crit.code + cis_ids)."""
+    wanted = {crit.code} | set(crit.cis_ids)
+    results = []
+    fail_ips = []
+    for h in fam_hosts:
+        its = [a for a in h.audits if a.code in wanted]
+        if not its:
+            continue
+        worst = max(its, key=lambda a: RESULT_RANK.get(a.result, 0)).result
+        results.append(worst)
+        if worst in ("FAILED", "ERROR"):
+            fail_ips.append(h.ip)
+    overall = max(results, key=lambda s: RESULT_RANK.get(s, 0)) if results else ""
+    if not overall and crit.is_manual:
+        overall = "WARNING"
+    return overall, fail_ips
+
+
 def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
     fam = fam_hosts[0].os_family
     crits = checklist.criteria(fam)
@@ -1346,33 +1623,149 @@ def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
     order = checklist.group_order(fam)
     ordered = sorted(buckets.keys(), key=lambda g: (order.index(g) if g in order else 99, g))
 
-    for gi, tbl in enumerate(blk["tables"]):
-        grp = ordered[gi] if gi < len(ordered) else None
-        items = buckets.get(grp, []) if grp else []
-        rows = ensure_rows(tbl, len(items), keep=1, template_idx=1)
-        for i, (row, crit) in enumerate(zip(rows, items), 1):
-            results = []
-            fail_ips = []
-            for h in fam_hosts:
-                its = [a for a in h.audits if a.code == crit.code]
-                if not its:
-                    continue
-                worst = max(its, key=lambda a: RESULT_RANK.get(a.result, 0)).result
-                results.append(worst)
-                if worst in ("FAILED", "ERROR"):
-                    fail_ips.append(h.ip)
-            overall = max(results, key=lambda s: RESULT_RANK.get(s, 0)) if results else ""
-            vals = [i, crit.title, RESULT_VI.get(overall, overall),
-                    "\n".join(fail_ips) if fail_ips else "",
-                    (crit.recommend or "") if overall in ("FAILED", "ERROR") else ""]
-            for c, v in enumerate(vals):
-                if c < len(row.cells):
-                    set_cell(row.cells[c], v,
-                             align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 2) else None)
-            style_cell(row.cells[2], RESULT_STYLE, overall)
+    merged_tbl = blk["tables"][0] if len(blk["tables"]) == 1 else None
+    is_merged, grp_idx, item_idx = (
+        _is_merged_appendix_table(merged_tbl) if merged_tbl is not None else (False, -1, -1)
+    )
+    if is_merged and merged_tbl is not None:
+        proto_grp = copy.deepcopy(merged_tbl.rows[grp_idx]._tr)
+        proto_item = copy.deepcopy(merged_tbl.rows[item_idx]._tr)
+        clear_data_rows(merged_tbl, keep=1)
+        for gi, grp_name in enumerate(ordered, 1):
+            merged_tbl._tbl.append(copy.deepcopy(proto_grp))
+            grow = merged_tbl.rows[-1]
+            set_cell(grow.cells[0], f"N{gi}", align=WD_ALIGN_PARAGRAPH.CENTER)
+            if len(grow.cells) > 1:
+                set_cell(grow.cells[1], grp_name, bold=True)
+            for i, crit in enumerate(buckets.get(grp_name, []), 1):
+                overall, fail_ips = _crit_overall(crit, fam_hosts)
+                merged_tbl._tbl.append(copy.deepcopy(proto_item))
+                irow = merged_tbl.rows[-1]
+                vals = [i, crit.title, RESULT_VI.get(overall, overall),
+                        "\n".join(fail_ips) if fail_ips else "",
+                        (crit.recommend or "") if overall in ("FAILED", "ERROR") else ""]
+                for c, v in enumerate(vals):
+                    if c < len(irow.cells):
+                        set_cell(irow.cells[c], v,
+                                 align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 2) else None)
+                style_cell(irow.cells[2], RESULT_STYLE, overall)
+    else:
+        for gi, tbl in enumerate(blk["tables"]):
+            grp = ordered[gi] if gi < len(ordered) else None
+            items = buckets.get(grp, []) if grp else []
+            rows = ensure_rows(tbl, len(items), keep=1, template_idx=1)
+            for i, (row, crit) in enumerate(zip(rows, items), 1):
+                overall, fail_ips = _crit_overall(crit, fam_hosts)
+                vals = [i, crit.title, RESULT_VI.get(overall, overall),
+                        "\n".join(fail_ips) if fail_ips else "",
+                        (crit.recommend or "") if overall in ("FAILED", "ERROR") else ""]
+                for c, v in enumerate(vals):
+                    if c < len(row.cells):
+                        set_cell(row.cells[c], v,
+                                 align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 2) else None)
+                style_cell(row.cells[2], RESULT_STYLE, overall)
 
     _rewrite_appendix_heading(doc, blk, label, os_text, fam_hosts)
     _rewrite_group_headings(doc, blk, label, ordered)
+
+
+_CVSS_METRIC_ROWS = (
+    ("AV – Attack Vector", "Network (N), Adjacent (A), Local (L), Physical (P)",
+     "Cách thức và phạm vi tiếp cận để khai thác lỗ hổng (từ mạng ngoài, mạng lân cận, cục bộ hay tiếp xúc vật lý)."),
+    ("AC – Attack Complexity", "Low (L), High (H)",
+     "Mức độ phức tạp của điều kiện kỹ thuật mà kẻ tấn công phải vượt qua để khai thác thành công."),
+    ("PR – Privileges Required", "None (N), Low (L), High (H)",
+     "Mức đặc quyền tài khoản mà kẻ tấn công cần có trước khi thực hiện khai thác."),
+    ("UI – User Interaction", "None (N), Required (R)",
+     "Lỗ hổng có đòi hỏi người dùng hợp lệ thực hiện thao tác (mở tệp, nhấp liên kết…) hay không."),
+    ("S – Scope", "Unchanged (U), Changed (C)",
+     "Việc khai thác có vượt ra ngoài phạm vi bảo mật ban đầu sang thành phần/hệ thống khác hay không."),
+    ("C – Confidentiality", "None (N), Low (L), High (H)",
+     "Mức độ ảnh hưởng tới tính bí mật (rò rỉ dữ liệu, thông tin cấu hình hoặc khóa xác thực)."),
+    ("I – Integrity", "None (N), Low (L), High (H)",
+     "Mức độ ảnh hưởng tới tính toàn vẹn (sửa đổi, chèn hoặc làm sai lệch dữ liệu/hệ thống)."),
+    ("A – Availability", "None (N), Low (L), High (H)",
+     "Mức độ ảnh hưởng tới tính sẵn sàng (gián đoạn dịch vụ, treo ứng dụng hoặc từ chối dịch vụ)."),
+)
+
+
+def _set_cell_borders(cell, color: str = "BFBFBF") -> None:
+    tcPr = cell._tc.get_or_add_tcPr()
+    for old in tcPr.findall(qn("w:tcBorders")):
+        tcPr.remove(old)
+    borders = OxmlElement("w:tcBorders")
+    for side in ("top", "left", "bottom", "right"):
+        el = OxmlElement(f"w:{side}")
+        el.set(qn("w:val"), "single")
+        el.set(qn("w:sz"), "4")
+        el.set(qn("w:space"), "0")
+        el.set(qn("w:color"), color)
+        borders.append(el)
+    tcPr.append(borders)
+
+
+def _ensure_appendix_c(doc) -> None:
+    """Nếu 'PHỤ LỤC C. CÁC CHỈ SỐ ĐÁNH GIÁ THEO CVSS V3' trống → tự chèn giới thiệu + bảng 8 chỉ số."""
+    body = doc.element.body
+    children = list(body)
+    start = None
+    for i, ch in enumerate(children):
+        if ch.tag.split("}")[-1] != "p":
+            continue
+        p = Paragraph(ch, doc)
+        if _is_toc(p):
+            continue
+        if (p.text or "").strip().upper().startswith("PHỤ LỤC C"):
+            start = i
+            break
+    if start is None:
+        return
+
+    end = len(children)
+    for i in range(start + 1, len(children)):
+        ch = children[i]
+        if ch.tag.split("}")[-1] == "p":
+            p = Paragraph(ch, doc)
+            if p.style is not None and p.style.name == "Heading 2" and (p.text or "").strip():
+                end = i
+                break
+
+    has_tbl = any(
+        ch.tag.split("}")[-1] == "tbl" and len(Table(ch, doc).rows) >= 8
+        for ch in children[start + 1:end]
+    )
+    if has_tbl:
+        return
+
+    for ch in children[start + 1:end]:
+        delete_element(ch)
+
+    anchor = children[start]
+    intro = doc.add_paragraph(
+        "Hệ thống sử dụng chuẩn CVSS v3 để lượng hóa mức độ nghiêm trọng của lỗ hổng bảo mật "
+        "dựa trên 8 chỉ số cơ bản dưới đây:"
+    )
+    anchor.getparent().insert(list(anchor.getparent()).index(anchor) + 1, intro._p)
+
+    tbl = doc.add_table(rows=1 + len(_CVSS_METRIC_ROWS), cols=3)
+    intro._p.getparent().insert(list(intro._p.getparent()).index(intro._p) + 1, tbl._tbl)
+
+    hdrs = ("Chỉ số", "Giá trị", "Ý nghĩa")
+    for c, title in enumerate(hdrs):
+        cell = tbl.rows[0].cells[c]
+        shade_cell(cell, "1F3864")
+        _set_cell_borders(cell, "1F3864")
+        set_cell(cell, title, bold=True, size=10,
+                 align=WD_ALIGN_PARAGRAPH.CENTER if c < 2 else WD_ALIGN_PARAGRAPH.LEFT,
+                 color=RGBColor.from_string("FFFFFF"), keep_fmt=False)
+    for ri, (metric, vals, desc) in enumerate(_CVSS_METRIC_ROWS, 1):
+        row = tbl.rows[ri]
+        bg = "F2F6FC" if ri % 2 == 0 else None
+        for c, txt in enumerate((metric, vals, desc)):
+            cell = row.cells[c]
+            shade_cell(cell, bg)
+            _set_cell_borders(cell)
+            set_cell(cell, txt, bold=(c == 0), size=10, keep_fmt=False)
 
 
 def _rewrite_group_headings(doc, blk, label, ordered):

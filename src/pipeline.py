@@ -365,7 +365,7 @@ def period_of(info: dict) -> str:
     return start or end or ""
 
 
-def meta_from(opts: Options, info: dict) -> dict:
+def meta_from(opts: Options, info: dict, has_nessus: bool = False) -> dict:
     """CLI ghi đè Master; Master ghi đè mặc định."""
     return {
         "customer": opts.customer or info.get("customer", ""),
@@ -382,10 +382,11 @@ def meta_from(opts: Options, info: dict) -> dict:
         "approver": info.get("approver", ""),
         "classification": info.get("classification", ""),
         "benchmark": info.get("benchmark", "") or info.get("standard", ""),
-        "va_tool": info.get("va_tool", ""),
+        "va_tool": info.get("va_tool", "") or ("Nessus" if has_nessus else ""),
         "doc_name": info.get("doc_name", ""),
         "version": info.get("version", ""),
         "issued": info.get("issued", ""),
+        "conclusion": info.get("conclusion", ""),
     }
 
 
@@ -435,6 +436,13 @@ def load_system(sysobj: System, opts: Options, out_dir: Path | None = None) -> d
 
     master_path = Path(opts.master)
     info = master_input.read_info(master_path)
+    if out_dir:
+        for cand in (Path(out_dir) / f"{project}_Master.xlsx",
+                     Path(out_dir) / "xlsx" / f"{project}_Master.xlsx"):
+            if cand.exists() and cand.resolve() != master_path.resolve():
+                prev_info = master_input.read_info(cand)
+                info = {**prev_info, **{k: v for k, v in info.items() if v}}
+                break
     declared = master_input.read_assets(master_path)
     match_res = master_input.apply_assets(scan.hosts, declared)
     if declared:
@@ -483,7 +491,7 @@ def load_system(sysobj: System, opts: Options, out_dir: Path | None = None) -> d
         "rows": rows, "counters": counters, "checklist": ck, "note": note,
         "assets": _load_assets_override(opts.assets),
         "declared": declared,
-        "meta": meta_from(opts, info),
+        "meta": meta_from(opts, info, has_nessus=bool(scan.files)),
         "fallback_zone": fallback_zone,
         "info": info, "input_warns": input_warns,
     }

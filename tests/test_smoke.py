@@ -40,9 +40,11 @@ def main() -> int:
         print(f"FAIL — thiếu fixture {FIXTURE}")
         return 1
 
+    MASTER = ROOT / "Assets" / "Master.xlsx"
+
     # 1. QA-only
     p = run("parse_nessus.py", "--nessus", str(FIXTURE), "--name", PROJ,
-            "--out", str(out), "--qa-only")
+            "--master", str(MASTER), "--out", str(out), "--qa-only")
     if p.returncode != 0:
         fails.append(f"qa-only rc={p.returncode}\n{p.stdout}\n{p.stderr}")
     if "0 FAIL" not in (p.stdout or ""):
@@ -50,7 +52,7 @@ def main() -> int:
 
     # 2. Bước 1 — parse
     p = run("parse_nessus.py", "--nessus", str(FIXTURE), "--name", PROJ,
-            "--out", str(out), "--overwrite")
+            "--master", str(MASTER), "--out", str(out), "--overwrite")
     if p.returncode != 0:
         fails.append(f"parse rc={p.returncode}\n{p.stdout}\n{p.stderr}")
 
@@ -78,7 +80,7 @@ def main() -> int:
 
     # 3. Bước 2 — report (không PDF để chạy headless)
     p = run("generate_report.py", "--out", str(out), "--system", PROJ,
-            "--nessus", str(FIXTURE), "--no-pdf")
+            "--master", str(MASTER), "--nessus", str(FIXTURE), "--no-pdf")
     if p.returncode != 0:
         fails.append(f"report rc={p.returncode}\n{p.stdout}\n{p.stderr}")
     docx = d / f"{PROJ}_Report.docx"
@@ -330,6 +332,10 @@ def main() -> int:
             b32 = str(ws1["B32"].value or "")
             if b32 and b32 != "Nessus Compliance":
                 fails.append(f"Master B32 (Kiểm tra cấu hình) không được điền benchmark: {b32!r}")
+            labels_s1 = [str(ws1.cell(r, 1).value or "").strip().lower()
+                         for r in range(1, ws1.max_row + 1)]
+            if "kết luận" not in labels_s1:
+                fails.append("Master/1. Thông tin khách hàng thiếu dòng 'Kết luận'")
         if "VA_Grouped" in wb.sheetnames:
             ws = wb["VA_Grouped"]
             hdr = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
@@ -374,6 +380,83 @@ def main() -> int:
             fails.append("DOCX phải còn highlight vàng cho ô thiếu dữ liệu")
         if not any("Cần điền" in t for t in texts):
             fails.append("DOCX phải dùng token '[Cần điền …]' khi Master trống")
+
+        # 7.1 Bỏ mẫu giả ở Mục 7, không lặp CVSS CVSS / CIS Benchmark TCVN, va_tool = Nessus
+        for bad in ("CVE-2020-1350", "27 lỗ hổng", "03 máy chủ", "[Hệ quản trị CSDL]",
+                    "CVSS CVSS", "CIS Benchmark TCVN", "[Cần điền Công cụ rà quét]",
+                    "[Tự bổ sung thêm]"):
+            if any(bad in t for t in texts):
+                sample = next(t for t in texts if bad in t)[:90]
+                fails.append(f"DOCX còn mẫu giả / lỗi lặp '{bad}': {sample}")
+        if not any("Nessus" in t for t in texts):
+            fails.append("DOCX phải tự điền công cụ rà quét 'Nessus' từ .nessus")
+
+        # 7.2 Bảng Thông tin tài liệu: ô 'Phiên bản' thiếu → phải highlight vàng
+        info_tbls = [t for t in doc.tables if "Tên tài liệu" in (t.rows[0].cells[0].text or "")]
+        if info_tbls:
+            for row in info_tbls[0].rows:
+                if (row.cells[0].text or "").strip() == "Phiên bản":
+                    if not list(row.cells[1]._tc.iter(qn("w:highlight"))):
+                        fails.append("DOCX Bảng Thông tin tài liệu ô 'Phiên bản' thiếu highlight vàng")
+
+        # 7.3 Mục 5.3 có hyperlink Appendix_X_Y trỏ đúng bookmarkStart tồn tại
+        bookmarks = {el.get(qn("w:name")) for el in doc.element.body.iter(qn("w:bookmarkStart"))}
+        apx_links = [el.get(qn("w:anchor")) for el in doc.element.body.iter(qn("w:hyperlink"))
+                     if (el.get(qn("w:anchor")) or "").startswith("Appendix_")]
+        if not apx_links:
+            fails.append("DOCX Mục 5.3 thiếu hyperlink nội bộ Appendix_* xuống phụ lục")
+        for anc in apx_links:
+            if anc not in bookmarks:
+                fails.append(f"DOCX hyperlink trỏ tới bookmark không tồn tại: {anc}")
+
+        # 7.4 Phụ lục C có bảng >= 9 dòng (header + 8 chỉ số CVSS v3)
+        cvss_tbls = [t for t in doc.tables
+                     if len(t.rows) >= 9 and "Chỉ số" in " ".join(c.text or "" for c in t.rows[0].cells)]
+        if not cvss_tbls:
+            fails.append("DOCX PHỤ LỤC C thiếu bảng 8 chỉ số CVSS v3")
+
+        # 7.5 Phụ lục bảng gộp (N1, N2...) + không lặp 'Áp dụng cho:' trước B.1
+        merged_apx = [t for t in doc.tables
+                      if "Cấu hình an toàn" in " ".join(c.text or "" for c in t.rows[0].cells)]
+        if not merged_apx:
+            fails.append("DOCX thiếu bảng chi tiết phụ lục ('Cấu hình an toàn')")
+        else:
+            has_n1 = any((r.cells[0].text or "").strip() == "N1"
+                         for t in merged_apx for r in t.rows[1:])
+            if not has_n1:
+                fails.append("DOCX bảng phụ lục gộp thiếu dòng ngăn cách nhóm 'N1'")
+        in_b_outer = False
+        for p in doc.paragraphs:
+            if p.style is not None and (p.style.name or "").lower().startswith("toc"):
+                continue
+            pt = (p.text or "").strip()
+            if pt.startswith("PHỤ LỤC B"):
+                in_b_outer = True
+                continue
+            if pt.startswith("B.1."):
+                break
+            if in_b_outer and pt.startswith("Áp dụng cho"):
+                fails.append("DOCX còn dòng 'Áp dụng cho:' lặp thừa ở đầu PHỤ LỤC B")
+
+        # 7.6 Đồng nhất Audit Pass/Fail giữa Bảng 2.1, Bảng 2.2 và Bảng 5.3
+        t21 = [t for t in doc.tables if "Phạm vi tổng hợp" in (t.rows[0].cells[0].text or "")]
+        t22 = [t for t in doc.tables if "Thiết bị / Máy chủ" in " ".join(c.text or "" for c in t.rows[0].cells)]
+        t53 = [t for t in doc.tables if "Nhóm nội dung" in " ".join(c.text or "" for c in t.rows[0].cells)][1:]
+        if t21 and t22:
+            p21 = int(str(t21[0].rows[2].cells[4].text or "0").strip())
+            f21 = int(str(t21[0].rows[2].cells[5].text or "0").strip())
+            p22 = sum(int(str(r.cells[5].text or "0").strip()) for r in t22[0].rows[2:])
+            f22 = sum(int(str(r.cells[6].text or "0").strip()) for r in t22[0].rows[2:])
+            if (p21, f21) != (p22, f22):
+                fails.append(f"DOCX Audit Bảng 2.1 ({p21}/{f21}) != tổng Bảng 2.2 ({p22}/{f22})")
+            for idx_h, (r22, tbl53) in enumerate(zip(t22[0].rows[2:], t53), 1):
+                hp22 = int(str(r22.cells[5].text or "0").strip())
+                hf22 = int(str(r22.cells[6].text or "0").strip())
+                tot_r = tbl53.rows[-1]
+                hp53 = int(str(tot_r.cells[2].text or "0").strip())
+                hf53 = int(str(tot_r.cells[3].text or "0").strip())
+                if (hp22, hf22) != (hp53, hf53):
+                    fails.append(f"DOCX Host #{idx_h} Bảng 2.2 ({hp22}/{hf22}) != Bảng 5.3 ({hp53}/{hf53})")
 
     # 8. Đồng bộ review Excel → ctx (gộp worst qua nhiều máy)
     if va_files:

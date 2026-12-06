@@ -62,6 +62,7 @@ INFO_KEYS = {
     "benchmark áp dụng": "benchmark",
     "thang điểm": "score_scale",
     "kỹ thuật tham chiếu": "technique",
+    "kết luận": "conclusion",
 }
 
 # khóa nào bắt buộc phải có để báo cáo không bị rỗng
@@ -103,7 +104,14 @@ def read_info(master_path: str | Path) -> dict[str, str]:
         key = INFO_KEYS.get(label)
         if not key:
             continue
-        val = _clean(row[1] if len(row) > 1 else "")
+        raw = row[1] if len(row) > 1 else ""
+        if key == "conclusion":
+            lines = [ln.strip() for ln in str(raw or "").splitlines() if ln.strip()]
+            val = "\n".join(lines)
+            if val in ("—", "-", "…"):
+                val = ""
+        else:
+            val = _clean(raw)
         if val:
             out[key] = val
     wb.close()
