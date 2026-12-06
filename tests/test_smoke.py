@@ -311,10 +311,25 @@ def main() -> int:
                        for cf in wsa.conditional_formatting for r in cf.rules
                        if r.dxf and r.dxf.fill and r.dxf.fill.bgColor):
                 fails.append("Master/2. Danh mục tài sản thiếu CF tô đỏ nhạt FFFFC7CE cho ô trống")
+            dvs_a = {str(d.sqref): d for d in wsa.data_validations.dataValidation}
+            for col in ("D", "H", "I", "J", "K", "M"):
+                if not any(k.startswith(f"{col}7:") for k in dvs_a):
+                    fails.append(f"Master/2. Danh mục tài sản thiếu dropdown cột {col}")
+            if not any(k.startswith("K7:") and d.errorStyle == "warning" for k, d in dvs_a.items()):
+                fails.append("Master/2. Danh mục tài sản cột K phải dùng errorStyle='warning'")
         if "1. Thông tin khách hàng" in wb.sheetnames:
             ws1 = wb["1. Thông tin khách hàng"]
             if not ws1.conditional_formatting:
                 fails.append("Master/1. Thông tin khách hàng thiếu CF tô đỏ nhạt ô trống")
+            dvs_1 = {str(d.sqref): d for d in ws1.data_validations.dataValidation}
+            for ref in ("B10", "B29", "B31", "B35"):
+                if ref not in dvs_1:
+                    fails.append(f"Master/1. Thông tin khách hàng thiếu dropdown {ref}")
+            if "B31" in dvs_1 and dvs_1["B31"].errorStyle != "warning":
+                fails.append("Master/1. Thông tin khách hàng B31 phải dùng errorStyle='warning'")
+            b32 = str(ws1["B32"].value or "")
+            if b32 and b32 != "Nessus Compliance":
+                fails.append(f"Master B32 (Kiểm tra cấu hình) không được điền benchmark: {b32!r}")
         if "VA_Grouped" in wb.sheetnames:
             ws = wb["VA_Grouped"]
             hdr = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]

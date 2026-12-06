@@ -72,6 +72,7 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
     _fit_header(ws_asset, _sheet_widths(ws_asset), ASSET_HDR_ROW, ASSET_HDR_ROW, size=11)
     _autofill_info(wb["1. Thông tin khách hàng"], hosts)
     _apply_survey_cf(wb)
+    _apply_survey_dropdowns(wb)
 
     _build_va_sheet(wb.create_sheet("VA"), hosts, rows, groups, benchmark)
     _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist, benchmark)
@@ -234,6 +235,48 @@ def _apply_survey_cf(wb) -> None:
             )
 
 
+def _apply_survey_dropdowns(wb) -> None:
+    """Gắn 10 dropdown chuẩn cho sheet 1 (Thông tin) và sheet 2 (Danh mục tài sản)."""
+    if "2. Danh mục tài sản" in wb.sheetnames:
+        ws = wb["2. Danh mục tài sản"]
+        last = max(ws.max_row, 100)
+        asset_dvs = (
+            ("D", ["Máy chủ", "Máy trạm", "Router", "Switch", "Firewall",
+                   "Load Balancer", "Hypervisor", "Thiết bị lưu trữ", "Khác"],
+             "Loại thiết bị", "stop"),
+            ("H", ["Production", "UAT / Staging", "Development", "Testing", "DR / Backup"],
+             "Môi trường", "stop"),
+            ("I", ["Rất quan trọng", "Quan trọng", "Trung bình", "Thấp"],
+             "Mức độ quan trọng", "stop"),
+            ("J", ["Vật lý", "VMware", "Hyper-V", "KVM / QEMU", "Cloud", "Container", "Ảo hóa khác"],
+             "Vật lý/Ảo hóa", "stop"),
+            ("K", ["DMZ", "LAN / Nội bộ", "MGMT / Quản trị", "Cô lập / Offline", "Public / Internet"],
+             "Vùng mạng / VLAN", "warning"),
+            ("M", ["VA & Security Audit", "Vulnerability Assessment (VA)", "Security Audit",
+                   "Compromise Assessment", "Pentest ứng dụng"],
+             "Loại đánh giá", "stop"),
+        )
+        for col, vals, title, style in asset_dvs:
+            add_dropdown(ws, f"{col}{ASSET_FIRST}:{col}{last}", vals,
+                         title=title, error_style=style)
+
+    if "1. Thông tin khách hàng" in wb.sheetnames:
+        ws1 = wb["1. Thông tin khách hàng"]
+        info_dvs = (
+            ("B10", ["On-site (Trực tiếp)", "Remote (Từ xa)", "Kết hợp (On-site & Remote)"],
+             "Hình thức đánh giá", "stop"),
+            ("B29", ["Hạn chế truy cập – chỉ lưu hành nội bộ", "Mật (Confidential)",
+                     "Nội bộ (Internal)", "Công khai (Public)"],
+             "Độ mật / phạm vi lưu hành", "stop"),
+            ("B31", ["Nessus Professional", "Tenable.sc", "OpenVAS", "Qualys", "Rapid7"],
+             "Rà quét lỗ hổng", "warning"),
+            ("B35", ["CVSS v3.1", "CVSS v3.0", "CVSS v3.0 / v3.1", "CVSS v4.0"],
+             "Thang điểm", "stop"),
+        )
+        for cell_ref, vals, title, style in info_dvs:
+            add_dropdown(ws1, cell_ref, vals, title=title, error_style=style)
+
+
 def _autofill_info(ws, hosts) -> None:
     """Điền «1. Thông tin khách hàng» từ dữ liệu quét (chỉ ô trống)."""
     starts = sorted(_as_date(h.start) for h in hosts if h.start)
@@ -244,11 +287,12 @@ def _autofill_info(ws, hosts) -> None:
         if b and b not in benches:
             benches.append(b)
     tools = "Nessus" if hosts else ""
+    audit_tool = "Nessus Compliance" if any(h.audits for h in hosts) else ""
     wanted = {
         "ngày bắt đầu đánh giá": starts[0] if starts else "",
         "ngày kết thúc đánh giá": ends[-1] if ends else "",
         "rà quét lỗ hổng": tools,
-        "kiểm tra cấu hình": "; ".join(benches),
+        "kiểm tra cấu hình": audit_tool,
         "benchmark áp dụng": "; ".join(benches),
     }
     for r in range(1, ws.max_row + 1):

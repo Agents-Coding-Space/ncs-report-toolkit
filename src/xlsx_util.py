@@ -207,15 +207,19 @@ def zebra(ws, row: int, ncols: int) -> None:
 
 # ---------------------------------------------------------------- dropdown + màu mức độ
 def add_dropdown(ws, rng: str, values=None, source: str = "",
-                 title: str = "Giá trị") -> None:
+                 title: str = "Giá trị", error_style: str = "stop") -> None:
     """Gắn dropdown list: `values` (inline) hoặc `source` (vùng tham chiếu)."""
     from openpyxl.worksheet.datavalidation import DataValidation
 
     values = list(values or [])
     formula = source or ('"' + ",".join(values) + '"')
     hint = ", ".join(values) if values else "giá trị trong danh sách"
+    ws.data_validations.dataValidation = [
+        d for d in ws.data_validations.dataValidation if str(d.sqref) != rng
+    ]
     dv = DataValidation(type="list", formula1=formula, allow_blank=True,
-                        showDropDown=False, errorTitle=f"{title} không hợp lệ",
+                        showDropDown=False, errorStyle=error_style,
+                        errorTitle=f"{title} không hợp lệ",
                         error=f"Chọn: {hint}")
     dv.add(rng)
     ws.add_data_validation(dv)
