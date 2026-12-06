@@ -84,7 +84,8 @@
       "PASSED": "Đạt",
       "WARNING": "Cần kiểm tra thủ công",
       "ERROR": "Lỗi thực thi",
-      "N/A": "Không áp dụng"
+      "N/A": "Không áp dụng",
+      "UNASSESSED": "Chưa đánh giá"
     },
     "roadmap_status": "☐ Chưa làm"
   },
@@ -127,6 +128,10 @@
         "FF006100"
       ],
       "N/A": [
+        "FFF2F2F2",
+        "FF595959"
+      ],
+      "UNASSESSED": [
         "FFF2F2F2",
         "FF595959"
       ]

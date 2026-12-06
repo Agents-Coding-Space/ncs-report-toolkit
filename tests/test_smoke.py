@@ -449,6 +449,11 @@ def main() -> int:
                     elif c0.isdigit():
                         if tr.find(".//" + qn("w:cantSplit")) is None:
                             fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} thiếu <w:cantSplit/>")
+                        res_txt = (t.rows[ri].cells[2].text or "").strip()
+                        if not res_txt:
+                            fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} cột 'Kết quả' bị trống")
+                        elif res_txt == "Chưa đánh giá" and not (t.rows[ri].cells[3].text or "").strip():
+                            fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} 'Chưa đánh giá' thiếu IP ảnh hưởng")
         for p in doc.paragraphs:
             if p.style is not None and (p.style.name or "").lower().startswith("toc"):
                 continue
@@ -492,7 +497,7 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     from docx import Document
     from docx.oxml.ns import qn
-    from src import checklist as ck_mod, config, grouping, nessus, pipeline, report, va_read  # noqa: E402
+    from src import checklist as ck_mod, config, grouping, nessus, pipeline, report, theme, va_read  # noqa: E402
     config.load(ROOT / "Assets" / "config" / "ncs_config.json")
     config.apply()
     ck = ck_mod.load(str(ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"))
@@ -598,6 +603,38 @@ def main() -> int:
             fails.append(f"qa() phải đếm số plugin duy nhất (1), có: {uw}")
         if uw.count("999999") != 1 or "×2" not in uw:
             fails.append(f"qa() phải khử trùng và gắn '×2': {uw}")
+
+    # 10. Phụ lục Audit: UNASSESSED + IP WARNING + IP hỗn hợp ERROR/FAILED + giải mã escape CPE
+    c_auto = ck_mod.Criterion(code="WIN-AUTO-99", form="Automated")
+    h_empty = nessus.Host(ip="10.0.2.1", os_family="WIN")
+    ov_un, ips_un = report._crit_overall(c_auto, [h_empty])
+    if ov_un != "UNASSESSED" or theme.RESULT_VI.get(ov_un) != "Chưa đánh giá" or ips_un != ["10.0.2.1"]:
+        fails.append(f"UNASSESSED sai: ov={ov_un}, ips={ips_un}")
+
+    c_man = ck_mod.Criterion(code="WIN-MAN-99", form="Manual")
+    h_m1 = nessus.Host(ip="10.0.2.1", os_family="WIN")
+    h_m2 = nessus.Host(ip="10.0.2.2", os_family="WIN")
+    ov_w, ips_w = report._crit_overall(c_man, [h_m1, h_m2])
+    if ov_w != "WARNING" or ips_w != ["10.0.2.1", "10.0.2.2"]:
+        fails.append(f"WARNING phải liệt kê đủ IP: ov={ov_w}, ips={ips_w}")
+
+    c_mix = ck_mod.Criterion(code="WIN-MIX-99", form="Automated")
+    h_err = nessus.Host(ip="10.1.144.168", os_family="WIN",
+                        audits=[nessus.Audit(code="WIN-MIX-99", result="ERROR", host_ip="10.1.144.168")])
+    h_fail = nessus.Host(ip="10.1.144.167", os_family="WIN",
+                         audits=[nessus.Audit(code="WIN-MIX-99", result="FAILED", host_ip="10.1.144.167")])
+    ov_m, ips_m = report._crit_overall(c_mix, [h_err, h_fail])
+    if ov_m != "ERROR" or ips_m != ["10.1.144.168 (Lỗi thực thi)", "10.1.144.167 (Không đạt)"]:
+        fails.append(f"ERROR+FAILED hỗn hợp sai: ov={ov_m}, ips={ips_m}")
+
+    for cpe_raw, want_prod in (
+        (r"cpe:/a:notepad-plus-plus:notepad\+\+", "Notepad++"),
+        ("cpe:/a:filezilla-project:filezilla", "FileZilla"),
+        ("cpe:/a:microsoft:ie", "Microsoft Internet Explorer"),
+    ):
+        got_prod = grouping.product_from_cpe([cpe_raw])
+        if got_prod != want_prod:
+            fails.append(f"product_from_cpe({cpe_raw})={got_prod!r}, cần {want_prod!r}")
 
     shutil.rmtree(out, ignore_errors=True)
 

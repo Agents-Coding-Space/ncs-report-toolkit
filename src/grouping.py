@@ -72,8 +72,19 @@ _BRAND_FIX = [
     (r"(?i)\bapache\s*http\s*server\b", "Apache HTTP Server"),
     (r"(?i)\bapache\s*tomcat\b", "Apache Tomcat"),
     (r"(?i)\bgnu\s*c\s*library\b", "GNU C Library"),
+    (r"(?i)notepad-plus-plus\s+notepad\+\+", "Notepad++"),
+    (r"(?i)filezilla-project\s+filezilla", "FileZilla"),
+    (r"(?i)\bmicrosoft\s+ie\b", "Microsoft Internet Explorer"),
     (r"(?i)^tls$", "TLS/SSL"),
 ]
+
+
+_CPE_UNESCAPE = re.compile(r"\\([+\-./:!@#$%^&*()=~`\[\]{}|;,'\"<>?\\])")
+
+
+def _unescape_cpe(text: str) -> str:
+    """Giải mã ký tự escape chuẩn CPE 2.3 (vd \\+ → +, \\- → -, \\. → .)."""
+    return _CPE_UNESCAPE.sub(r"\1", text or "")
 
 
 def _brand_fix(text: str) -> str:
@@ -85,7 +96,7 @@ def _brand_fix(text: str) -> str:
 
 def _pretty_tokens(text: str) -> str:
     out = []
-    for tok in re.split(r"[\s_]+", (text or "").strip()):
+    for tok in re.split(r"[\s_]+", _unescape_cpe(text).strip()):
         if not tok:
             continue
         low = tok.lower()

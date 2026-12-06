@@ -43,12 +43,13 @@ SEV_FONT = {SEV_CRIT: WHITE, SEV_HIGH: WHITE,
 RESULT_RANK = {"FAILED": 4, "ERROR": 3, "WARNING": 2, "PASSED": 1, "N/A": 0}
 RESULT_VI = {"FAILED": "Không đạt", "PASSED": "Đạt",
              "WARNING": "Cần kiểm tra thủ công", "ERROR": "Lỗi thực thi",
-             "N/A": "Không áp dụng"}
+             "N/A": "Không áp dụng", "UNASSESSED": "Chưa đánh giá"}
 RESULT_FILL = {"FAILED": ("FFFFC7CE", "FF9C0006"),
                "WARNING": ("FFFFEB9C", "FF9C6500"),
                "ERROR": ("FFF8CBAD", "FF833C00"),
                "PASSED": ("FFC6EFCE", "FF006100"),
-               "N/A": ("FFF2F2F2", "FF595959")}
+               "N/A": ("FFF2F2F2", "FF595959"),
+               "UNASSESSED": ("FFF2F2F2", "FF595959")}
 
 # ---------------------------------------------------------------- ưu tiên
 PRIO_LABEL = {SEV_CRIT: "P1 – Khẩn cấp", SEV_HIGH: "P2 – Cao",

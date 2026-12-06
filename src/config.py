@@ -49,7 +49,7 @@ DEFAULTS: dict = {
                      "Thông tin": "Theo dõi"},
         "result": {"FAILED": "Không đạt", "PASSED": "Đạt",
                    "WARNING": "Cần kiểm tra thủ công", "ERROR": "Lỗi thực thi",
-                   "N/A": "Không áp dụng"},
+                   "N/A": "Không áp dụng", "UNASSESSED": "Chưa đánh giá"},
         "roadmap_status": "☐ Chưa làm",
     },
     "style": {
@@ -66,7 +66,8 @@ DEFAULTS: dict = {
                         "WARNING": ["FFFFEB9C", "FF9C6500"],
                         "ERROR": ["FFF8CBAD", "FF833C00"],
                         "PASSED": ["FFC6EFCE", "FF006100"],
-                        "N/A": ["FFF2F2F2", "FF595959"]},
+                        "N/A": ["FFF2F2F2", "FF595959"],
+                        "UNASSESSED": ["FFF2F2F2", "FF595959"]},
         "max_cell": 32000,
     },
     # Mục "Ảnh hưởng" của card MC-xx — người dùng điền trong Excel (cột cuối
@@ -173,6 +174,7 @@ def apply() -> None:
     theme.PRIO_LABEL.update(lab["priority"])
     theme.RESULT_VI.clear()
     theme.RESULT_VI.update(lab["result"])
+    theme.RESULT_VI.setdefault("UNASSESSED", "Chưa đánh giá")
     theme.ROADMAP_STATUS = lab.get("roadmap_status") or "\u2610 Ch\u01b0a l\u00e0m"
     imp = CFG.get("impact") or {}
     theme.IMPACT_PLACEHOLDER = (imp.get("placeholder")
@@ -191,6 +193,7 @@ def apply() -> None:
     theme.ROADMAP_STATUS_FONT = st.get("roadmap_status_font") or "7F7F7F"
     theme.RESULT_FILL.clear()
     theme.RESULT_FILL.update({k: tuple(v) for k, v in st["result_fill"].items()})
+    theme.RESULT_FILL.setdefault("UNASSESSED", ("FFF2F2F2", "FF595959"))
     theme.MAX_CELL = int(st["max_cell"])
 
     ov = CFG.get("overrides") or {}

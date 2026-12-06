@@ -242,6 +242,7 @@ RESULT_STYLE = {"PASSED": ("E2EFDA", "375623", True),
                 "WARNING": ("FFF2CC", "9C6500", True),
                 "ERROR": ("F8CBAD", "833C00", True),
                 "N/A": ("F2F2F2", "595959", True),
+                "UNASSESSED": ("F2F2F2", "595959", True),
                 "": (None, None, None)}
 
 TOTAL_FILL = "DEEAF6"
@@ -1648,23 +1649,42 @@ def _is_merged_appendix_table(tbl: Table) -> tuple[bool, int, int]:
     return (grp_idx >= 1 and item_idx >= 1, grp_idx, item_idx)
 
 
+_APPENDIX_RANK = {"ERROR": 5, "FAILED": 4, "WARNING": 3, "UNASSESSED": 2, "PASSED": 1, "N/A": 0}
+_AFFECTED_LABEL = {
+    "FAILED": "Không đạt",
+    "ERROR": "Lỗi thực thi",
+    "WARNING": "Thủ công",
+    "UNASSESSED": "Chưa đánh giá",
+}
+
+
 def _crit_overall(crit, fam_hosts) -> tuple[str, list[str]]:
-    """Tổng hợp kết quả 1 tiêu chí trên cả nhóm máy (khớp cả crit.code + cis_ids)."""
+    """Tổng hợp kết quả 1 tiêu chí trên cả nhóm máy (không để trống + đủ IP chưa đạt)."""
     wanted = {crit.code} | set(crit.cis_ids)
-    results = []
-    fail_ips = []
+    fallback = "WARNING" if crit.is_manual else "UNASSESSED"
+    per_host: list[tuple[str, str]] = []
     for h in fam_hosts:
         its = [a for a in h.audits if a.code in wanted]
-        if not its:
-            continue
-        worst = max(its, key=lambda a: RESULT_RANK.get(a.result, 0)).result
-        results.append(worst)
-        if worst in ("FAILED", "ERROR"):
-            fail_ips.append(h.ip)
-    overall = max(results, key=lambda s: RESULT_RANK.get(s, 0)) if results else ""
-    if not overall and crit.is_manual:
-        overall = "WARNING"
-    return overall, fail_ips
+        if its:
+            st = max(its, key=lambda a: _APPENDIX_RANK.get(a.result, -1)).result
+            if st not in _APPENDIX_RANK:
+                st = fallback
+        else:
+            st = fallback
+        per_host.append((h.ip, st))
+
+    if per_host:
+        overall = max((st for _, st in per_host), key=lambda s: _APPENDIX_RANK.get(s, -1))
+    else:
+        overall = fallback
+
+    affected = [(ip, st) for ip, st in per_host if st in _AFFECTED_LABEL]
+    if not affected:
+        return overall, []
+    distinct = {st for _, st in affected}
+    if len(distinct) == 1:
+        return overall, [ip for ip, _ in affected]
+    return overall, [f"{ip} ({_AFFECTED_LABEL[st]})" for ip, st in affected]
 
 
 def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
