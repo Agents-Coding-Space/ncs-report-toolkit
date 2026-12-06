@@ -986,6 +986,42 @@ def _keep_with_next(p: Paragraph) -> None:
             pPr.append(OxmlElement(tag))
 
 
+def _set_row_header(tr, enabled: bool) -> None:
+    """Bật/tắt `<w:tblHeader/>` trong `<w:trPr>` (chỉ row 0 được lặp khi sang trang)."""
+    trPr = tr.find(qn("w:trPr"))
+    if trPr is None:
+        if not enabled:
+            return
+        trPr = OxmlElement("w:trPr")
+        tr.insert(0, trPr)
+    for old in trPr.findall(qn("w:tblHeader")):
+        trPr.remove(old)
+    if enabled:
+        trPr.append(OxmlElement("w:tblHeader"))
+
+
+def _set_row_cant_split(tr) -> None:
+    """Ngăn một dòng bảng bị cắt đôi qua 2 trang (`<w:cantSplit/>`)."""
+    trPr = tr.find(qn("w:trPr"))
+    if trPr is None:
+        trPr = OxmlElement("w:trPr")
+        tr.insert(0, trPr)
+    if trPr.find(qn("w:cantSplit")) is None:
+        trPr.append(OxmlElement("w:cantSplit"))
+
+
+def _keep_row_with_next(tr) -> None:
+    """Giữ dòng tiêu đề nhóm dính với dòng tiêu chí đầu tiên bên dưới."""
+    for p_el in tr.iter(qn("w:p")):
+        pPr = p_el.find(qn("w:pPr"))
+        if pPr is None:
+            pPr = OxmlElement("w:pPr")
+            p_el.insert(0, pPr)
+        for tag in ("w:keepNext", "w:keepLines"):
+            if pPr.find(qn(tag)) is None:
+                pPr.append(OxmlElement(tag))
+
+
 def _squash(text: str, limit: int = 700) -> str:
     t = re.sub(r"\s+", " ", (text or "")).strip()
     t = re.sub(r"\s+-\s+", "; ", t)          # bullet "-" của Nessus → "; "
@@ -1196,11 +1232,13 @@ def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_o
     _set_para_text(p, f"5.3.{seq}. Máy chủ ")
     # Không set size: để cả dòng kế thừa style Normal, tránh lệch cỡ chữ với phần tiêu đề
     p.add_run(f"{host.label} – {host.ip}")
+    _keep_with_next(p)
     if len(els) > 1:
         note = Paragraph(els[1], doc)
         apx = appendix_of.get(host.ip, "")
         if apx:
             _set_appendix_note(note, apx)
+            _keep_with_next(note)
         else:
             delete_element(els[1])
 
@@ -1643,8 +1681,14 @@ def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
         _is_merged_appendix_table(merged_tbl) if merged_tbl is not None else (False, -1, -1)
     )
     if is_merged and merged_tbl is not None:
+        _set_row_header(merged_tbl.rows[0]._tr, True)
         proto_grp = copy.deepcopy(merged_tbl.rows[grp_idx]._tr)
         proto_item = copy.deepcopy(merged_tbl.rows[item_idx]._tr)
+        _set_row_header(proto_grp, False)
+        _set_row_header(proto_item, False)
+        _set_row_cant_split(proto_grp)
+        _set_row_cant_split(proto_item)
+        _keep_row_with_next(proto_grp)
         clear_data_rows(merged_tbl, keep=1)
         for gi, grp_name in enumerate(ordered, 1):
             merged_tbl._tbl.append(copy.deepcopy(proto_grp))

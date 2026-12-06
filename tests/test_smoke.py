@@ -12,6 +12,7 @@ Kiểm tra:
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -412,6 +413,8 @@ def main() -> int:
         # 7.4 Phụ lục C giữ nguyên bảng gốc SAMPLE.docx (Nhóm chỉ số + first.org/cvss) & sectPr
         if not any(el.tag.split("}")[-1] == "sectPr" for el in doc.element.body):
             fails.append("DOCX mất thẻ <w:sectPr> cuối tài liệu (mất lề/header/footer)")
+        elif doc.element.body[-1].find(qn("w:pgNumType")) is not None:
+            fails.append("DOCX final sectPr còn <w:pgNumType> gây trang trắng số 2")
         cvss_tbls = [t for t in doc.tables
                      if len(t.rows) >= 9 and "Nhóm chỉ số" in " ".join(c.text or "" for c in t.rows[0].cells)]
         if not cvss_tbls:
@@ -419,7 +422,7 @@ def main() -> int:
         if not any("first.org/cvss" in t for t in texts):
             fails.append("DOCX PHỤ LỤC C mất đoạn tham khảo first.org/cvss của SAMPLE.docx")
 
-        # 7.5 Phụ lục bảng gộp (N1, N2...) + không lặp 'Áp dụng cho:' trước B.1
+        # 7.5 Phụ lục bảng gộp (N1, N2...) + tblHeader duy nhất ở row 0 + cantSplit/keepNext
         merged_apx = [t for t in doc.tables
                       if "Cấu hình an toàn" in " ".join(c.text or "" for c in t.rows[0].cells)]
         if not merged_apx:
@@ -429,6 +432,29 @@ def main() -> int:
                          for t in merged_apx for r in t.rows[1:])
             if not has_n1:
                 fails.append("DOCX bảng phụ lục gộp thiếu dòng ngăn cách nhóm 'N1'")
+            for ti, t in enumerate(merged_apx, 1):
+                if t.rows[0]._tr.find(".//" + qn("w:tblHeader")) is None:
+                    fails.append(f"DOCX bảng phụ lục #{ti} thiếu <w:tblHeader/> trên row 0")
+                for ri in range(1, len(t.rows)):
+                    tr = t.rows[ri]._tr
+                    if tr.find(".//" + qn("w:tblHeader")) is not None:
+                        fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} không được có <w:tblHeader/>")
+                        break
+                    c0 = (t.rows[ri].cells[0].text or "").strip()
+                    if re.fullmatch(r"N\d+", c0):
+                        if tr.find(".//" + qn("w:cantSplit")) is None:
+                            fails.append(f"DOCX bảng phụ lục #{ti} dòng nhóm {c0} thiếu <w:cantSplit/>")
+                        if tr.find(".//" + qn("w:keepNext")) is None:
+                            fails.append(f"DOCX bảng phụ lục #{ti} dòng nhóm {c0} thiếu <w:keepNext/>")
+                    elif c0.isdigit():
+                        if tr.find(".//" + qn("w:cantSplit")) is None:
+                            fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} thiếu <w:cantSplit/>")
+        for p in doc.paragraphs:
+            if p.style is not None and (p.style.name or "").lower().startswith("toc"):
+                continue
+            pt = (p.text or "").strip()
+            if re.match(r"^5\.3\.\d+\.\s*Máy chủ", pt) and p._p.find(".//" + qn("w:keepNext")) is None:
+                fails.append(f"DOCX '{pt[:40]}' thiếu <w:keepNext/>")
         in_b_outer = False
         for p in doc.paragraphs:
             if p.style is not None and (p.style.name or "").lower().startswith("toc"):

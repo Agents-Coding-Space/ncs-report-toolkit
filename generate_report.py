@@ -20,8 +20,11 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import warnings
 from dataclasses import replace
 from pathlib import Path
+
+warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
