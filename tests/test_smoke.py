@@ -409,11 +409,15 @@ def main() -> int:
             if anc not in bookmarks:
                 fails.append(f"DOCX hyperlink trỏ tới bookmark không tồn tại: {anc}")
 
-        # 7.4 Phụ lục C có bảng >= 9 dòng (header + 8 chỉ số CVSS v3)
+        # 7.4 Phụ lục C giữ nguyên bảng gốc SAMPLE.docx (Nhóm chỉ số + first.org/cvss) & sectPr
+        if not any(el.tag.split("}")[-1] == "sectPr" for el in doc.element.body):
+            fails.append("DOCX mất thẻ <w:sectPr> cuối tài liệu (mất lề/header/footer)")
         cvss_tbls = [t for t in doc.tables
-                     if len(t.rows) >= 9 and "Chỉ số" in " ".join(c.text or "" for c in t.rows[0].cells)]
+                     if len(t.rows) >= 9 and "Nhóm chỉ số" in " ".join(c.text or "" for c in t.rows[0].cells)]
         if not cvss_tbls:
-            fails.append("DOCX PHỤ LỤC C thiếu bảng 8 chỉ số CVSS v3")
+            fails.append("DOCX PHỤ LỤC C mất bảng gốc 'Nhóm chỉ số | Chỉ số | Mô tả' của SAMPLE.docx")
+        if not any("first.org/cvss" in t for t in texts):
+            fails.append("DOCX PHỤ LỤC C mất đoạn tham khảo first.org/cvss của SAMPLE.docx")
 
         # 7.5 Phụ lục bảng gộp (N1, N2...) + không lặp 'Áp dụng cho:' trước B.1
         merged_apx = [t for t in doc.tables
@@ -458,12 +462,48 @@ def main() -> int:
                 if (hp22, hf22) != (hp53, hf53):
                     fails.append(f"DOCX Host #{idx_h} Bảng 2.2 ({hp22}/{hf22}) != Bảng 5.3 ({hp53}/{hf53})")
 
+    # 7.7 Regression: 2 nhóm cùng HĐH khác benchmark → A.1 & A.2 phân biệt tiêu đề + còn sectPr
+    sys.path.insert(0, str(ROOT))
+    from docx import Document
+    from docx.oxml.ns import qn
+    from src import checklist as ck_mod, config, nessus, pipeline, report, va_read  # noqa: E402
+    config.load(ROOT / "Assets" / "config" / "ncs_config.json")
+    config.apply()
+    ck = ck_mod.load(str(ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"))
+    h_cis = nessus.Host(ip="10.0.1.1", hostname="win-cis", os_family="WIN",
+                        os="Microsoft Windows Server 2022 Standard Build 20348",
+                        benchmark_name="CIS Windows Server 2022")
+    h_tcvn = nessus.Host(ip="10.0.1.2", hostname="win-tcvn", os_family="WIN",
+                         os="Microsoft Windows Server 2022 Standard Build 20348",
+                         benchmark_name="TCVN 11930:2017")
+    dup_docx = out / "diff_bench.docx"
+    report.build({"project": PROJ, "date": "06/12/2026", "hosts": [h_cis, h_tcvn],
+                  "groups": [], "checklist": ck, "meta": {}},
+                 dup_docx, ROOT / "Assets" / "SAMPLE.docx")
+    d2 = Document(str(dup_docx))
+    apx_heads = [
+        (p.text or "").strip() for p in d2.paragraphs
+        if not (p.style is not None and (p.style.name or "").lower().startswith("toc"))
+        and ((p.text or "").strip().startswith("A.1.") or (p.text or "").strip().startswith("A.2."))
+    ]
+    if len(apx_heads) < 2:
+        fails.append(f"cùng HĐH khác benchmark phải tách A.1 & A.2, có {apx_heads}")
+    else:
+        body1 = apx_heads[0].split(".", 2)[-1].strip()
+        body2 = apx_heads[1].split(".", 2)[-1].strip()
+        if body1 == body2:
+            fails.append(f"tiêu đề A.1 và A.2 bị trùng nhau: {body1!r}")
+        if "CIS Windows Server 2022" not in apx_heads[0] or "TCVN 11930:2017" not in apx_heads[1]:
+            fails.append(f"tiêu đề A.1/A.2 thiếu tên benchmark: {apx_heads}")
+    if not any(el.tag.split("}")[-1] == "sectPr" for el in d2.element.body):
+        fails.append("diff_bench DOCX mất <w:sectPr> khi xoá PHỤ LỤC B")
+    if not any(el.tag.split("}")[-1] == "tbl" for el in d2.element.body) or not any(
+        "Nhóm chỉ số" in " ".join(c.text or "" for c in t.rows[0].cells) for t in d2.tables
+    ):
+        fails.append("diff_bench DOCX mất bảng gốc PHỤ LỤC C khi chỉ có WIN")
+
     # 8. Đồng bộ review Excel → ctx (gộp worst qua nhiều máy)
     if va_files:
-        sys.path.insert(0, str(ROOT))
-        from src import config, pipeline, va_read  # noqa: E402
-        config.load(ROOT / "Assets" / "config" / "ncs_config.json")
-        config.apply()
         data = va_read.read(va_files[0])
         if not data.get("groups"):
             fails.append("va_read không đọc được nhóm nào từ _VA.xlsx")

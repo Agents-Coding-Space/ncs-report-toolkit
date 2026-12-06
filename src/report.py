@@ -1337,6 +1337,16 @@ def _is_toc(p) -> bool:
     return p.style is not None and (p.style.name or "").lower().startswith("toc")
 
 
+def _appendix_os_label(key: tuple, os_groups: dict) -> str:
+    """Tên HĐH hiển thị trên heading A.x/B.x; tự nối benchmark nếu trùng phiên bản OS."""
+    fam, os_norm = key[0], key[1]
+    if sum(1 for k in os_groups if (k[0], k[1]) == (fam, os_norm)) <= 1:
+        return os_norm
+    bench = next((getattr(h, "benchmark_name", "") or "" for h in os_groups[key]
+                  if (getattr(h, "benchmark_name", "") or "").strip()), "").strip()
+    return f"{os_norm} ({bench})" if bench else f"{os_norm} (Chưa xác định chuẩn)"
+
+
 def _fill_appendix(doc, hosts, checklist):
     """Mỗi nhóm HĐH thực tế → 1 khối phụ lục. Khối mẫu được nhân bản / xoá theo nhu cầu."""
     os_groups = _os_groups(hosts)
@@ -1364,7 +1374,8 @@ def _fill_appendix(doc, hosts, checklist):
             blk = _clone_appendix_block(doc, src)
             pool.append(blk)
         used.add(id(blk))
-        _fill_appendix_block(doc, blk, os_groups[key], checklist, label, key[1])
+        _fill_appendix_block(doc, blk, os_groups[key], checklist, label,
+                             _appendix_os_label(key, os_groups))
 
     # khối mẫu dư (không có host tương ứng) → xoá
     for blk in blocks:
@@ -1462,8 +1473,11 @@ def _drop_empty_outer_sections(doc, families: set[str]):
     cur = None
     pending = []
     for ch in children:
-        if ch.tag.split("}")[-1] != "p":
-            if cur is not None:
+        tag = ch.tag.split("}")[-1]
+        if tag == "sectPr":
+            continue
+        if tag != "p":
+            if cur:
                 pending.append(ch)
             continue
         p = Paragraph(ch, doc)
@@ -1473,22 +1487,23 @@ def _drop_empty_outer_sections(doc, families: set[str]):
         if p.style is not None and p.style.name == "Heading 2" and txt.upper().startswith("PHỤ LỤC"):
             _flush_outer(doc, cur, pending, families)
             pending = []
-            cur = _family_of_heading(txt)
+            cur = _family_of_heading(txt) or None
             if cur:
                 pending.append(ch)
             continue
-        if cur is not None:
+        if cur:
             pending.append(ch)
     _flush_outer(doc, cur, pending, families)
 
 
 def _flush_outer(doc, fam, pending, families: set[str]):
-    if fam is None or not pending:
+    if not fam or not pending:
         return
     if fam in families:
         return
     for ch in pending:
-        delete_element(ch)
+        if ch.tag.split("}")[-1] != "sectPr":
+            delete_element(ch)
 
 
 def _remove_outer_appendix_apply_to(doc) -> None:
@@ -1530,7 +1545,7 @@ def _fix_toc_os_text(doc, os_groups):
         sub = re.sub(r"\D", "", label[1]) if len(label) > 1 else ""
         label = f"{label[0]}.{sub}" if sub else ""
         key = plan.get(label)
-        os_text = key[1] if key else ""
+        os_text = _appendix_os_label(key, os_groups) if key else ""
         if os_text:
             for t in p._p.iter(qn("w:t")):
                 if t.text and "[Hệ điều hành áp dụng]" in t.text:
@@ -1724,7 +1739,11 @@ def _ensure_appendix_c(doc) -> None:
     end = len(children)
     for i in range(start + 1, len(children)):
         ch = children[i]
-        if ch.tag.split("}")[-1] == "p":
+        tag = ch.tag.split("}")[-1]
+        if tag == "sectPr":
+            end = i
+            break
+        if tag == "p":
             p = Paragraph(ch, doc)
             if p.style is not None and p.style.name == "Heading 2" and (p.text or "").strip():
                 end = i
@@ -1738,7 +1757,8 @@ def _ensure_appendix_c(doc) -> None:
         return
 
     for ch in children[start + 1:end]:
-        delete_element(ch)
+        if ch.tag.split("}")[-1] != "sectPr":
+            delete_element(ch)
 
     anchor = children[start]
     intro = doc.add_paragraph(
