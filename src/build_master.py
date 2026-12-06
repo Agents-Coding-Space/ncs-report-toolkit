@@ -15,9 +15,11 @@ from datetime import datetime
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.formatting.rule import FormulaRule
+from openpyxl.styles import PatternFill
 from openpyxl.utils import get_column_letter
 
-from .theme import (AUTOFILL, BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
+from .theme import (AUTOFILL, BORDER, F, NAVY, P, P_CF, RESULT_FILL, RESULT_RANK,
                     RESULT_VI, ROW_CAP, SEV_FILL, SEV_FONT, WHITE, AL, clip, is_missing,
                     need, sev_levels, YELLOW)
 from .xlsx_util import add_dropdown, cf_level, fit_header_block, fit_height
@@ -69,6 +71,7 @@ def build(ctx: dict, out_path: Path, template: Path | None = None) -> dict:
     _autofill_assets(ws_asset, hosts, declared)
     _fit_header(ws_asset, _sheet_widths(ws_asset), ASSET_HDR_ROW, ASSET_HDR_ROW, size=11)
     _autofill_info(wb["1. Thông tin khách hàng"], hosts)
+    _apply_survey_cf(wb)
 
     _build_va_sheet(wb.create_sheet("VA"), hosts, rows, groups, benchmark)
     _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist, benchmark)
@@ -121,11 +124,37 @@ def _host_device(h) -> str:
     return ""
 
 
+def _is_placeholder_row(ws, row: int) -> bool:
+    """Dòng trống hoặc chỉ có nhãn mẫu (vd Hostname='Test', không có IP) → cho phép ghi đè."""
+    ip = str(ws.cell(row, 3).value or "").strip()
+    if ip:
+        return False
+    host = str(ws.cell(row, 2).value or "").strip().lower()
+    if host not in ("", "test", "vd", "ví dụ", "vi du", "example", "sample"):
+        return False
+    return not any(str(ws.cell(row, c).value or "").strip() for c in range(4, 16))
+
+
+def _clear_static_yellow(ws, first_row: int, last_row: int, last_col: int = 15) -> None:
+    """Xoá nền vàng tĩnh cũ để dùng Conditional Formatting tô đỏ nhạt khi dòng có dữ liệu."""
+    none_fill = PatternFill(fill_type=None)
+    for r in range(first_row, last_row + 1):
+        for c in range(1, last_col + 1):
+            cell = ws.cell(r, c)
+            rgb = str(cell.fill.fgColor.rgb or "") if cell.fill and cell.fill.fgColor else ""
+            if rgb.upper().endswith("FFF2CC"):
+                cell.fill = none_fill
+
+
 def _autofill_assets(ws, hosts, declared: list[dict]) -> int:
     """Chỉ điền ô TRỐNG trong «2. Danh mục tài sản» + thêm dòng cho host chưa khai báo.
 
-    Ô do script tự phát hiện → fill xanh nhạt (AUTOFILL); ô nghiệp vụ thiếu → vàng.
+    Ô do script tự phát hiện + STT tương ứng → fill xanh nhạt (AUTOFILL);
+    ô trống trên dòng đã có dữ liệu → Conditional Formatting tô đỏ nhạt (FFFFC7CE).
     """
+    last_asset = max(ws.max_row, 100)
+    _clear_static_yellow(ws, ASSET_FIRST, last_asset)
+
     by_ip = {r["ip"]: r for r in declared if r.get("ip")}
     by_name = {_norm(r.get("hostname", "")): r for r in declared if r.get("hostname")}
     next_row = max((r["row"] for r in declared), default=ASSET_FIRST - 1) + 1
@@ -134,8 +163,10 @@ def _autofill_assets(ws, hosts, declared: list[dict]) -> int:
         rec = by_ip.get(h.ip) or by_name.get(_norm(h.label))
         if rec is None:
             row = next_row
-            while str(ws.cell(row, 2).value or "").strip() or str(ws.cell(row, 3).value or "").strip():
-                row += 1                   # bỏ qua dòng mẫu / dòng đã có dữ liệu
+            while not _is_placeholder_row(ws, row):
+                row += 1                   # bỏ qua dòng đã có dữ liệu thật
+            if str(ws.cell(row, 2).value or "").strip():
+                ws.cell(row, 2).value = None
             next_row = row + 1
             ws.cell(row, 1, f'=IF(B{row}="","",ROW()-6)')
             rec = {"row": row, "new": True}
@@ -146,6 +177,7 @@ def _autofill_assets(ws, hosts, declared: list[dict]) -> int:
             "os": h.os, "mac": _mac_cell(h.mac) if h.mac else "",
             "virt": h.virt or h.virt_hint, "std": h.benchmark_name,
         }
+        row_filled = False
         for key, col in AUTO_FIELDS:
             val = (values.get(key) or "").strip()
             if not val:
@@ -158,13 +190,48 @@ def _autofill_assets(ws, hosts, declared: list[dict]) -> int:
             cell.fill = P(AUTOFILL)
             cell.alignment = AL("left" if col in (2, 4, 5, 10, 14) else "center", "center")
             filled += 1
-        # ô nghiệp vụ còn trống → vàng để người dùng biết cần nhập
-        for col in (6, 8, 9, 11, 12, 13):
-            cell = ws.cell(row, col)
-            if not str(cell.value or "").strip():
-                cell.fill = P(YELLOW)
+            row_filled = True
+        if rec.get("new") or row_filled:
+            ws.cell(row, 1).fill = P(AUTOFILL)
         fit_height(ws, row, _sheet_widths(ws), size=11, min_h=20.0, pad=3.0)
+
+    ws.conditional_formatting.add(
+        f"B{ASSET_FIRST}:O{last_asset}",
+        FormulaRule(
+            formula=[f'AND(COUNTA($B{ASSET_FIRST}:$O{ASSET_FIRST})>0,B{ASSET_FIRST}="")'],
+            fill=P_CF("FFFFC7CE"), stopIfTrue=True,
+        ),
+    )
     return filled
+
+
+def _apply_survey_cf(wb) -> None:
+    """Tô đỏ nhạt (FFFFC7CE) các ô giá trị còn trống ở sheet khảo sát khi dòng có nhãn."""
+    if "1. Thông tin khách hàng" in wb.sheetnames:
+        ws1 = wb["1. Thông tin khách hàng"]
+        if ws1.max_row >= 4:
+            ws1.conditional_formatting.add(
+                f"B4:B{ws1.max_row}",
+                FormulaRule(formula=['AND($A4<>"",B4="")'],
+                            fill=P_CF("FFFFC7CE"), stopIfTrue=True),
+            )
+    for name in ("3. Compromise Assessment", "4. VA & Security Audit", "5. Pentest ứng dụng"):
+        if name not in wb.sheetnames:
+            continue
+        ws = wb[name]
+        val_col = None
+        for c in range(1, ws.max_column + 1):
+            hdr = str(ws.cell(6, c).value or "").strip().lower()
+            if hdr in ("thông tin chi tiết", "giá trị"):
+                val_col = c
+                break
+        if val_col and ws.max_row >= 7:
+            col_l = get_column_letter(val_col)
+            ws.conditional_formatting.add(
+                f"{col_l}7:{col_l}{ws.max_row}",
+                FormulaRule(formula=[f'AND($B7<>"",{col_l}7="")'],
+                            fill=P_CF("FFFFC7CE"), stopIfTrue=True),
+            )
 
 
 def _autofill_info(ws, hosts) -> None:

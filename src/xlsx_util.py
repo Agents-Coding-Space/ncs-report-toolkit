@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from openpyxl.utils import get_column_letter
 
-from .theme import (BAND, BORDER, F, GRAY_TXT, NAVY, P, WHITE, YELLOW, AL)
+from .theme import (BAND, BORDER, F, GRAY_TXT, NAVY, P, P_CF, WHITE, YELLOW, AL)
 
 LINE_H = 12.6          # chiều cao 1 dòng 10pt (Times New Roman)
 
@@ -232,9 +232,9 @@ def cf_level(ws, rng: str, size: float = 9, stop: bool = True) -> None:
     first = rng.split(":")[0]
     for sev, fill in SEV_FILL.items():
         ws.conditional_formatting.add(rng, FormulaRule(
-            formula=[f'{first}="{sev}"'], fill=P(fill),
+            formula=[f'{first}="{sev}"'], fill=P_CF(fill),
             font=F(size, True, SEV_FONT[sev]), stopIfTrue=stop))
     # dòng thiếu CVSS → "⚠ nhập tay": tô vàng để người review thấy ngay
     ws.conditional_formatting.add(rng, FormulaRule(
         formula=[f'ISNUMBER(SEARCH("nhập tay",{first}))'],
-        fill=P(YELLOW), font=F(size, True, "FF9C0006"), stopIfTrue=stop))
+        fill=P_CF(YELLOW), font=F(size, True, "FF9C0006"), stopIfTrue=stop))

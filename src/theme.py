@@ -113,6 +113,11 @@ def P(color):
     return PatternFill("solid", fgColor=color)
 
 
+def P_CF(color: str) -> PatternFill:
+    """Fill dành riêng cho Conditional Formatting (<dxf>) — Excel đọc `bgColor`."""
+    return PatternFill(fill_type="solid", start_color=color, end_color=color, bgColor=color)
+
+
 def AL(h="left", v="center", wrap=True):
     """Tham số thứ 3 của Alignment là text_rotation → luôn dùng keyword."""
     return Alignment(horizontal=h, vertical=v, wrap_text=wrap, text_rotation=0)

@@ -88,6 +88,18 @@ def main() -> int:
     import openpyxl
     from openpyxl.utils import get_column_letter
 
+    def _check_cf_bgcolor(wb_obj, tag: str) -> None:
+        for sname in wb_obj.sheetnames:
+            w = wb_obj[sname]
+            for cf in w.conditional_formatting:
+                for rule in cf.rules:
+                    dxf = getattr(rule, "dxf", None)
+                    fl = getattr(dxf, "fill", None) if dxf else None
+                    if fl and fl.fill_type == "solid":
+                        bg = getattr(fl.bgColor, "rgb", None) if fl.bgColor else None
+                        if not bg or str(bg) == "00000000":
+                            fails.append(f"{tag}/{sname}: CF fill thiếu bgColor ({cf.sqref})")
+
     # 4. Cấu trúc _VA.xlsx + mã MC-xx nhất quán
     codes_by_host: dict[str, set[str]] = {}
     for vp in va_files:
@@ -176,6 +188,7 @@ def main() -> int:
             if 'SEARCH("CVSS:3.0"' not in f_impact:
                 fails.append("Impact phải rẽ nhánh theo CVSS:3.0 trước (khớp version_of)")
 
+        _check_cf_bgcolor(wb, vp.parent.name)
     # mã MC-xx không được trùng nghĩa khác nhau giữa 2 máy: mỗi mã chỉ thuộc 1 nhóm gốc
     if len(codes_by_host) >= 2:
         all_codes = [c for s in codes_by_host.values() for c in s]
@@ -204,6 +217,9 @@ def main() -> int:
             if f"$C${CHECK_SPAN}" not in f:
                 fails.append(f"Summary phải dùng span dự phòng tới dòng {CHECK_SPAN} "
                              f"(thêm tiêu chí mới vẫn tự nhảy): {f[:90]}")
+            if any(str(ws.cell(r, 2).value or "").strip() == "Tổng cộng"
+                   for r in range(8, ws.max_row + 1)):
+                fails.append("Summary của file 1 máy không được có dòng 'Tổng cộng'")
         if "Checklist" in wb.sheetnames:
             ws = wb["Checklist"]
             if str(ws.cell(6, 16).value or "") != "GroupIdx":
@@ -234,29 +250,43 @@ def main() -> int:
                 fails.append(f"Checklist còn dòng cao > 50pt: {tall[:5]}")
         if "Tổng hợp nhóm" in wb.sheetnames:
             ws = wb["Tổng hợp nhóm"]
-            b7 = str(ws.cell(7, 2).value or "")
-            if "INDEX(" not in b7 or "MATCH(ROW()-6" not in b7:
-                fails.append(f"Tổng hợp nhóm phải dùng INDEX/MATCH(ROW()-6): {b7[:90]}")
-            c7 = str(ws.cell(7, 3).value or "")
-            if "COUNTIF(" not in c7:
-                fails.append("Tổng hợp nhóm phải đếm bằng COUNTIF")
-            d7 = str(ws.cell(7, 4).value or "")
-            if "COUNTIFS(" not in d7:
-                fails.append("Tổng hợp nhóm phải đếm Pass bằng COUNTIFS")
-            # dòng Tổng cộng: C..G = SUM, H = tỉ lệ toàn bộ (không cộng dồn %)
-            tot = next((r for r in range(7, ws.max_row + 1)
-                        if str(ws.cell(r, 2).value or "").strip() == "Tổng cộng"), 0)
-            if not tot:
-                fails.append("Tổng hợp nhóm thiếu dòng 'Tổng cộng'")
+            if str(ws.cell(7, 2).value or "").strip() != "Tổng cộng":
+                fails.append("Tổng hợp nhóm phải đặt dòng 'Tổng cộng' ở dòng 7")
             else:
                 for c in range(3, 8):
-                    if "SUM(" not in str(ws.cell(tot, c).value or ""):
-                        fails.append(f"Tổng hợp nhóm cột {c} phải là SUM")
-                h = str(ws.cell(tot, 8).value or "")
-                if "SUM(" in h.upper():
-                    fails.append(f"cột H 'Tỉ lệ Pass' không được cộng dồn %: {h[:90]}")
-                if f"$D{tot}/($D{tot}+$E{tot})" not in h:
-                    fails.append(f"cột H phải = D/(D+E) toàn bộ: {h[:90]}")
+                    col_l = get_column_letter(c)
+                    if f"SUM({col_l}8:{col_l}57)" not in str(ws.cell(7, c).value or ""):
+                        fails.append(f"Tổng hợp nhóm cột {col_l}7 phải là SUM({col_l}8:{col_l}57)")
+                h7 = str(ws.cell(7, 8).value or "")
+                if "SUM(" in h7.upper():
+                    fails.append(f"cột H 'Tỉ lệ Pass' không được cộng dồn %: {h7[:90]}")
+                if "$D7/($D7+$E7)" not in h7:
+                    fails.append(f"cột H7 phải = D7/(D7+E7): {h7[:90]}")
+            b8 = str(ws.cell(8, 2).value or "")
+            if "INDEX(" not in b8 or "MATCH(ROW()-7" not in b8:
+                fails.append(f"Tổng hợp nhóm phải dùng INDEX/MATCH(ROW()-7): {b8[:90]}")
+            c8 = str(ws.cell(8, 3).value or "")
+            if "COUNTIF(" not in c8:
+                fails.append("Tổng hợp nhóm phải đếm bằng COUNTIF")
+            d8 = str(ws.cell(8, 4).value or "")
+            if "COUNTIFS(" not in d8:
+                fails.append("Tổng hợp nhóm phải đếm Pass bằng COUNTIFS")
+            if not str(ws.cell(57, 2).value or "").startswith("="):
+                fails.append("Tổng hợp nhóm phải mở rộng vùng nhóm động tới dòng 57")
+            if ws.cell(8, 2).border and ws.cell(8, 2).border.left and ws.cell(8, 2).border.left.style:
+                fails.append("Tổng hợp nhóm dòng 8..57 không được kẻ border tĩnh (dùng CF)")
+            if not any("$B8<>\"\"" in "".join(r.formula)
+                       for cf in ws.conditional_formatting for r in cf.rules):
+                fails.append("Tổng hợp nhóm thiếu CF kẻ viền dòng có tên nhóm ($B8<>\"\")")
+        if "Đối soát mã" in wb.sheetnames:
+            ws = wb["Đối soát mã"]
+            codes_cov = [str(ws.cell(r, 2).value or "") for r in range(7, ws.max_row + 1)
+                         if ws.cell(r, 2).value]
+            if "lnx" in ap.parent.name.lower() and any(c.startswith("WIN-") for c in codes_cov):
+                fails.append(f"{ap.parent.name}: Đối soát mã LNX không được lẫn mã WIN-*")
+            if "win" in ap.parent.name.lower() and any(c.startswith("LNX-") for c in codes_cov):
+                fails.append(f"{ap.parent.name}: Đối soát mã WIN không được lẫn mã LNX-*")
+        _check_cf_bgcolor(wb, ap.parent.name)
 
     # 6. Master
     mp = x / f"{PROJ}_Master.xlsx"
@@ -267,6 +297,24 @@ def main() -> int:
                 fails.append(f"Master thiếu sheet {need}")
         if "Audit_Failed_Detail" in wb.sheetnames:
             fails.append("Master không tạo Audit_Failed_Detail khi config tắt (mặc định)")
+        _check_cf_bgcolor(wb, "Master")
+        if "2. Danh mục tài sản" in wb.sheetnames:
+            wsa = wb["2. Danh mục tài sản"]
+            for r in range(7, wsa.max_row + 1):
+                if str(wsa.cell(r, 2).value or "").strip().lower() == "test" and not wsa.cell(r, 3).value:
+                    fails.append(f"Master/2. Danh mục tài sản còn dòng rác 'Test' không có IP ở dòng {r}")
+            if wsa.cell(7, 3).value:
+                stt_fill = str(wsa.cell(7, 1).fill.fgColor.rgb or "") if wsa.cell(7, 1).fill else ""
+                if not stt_fill.endswith("E8F4FD"):
+                    fails.append(f"Master STT dòng 7 phải đồng màu E8F4FD, có {stt_fill}")
+            if not any("FFFFC7CE" in str(r.dxf.fill.bgColor.rgb or "")
+                       for cf in wsa.conditional_formatting for r in cf.rules
+                       if r.dxf and r.dxf.fill and r.dxf.fill.bgColor):
+                fails.append("Master/2. Danh mục tài sản thiếu CF tô đỏ nhạt FFFFC7CE cho ô trống")
+        if "1. Thông tin khách hàng" in wb.sheetnames:
+            ws1 = wb["1. Thông tin khách hàng"]
+            if not ws1.conditional_formatting:
+                fails.append("Master/1. Thông tin khách hàng thiếu CF tô đỏ nhạt ô trống")
         if "VA_Grouped" in wb.sheetnames:
             ws = wb["VA_Grouped"]
             hdr = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]

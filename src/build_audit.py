@@ -26,7 +26,7 @@ from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Protection
 from openpyxl.utils import get_column_letter
 
-from .theme import (AUTOFILL, BORDER, F, NAVY, P, RESULT_FILL, RESULT_RANK,
+from .theme import (AUTOFILL, BORDER, F, NAVY, P, P_CF, RESULT_FILL, RESULT_RANK,
                     RESULT_VI, ROW_CAP, WHITE, YELLOW, AL, clip, is_missing, need,
                     sev_levels)
 from .xlsx_util import (add_dropdown, autoheight_all, header_row, page,
@@ -233,17 +233,18 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row):
         ws.cell(r, 2).fill = P(YELLOW)
         r += 1
 
-    total = r
-    ws.cell(total, 2, "Tổng cộng").font = F(11, True)
-    ws.row_dimensions[total].height = 22
-    for c in range(1, 11):
-        cell = ws.cell(total, c)
-        cell.border = BORDER
-        cell.fill = P("FFDEEAF6")
-        if c >= 7:
-            cell.value = f"=SUM({get_column_letter(c)}{sub + 1}:{get_column_letter(c)}{total - 1})"
-            cell.font = F(11, True)
-            cell.alignment = AL("center", "center")
+    if len(hosts) > 1:
+        total = r
+        ws.cell(total, 2, "Tổng cộng").font = F(11, True)
+        ws.row_dimensions[total].height = 22
+        for c in range(1, 11):
+            cell = ws.cell(total, c)
+            cell.border = BORDER
+            cell.fill = P("FFDEEAF6")
+            if c >= 7:
+                cell.value = f"=SUM({get_column_letter(c)}{sub + 1}:{get_column_letter(c)}{total - 1})"
+                cell.font = F(11, True)
+                cell.alignment = AL("center", "center")
 
     ws.sheet_view.showGridLines = False
     ws.freeze_panes = f"A{sub + 1}"
@@ -351,15 +352,32 @@ def _sheet_groups(ws, project, date, last_row, stats):
     header_row(ws, 6, GROUP_HDR, height=40)
 
     span = max(last_row + 100, 300)
-    n_rows = max(20, len(stats.get("cats") or {}) + 5)
+    n_rows = max(50, len(stats.get("cats") or {}) + 5)
+    first = 8
+    last = first + n_rows - 1
     e = f"Checklist!$C${CHECK_FIRST}:$C${span}"
     j = f"Checklist!$H${CHECK_FIRST}:$H${span}"
     p = f"Checklist!$P${CHECK_FIRST}:$P${span}"
 
-    r = 7
-    for _ in range(n_rows):
-        ws.cell(r, 2, f'=IFERROR(INDEX({e},MATCH(ROW()-6,{p},0)),"")')
-        ws.cell(r, 1, f'=IF($B{r}="","",ROW()-6)')
+    # Dòng 7: Tổng cộng cố định ở đầu bảng (để thêm tới 50 nhóm không bao giờ đụng)
+    ws.cell(7, 2, "Tổng cộng").font = F(10, True)
+    ws.row_dimensions[7].height = 22
+    for c in range(1, 9):
+        cell = ws.cell(7, c)
+        cell.border = BORDER
+        cell.fill = P("FFDEEAF6")
+        if 3 <= c <= 7:
+            cell.value = f"=SUM({get_column_letter(c)}{first}:{get_column_letter(c)}{last})"
+            cell.font = F(10, True)
+            cell.alignment = AL("center", "center")
+    cell = ws.cell(7, 8, '=IF(($D7+$E7)=0,"—",$D7/($D7+$E7))')
+    cell.font = F(10, True)
+    cell.alignment = AL("center", "center")
+    cell.number_format = "0.0%"
+
+    for r in range(first, last + 1):
+        ws.cell(r, 2, f'=IFERROR(INDEX({e},MATCH(ROW()-7,{p},0)),"")')
+        ws.cell(r, 1, f'=IF($B{r}="","",ROW()-7)')
         ws.cell(r, 3, f'=IF($B{r}="","",COUNTIF({e},$B{r}))')
         ws.cell(r, 4, f'=IF($B{r}="","",COUNTIFS({e},$B{r},{j},"Đạt"))')
         ws.cell(r, 5, (f'=IF($B{r}="","",COUNTIFS({e},$B{r},{j},"Không đạt")'
@@ -370,41 +388,28 @@ def _sheet_groups(ws, project, date, last_row, stats):
         for c in range(1, 9):
             cell = ws.cell(r, c)
             cell.font = F(10)
-            cell.border = BORDER
             cell.alignment = AL("left" if c == 2 else "center", "center")
         ws.cell(r, 8).number_format = "0.0%"
         ws.row_dimensions[r].height = 20
-        r += 1
 
-    last = r - 1
-    ws.cell(r, 2, "Tổng cộng").font = F(10, True)
-    for c in range(1, 9):
-        cell = ws.cell(r, c)
-        cell.border = BORDER
-        cell.fill = P("FFDEEAF6")
-        if 3 <= c <= 7:                       # C..G: cộng số lượng
-            cell.value = f"=SUM({get_column_letter(c)}7:{get_column_letter(c)}{last})"
-            cell.font = F(10, True)
-            cell.alignment = AL("center", "center")
-    # H = Tỉ lệ Pass của TOÀN BỘ (không cộng dồn % của từng nhóm)
-    cell = ws.cell(r, 8, f'=IF(($D{r}+$E{r})=0,"—",$D{r}/($D{r}+$E{r}))')
-    cell.font = F(10, True)
-    cell.alignment = AL("center", "center")
-    cell.number_format = "0.0%"
+    # Chỉ kẻ viền cho dòng đã có tên nhóm → bảng gọn khít, không lộ ô trống phía dưới
+    ws.conditional_formatting.add(f"A{first}:H{last}", FormulaRule(
+        formula=[f'$B{first}<>""'], border=BORDER, stopIfTrue=False))
 
-    # Conditional formatting: ≥80% xanh, 50–79% vàng, <50% đỏ
-    rng = f"H7:H{last}"
+    # Conditional formatting: ≥80% xanh, 50–79% vàng, <50% đỏ (dùng P_CF để lên bgColor)
+    rng = f"H{first}:H{last}"
     ws.conditional_formatting.add(rng, CellIsRule(
-        operator="greaterThanOrEqual", formula=["0.8"], fill=P("FFC6EFCE")))
+        operator="greaterThanOrEqual", formula=["0.8"], fill=P_CF("FFC6EFCE")))
     ws.conditional_formatting.add(rng, CellIsRule(
-        operator="between", formula=["0.5", "0.7999999"], fill=P("FFFFEB9C")))
+        operator="between", formula=["0.5", "0.7999999"], fill=P_CF("FFFFEB9C")))
     ws.conditional_formatting.add(rng, CellIsRule(
-        operator="lessThan", formula=["0.5"], fill=P("FFFFC7CE")))
+        operator="lessThan", formula=["0.5"], fill=P_CF("FFFFC7CE")))
     # nhóm chưa có kết quả nào → tô vàng cảnh báo
-    ws.conditional_formatting.add(f"B7:G{last}", FormulaRule(
-        formula=['AND($B7<>"",$C7=$G7)'], fill=P(YELLOW), stopIfTrue=False))
+    ws.conditional_formatting.add(f"B{first}:G{last}", FormulaRule(
+        formula=[f'AND($B{first}<>"",$C{first}=$G{first})'],
+        fill=P_CF(YELLOW), stopIfTrue=False))
 
-    page(ws, "H", r, 6, "A7", landscape=False)
+    page(ws, "H", last, 6, f"A{first}", landscape=False)
 
 
 # ---------------------------------------------------------------- sheet 4
@@ -416,7 +421,11 @@ def _sheet_coverage(ws, project, date, hosts, checklist, stats):
 
     r = 7
     stt = 0
-    for fam in checklist.families():
+    active_fams = [fam for fam in checklist.families()
+                   if any(h.os_family == fam for h in hosts)]
+    if not active_fams:
+        active_fams = checklist.families()
+    for fam in active_fams:
         crits = checklist.criteria(fam)
         if not crits:
             continue
