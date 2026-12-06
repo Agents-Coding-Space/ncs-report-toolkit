@@ -466,7 +466,7 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     from docx import Document
     from docx.oxml.ns import qn
-    from src import checklist as ck_mod, config, nessus, pipeline, report, va_read  # noqa: E402
+    from src import checklist as ck_mod, config, grouping, nessus, pipeline, report, va_read  # noqa: E402
     config.load(ROOT / "Assets" / "config" / "ncs_config.json")
     config.apply()
     ck = ck_mod.load(str(ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"))
@@ -519,6 +519,59 @@ def main() -> int:
                     fails.append(f"{g['code']}: priority không đồng bộ từ Excel")
                 if rec.get("exposure") and g.get("exposure") != rec["exposure"]:
                     fails.append(f"{g['code']}: exposure không đồng bộ từ Excel")
+
+    # 9. Unit test: mở rộng nhận diện Config + ưu tiên Patch + khử trùng QA WARN theo plugin_id
+    cases_cfg = [
+        {"plugin_id": "345664", "plugin_name": "Command Path Injection",
+         "solution": "Modify the target system's settings to move user controlled directories out of PATH."},
+        {"plugin_id": "900001", "plugin_name": "Credential Exposure Through Environment Variables",
+         "solution": ""},
+        {"plugin_id": "900002", "plugin_name": "SSH Weak MAC Algorithms Enabled",
+         "solution": ""},
+        {"plugin_id": "900003", "plugin_name": "DNS Server Zone Transfer Information Disclosure",
+         "solution": ""},
+        {"plugin_id": "900004", "plugin_name": "Missing X-Frame-Options / Clickjacking",
+         "solution": ""},
+    ]
+    for row in cases_cfg:
+        got = grouping.action_of(row)
+        if got != "Config":
+            fails.append(f"action_of({row['plugin_name']})={got}, cần Config")
+
+    for patch_sig in (
+        {"plugin_id": "900010", "plugin_name": "Test App",
+         "fixed_pkg": ["app-1.2.3"], "solution": "Modify the configuration or install package."},
+        {"plugin_id": "900011", "plugin_name": "Test App",
+         "patch_publication": "2026/01/01", "solution": "Modify the configuration."},
+    ):
+        got = grouping.action_of(patch_sig)
+        if got != "Patch":
+            fails.append(f"tín hiệu Patch bị lấn quyền bởi Modify: got={got}")
+
+    q = pipeline.qa({
+        "counters": {"sum_crit": 0, "total_crit": 0, "sum_high": 0, "total_high": 0},
+        "groups": [{"code": "MC-01"}],
+        "hosts": [
+            nessus.Host(ip="10.0.2.1", os_family="LNX", credentialed=True),
+            nessus.Host(ip="10.0.2.2", os_family="LNX", credentialed=True),
+        ],
+        "checklist": ck,
+        "rows": [
+            {"plugin_id": "999999", "plugin_name": "Custom Unclassified Finding",
+             "solution": "", "exposure": "Thấp", "host": None},
+            {"plugin_id": "999999", "plugin_name": "Custom Unclassified Finding",
+             "solution": "", "exposure": "Thấp", "host": None},
+        ],
+    })
+    unres_warns = [w for w in q["warn"] if "chưa phân loại được" in w]
+    if not unres_warns:
+        fails.append("pipeline.qa() thiếu cảnh báo plugin chưa phân loại được")
+    else:
+        uw = unres_warns[0]
+        if not uw.startswith("1 plugin chưa phân loại được"):
+            fails.append(f"qa() phải đếm số plugin duy nhất (1), có: {uw}")
+        if uw.count("999999") != 1 or "×2" not in uw:
+            fails.append(f"qa() phải khử trùng và gắn '×2': {uw}")
 
     shutil.rmtree(out, ignore_errors=True)
 

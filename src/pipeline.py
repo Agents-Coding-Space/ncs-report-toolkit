@@ -561,9 +561,21 @@ def qa(ctx: dict) -> dict:
     # Plugin rơi vào 'Khác' / 'Specific' → bổ sung mục `overrides` trong ncs_config.json
     unres = grouping.unresolved(rows or [])
     if unres:
-        sample = ", ".join(f"{u['plugin_id']}({u['product']}/{u['action']})" for u in unres[:4])
-        warns.append(f"{len(unres)} plugin chưa phân loại được (Khác/Specific): {sample}"
-                     f"{'…' if len(unres) > 4 else ''} — thêm vào overrides trong ncs_config.json")
+        by_pid: dict[str, dict] = {}
+        for u in unres:
+            pid = str(u.get("plugin_id") or "")
+            if pid not in by_pid:
+                by_pid[pid] = {**u, "count": 1}
+            else:
+                by_pid[pid]["count"] += 1
+        items = list(by_pid.values())
+        parts = []
+        for u in items[:4]:
+            mul = f" ×{u['count']}" if u["count"] > 1 else ""
+            parts.append(f"{u['plugin_id']}({u['product']}/{u['action']}{mul})")
+        sample = ", ".join(parts)
+        warns.append(f"{len(items)} plugin chưa phân loại được (Khác/Specific): {sample}"
+                     f"{'…' if len(items) > 4 else ''} — thêm vào overrides trong ncs_config.json")
     return {"fail": fails, "warn": list(ctx.get("input_warns") or []) + warns}
 
 

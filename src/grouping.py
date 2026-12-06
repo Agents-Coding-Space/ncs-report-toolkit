@@ -252,7 +252,9 @@ _PATCH_SOLUTION = re.compile(
     r"install\s+the\s+(?:latest\s+)?(?:update|patch|service\s+pack))", re.I)
 _CONFIG_SOLUTION = re.compile(
     r"^(?:configure|disable|enable|restrict|set\s|remove|change|ensure|use\s|"
-    r"rename|apply\s+(?:the\s+)?(?:group|policy|setting))", re.I)
+    r"rename|modify|enforce|limit|filter|block|require|do\s+not|avoid|"
+    r"revoke|rotate|turn\s+off|protect|"
+    r"apply\s+(?:the\s+)?(?:group|policy|setting))", re.I)
 
 # Lớp dự phòng cuối (chỉ dùng khi metadata không kết luận được)
 PATCH_PAT = re.compile(
@@ -275,7 +277,19 @@ CONFIG_PAT = re.compile(
     r"directory listing|web server.*information|"
     r"terminal services|rdp.*encryption|"
     r"snmp.*community|snmp.*public|"
-    r"tls 1\.[01]|sslv[23]|sslv2", re.I)
+    r"tls 1\.[01]|sslv[23]|sslv2|"
+    # PATH / Phân quyền / Biến môi trường
+    r"path injection|credential.*environment|world-writable|weak.*permission|insecure.*permission|"
+    # SSH cấu hình yếu
+    r"ssh.*weak|cbc mode|weak mac|key exchange|diffie-hellman|terrapin|"
+    # Windows / AD / Mạng nội bộ
+    r"smbv1|smb\s*v1|null session|anonymous.*logon|llmnr|netbios|ntlm|ldap.*signing|channel binding|winrm|"
+    # Web / HTTP Headers & Cookie
+    r"clickjacking|x-frame-options|content-security-policy|httponly|cookie.*secure|\bcors\b|x-powered-by|"
+    # Dịch vụ mạng (DNS / NTP / NFS / SMTP / TCP)
+    r"zone transfer|open relay|ntp.*mode\s*6|monlist|nfs.*export|tcp timestamp|ip forwarding|"
+    # Xác thực / Truy cập mở
+    r"anonymous.*bind|unauthenticated|blank.*password|weak.*password", re.I)
 
 
 def _has_advisory(xrefs) -> bool:
