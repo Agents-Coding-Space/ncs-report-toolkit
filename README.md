@@ -82,6 +82,7 @@ ncs-report-toolkit/
 | Chạy tất cả dự án, không hỏi | `python parse_nessus.py --all` / `python generate_report.py --all` |
 | Ghi đè thư mục output cũ | `python parse_nessus.py --system DEMO --overwrite` |
 | Chỉ kiểm tra QA, không xuất file | `python parse_nessus.py --system DEMO --qa-only` |
+| Chỉ đồng bộ Master từ VA/Audit | `python generate_report.py --system DEMO --master-only` |
 | Chỉ xuất Word, bỏ qua PDF | `python generate_report.py --system DEMO --no-pdf` |
 
 ## Quy trình Review trên Excel (giữa Bước 1 và Bước 2)

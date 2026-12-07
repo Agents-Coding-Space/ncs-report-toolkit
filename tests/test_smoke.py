@@ -712,13 +712,15 @@ def main() -> int:
     if audit_file is None:
         fails.append(f"Thiếu Audit theo host {ip} để kiểm tra đọc lại")
     else:
-        def audit_totals():
+        def audit_totals(*, master_only=False):
             wb = openpyxl.load_workbook(d / f"{PROJ}_Master.xlsx", read_only=True, data_only=True)
             try:
                 master = next(tuple(row[6:8]) for row in wb["Audit"].iter_rows(
                     min_row=3, values_only=True) if row[2] == ip)
             finally:
                 wb.close()
+            if master_only:
+                return master
             report_doc = Document(str(docx))
             table = next(t for t in report_doc.tables
                          if any("Thiết bị / Máy chủ" in c.text for c in t.rows[0].cells))
@@ -739,6 +741,35 @@ def main() -> int:
             wb.save(audit_file)
             lock_file = audit_file.with_name(f"~${audit_file.name}")
             lock_file.write_bytes(b"Excel lock fixture, not a workbook")
+            va_file = va_files[0]
+            va_wb = openpyxl.load_workbook(va_file)
+            va_ws = va_wb["Tổng hợp theo nhóm"]
+            title_col = next(c.column for c in va_ws[6] if c.value == "Nguyên nhân gốc")
+            title = "Nguyên nhân gốc đã rà soát trong chế độ master-only"
+            va_ws.cell(7, title_col, title)
+            va_wb.save(va_file)
+            va_wb.close()
+
+            manifest = d / "manifest.json"
+            unchanged = {f: (f.stat().st_mtime_ns, f.read_bytes()) for f in (docx, manifest)}
+            master_only = run("generate_report.py", "--out", str(out), "--system", PROJ,
+                              "--master", str(MASTER), "--master-only",
+                              "--template", str(out / "missing.docx"))
+            if master_only.returncode:
+                fails.append(f"--master-only rc={master_only.returncode}\n{master_only.stdout}\n{master_only.stderr}")
+            else:
+                if audit_totals(master_only=True) != (before[0][0] + 1, before[0][1] - 1):
+                    fails.append("--master-only không đồng bộ thay đổi Audit")
+                master_wb = openpyxl.load_workbook(d / f"{PROJ}_Master.xlsx", data_only=True)
+                try:
+                    if not any(title in row for row in master_wb["VA_Grouped"].values):
+                        fails.append("--master-only không đồng bộ thay đổi VA")
+                finally:
+                    master_wb.close()
+                if any(not f.exists() or (f.stat().st_mtime_ns, f.read_bytes()) != state
+                       for f, state in unchanged.items()) or list(d.rglob("*.pdf")):
+                    fails.append("--master-only thay đổi DOCX, PDF hoặc manifest")
+
             rerun = run("generate_report.py", "--out", str(out), "--system", PROJ,
                         "--master", str(MASTER), "--no-pdf")
             if rerun.returncode:

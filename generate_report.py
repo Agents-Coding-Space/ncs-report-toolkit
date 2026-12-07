@@ -65,7 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--period", metavar="TEXT")
     p.add_argument("--staff", metavar="TEXT")
     p.add_argument("--no-pdf", action="store_true", help="Không xuất PDF.")
-    p.add_argument("--no-master", action="store_true", help="Không đồng bộ lại Master.")
+    master_mode = p.add_mutually_exclusive_group()
+    master_mode.add_argument("--no-master", action="store_true", help="Không đồng bộ lại Master.")
+    master_mode.add_argument("--master-only", action="store_true",
+                             help="Chỉ đồng bộ Master từ VA/Audit; không xuất DOCX/PDF.")
     p.add_argument("--no-audit-read", action="store_true",
                    help="Không đọc lại _Audit.xlsx (giữ kết quả từ .nessus).")
     return p
@@ -195,6 +198,10 @@ def main(argv: list[str] | None = None) -> int:
             res = build_master.build(ctx, sys_dir / f"{name}_Master.xlsx",
                                      template=ms_path)
             print(f"      {res['path']}")
+
+        if args.master_only:
+            print(f"\nXong: {sys_dir} (chỉ đồng bộ Master)")
+            continue
 
         pipeline.write_report(ctx, sys_dir, sys_opts, no_pdf=args.no_pdf)
         manifest = pipeline.update_manifest(
