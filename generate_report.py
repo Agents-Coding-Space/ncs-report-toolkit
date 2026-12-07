@@ -74,13 +74,18 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _find_va_files(root: Path) -> list[Path]:
+    return sorted(f for f in root.rglob("*_VA.xlsx")
+                  if not f.name.startswith("~$") and f.is_file())
+
+
 def find_systems(base: Path) -> dict[str, Path]:
     """{tên hệ thống: thư mục} — hệ thống có ít nhất 1 `*_VA.xlsx` trong cây con."""
     out = {}
     if not base.exists():
         return out
     for d in sorted(p for p in base.iterdir() if p.is_dir()):
-        if any(d.rglob("*_VA.xlsx")):
+        if _find_va_files(d):
             out[d.name] = d
     return out
 
@@ -120,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
         groups: dict[str, tuple[Path, list[Path]]] = {}
         for v in args.va:
             p = Path(v)
+            if p.name.startswith("~$"):
+                continue
             name = p.parent.parent.name if p.parent.name == "xlsx" else p.parent.name
             sys_dir = p.parent.parent.parent if p.parent.name == "xlsx" else p.parent.parent
             groups.setdefault(name, (sys_dir, []))[1].append(p)
@@ -141,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[ERR] không có hệ thống '{args.system}' trong {base}")
                 return 2
             found = {args.system: found[args.system]}
-        groups = {name: (d, sorted(d.rglob("*_VA.xlsx"))) for name, d in found.items()}
+        groups = {name: (d, _find_va_files(d)) for name, d in found.items()}
     rc = 0
     for name, (sys_dir, vas) in groups.items():
         print(f"\n{'=' * 70}\n### {name}  ({len(vas)} máy)\n{'=' * 70}")
