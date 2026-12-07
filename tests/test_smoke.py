@@ -706,6 +706,52 @@ def main() -> int:
         if got_prod != want_prod:
             fails.append(f"product_from_cpe({cpe_raw})={got_prod!r}, cần {want_prod!r}")
 
+    # Đổi đúng một ô Kết quả trong Audit theo host, rồi xuất lại Master và DOCX.
+    ip = "10.0.0.2"
+    audit_file = next((f for f in au_files if f.name.endswith(f"-{ip}_Audit.xlsx")), None)
+    if audit_file is None:
+        fails.append(f"Thiếu Audit theo host {ip} để kiểm tra đọc lại")
+    else:
+        def audit_totals():
+            wb = openpyxl.load_workbook(d / f"{PROJ}_Master.xlsx", read_only=True, data_only=True)
+            try:
+                master = next(tuple(row[6:8]) for row in wb["Audit"].iter_rows(
+                    min_row=3, values_only=True) if row[2] == ip)
+            finally:
+                wb.close()
+            report_doc = Document(str(docx))
+            table = next(t for t in report_doc.tables
+                         if any("Thiết bị / Máy chủ" in c.text for c in t.rows[0].cells))
+            cells = next(row.cells for row in table.rows[2:]
+                         if row.cells[1].text.strip().endswith(f" / {ip}"))
+            return master, (int(cells[5].text), int(cells[6].text))
+
+        before = audit_totals()
+        wb = openpyxl.load_workbook(audit_file)
+        ws = wb["Checklist"]
+        headers = {c.value: c.column for c in ws[6]}
+        target_row = next((r for r in range(7, ws.max_row + 1)
+                           if ws.cell(r, headers["Mã kiểm tra"]).value == "WIN-AUTH-01"), None)
+        if target_row is None or ws.cell(target_row, headers["Kết quả"]).value != "Không đạt":
+            fails.append("Fixture Audit thiếu kết quả Không đạt của WIN-AUTH-01")
+        else:
+            ws.cell(target_row, headers["Kết quả"], "Đạt")
+            wb.save(audit_file)
+            lock_file = audit_file.with_name(f"~${audit_file.name}")
+            lock_file.write_bytes(b"Excel lock fixture, not a workbook")
+            rerun = run("generate_report.py", "--out", str(out), "--system", PROJ,
+                        "--master", str(MASTER), "--no-pdf")
+            if rerun.returncode:
+                fails.append(f"report khi đọc lại Audit rc={rerun.returncode}\n{rerun.stdout}\n{rerun.stderr}")
+            else:
+                if lock_file.name in rerun.stdout + rerun.stderr:
+                    fails.append("Không được đọc file khóa Excel ~$*_Audit.xlsx")
+                after = audit_totals()
+                expected_totals = tuple((passed + 1, failed - 1) for passed, failed in before)
+                if after != expected_totals:
+                    fails.append(f"Master/DOCX không cập nhật Audit: {before} → {after}, cần {expected_totals}")
+        wb.close()
+
     shutil.rmtree(out, ignore_errors=True)
 
     if fails:

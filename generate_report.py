@@ -206,10 +206,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _apply_audit_edits(ctx: dict, sys_dir: Path) -> int:
-    """Đọc lại sheet Checklist của mọi `*/*_Audit.xlsx` → cập nhật kết quả audit."""
+    """Đọc lại sheet Checklist từ các file Audit trong cây thư mục hệ thống."""
     by_ip = {h.ip: h for h in ctx["hosts"]}
     n = 0
-    for f in sorted(sys_dir.glob("*/*_Audit.xlsx")):
+    for f in sorted(sys_dir.rglob("*_Audit.xlsx")):
+        if f.name.startswith("~$") or not f.is_file():
+            continue
         data = audit_read.read(f)
         for w in data.get("warn") or []:
             print(f"  [WARN] {f.name}: {w}")

@@ -92,7 +92,7 @@ ncs-report-toolkit/
 | `<TenDuAn>_Master.xlsx` | `2. Danh mục tài sản` | Bổ sung `Vai trò`, `Môi trường`, `Vùng mạng/VLAN`, `Owner` (có sẵn dropdown). |
 | `<Host>_VA.xlsx` | `Tổng hợp theo nhóm` | Kiểm tra mức độ (`C`, `D`) và điền cột **`Ảnh hưởng` (`Y`)** cho từng nhóm `MC-xx`. |
 | `<Host>_VA.xlsx` | `Chi tiết lỗ hổng` | Điều chỉnh 8 metric CVSS (`V–AC`) và `Exposure` (`AF`) nếu cần — điểm tự tính lại bằng công thức Excel. |
-| `<Host>_Audit.xlsx` | `Checklist` | Cập nhật cột **`Đánh giá`** (`Đạt` / `Không đạt` / `N/A` / `Cần kiểm tra thủ công`) cho các mục thủ công. |
+| `<Host>_Audit.xlsx` | `Checklist` | Cập nhật cột **`Kết quả` (H)** (`Đạt` / `Không đạt` / `N/A` / `Cần kiểm tra thủ công`) cho các mục thủ công. |
 
 Sau khi chỉnh xong, nhấn **`Ctrl+S`** lưu file rồi chạy `python generate_report.py`. *(Nếu quên mở Excel bấm `Ctrl+S`, Bước 2 vẫn tự tính lại điểm CVSS bằng Python.)*
 
