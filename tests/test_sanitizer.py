@@ -368,6 +368,52 @@ def main() -> int:
                 fails.append(f"mask --system thất bại rc={rc_sys}")
         finally:
             sanitize_cli.ROOT = orig_root
+
+        # 6. Tự seed từ manifest.json + <Hostname>-<IPv4> (WIN-AAHQ1TPRTQU) + đồng thời cả --master lẫn *Master*.xlsx nội bộ
+        out_sim = tmp / "out_sim"
+        win_dir = out_sim / "xlsx" / "WIN-AAHQ1TPRTQU-10.151.120.20"
+        win_dir.mkdir(parents=True)
+        (out_sim / "manifest.json").write_text(
+            '{"project": "HeThong_Secret_2026", "hosts": [{"label": "WEB-APP02", "ip": "10.151.120.21"}]}',
+            encoding="utf-8",
+        )
+        _build_master(out_sim / "HeThong_Master.xlsx")
+        ext_master = tmp / "ext_master.xlsx"
+        _build_master(ext_master)
+        ewb = load_workbook(ext_master)
+        ewb["1. Thông tin khách hàng"]["B5"] = "KhachHang_External_Only"
+        ewb.save(ext_master)
+        ewb.close()
+
+        (win_dir / "WIN-AAHQ1TPRTQU-10.151.120.20_notes.txt").write_text(
+            "Dự án: HeThong_Secret_2026\n"
+            "Máy: WIN-AAHQ1TPRTQU (10.151.120.20) và WEB-APP02 (10.151.120.21)\n"
+            "KH ngoài: KhachHang_External_Only | KH trong: Tập đoàn Alpha Việt Nam\n"
+            "Checklist chuẩn giữ nguyên: WIN-AUTH-01\n",
+            encoding="utf-8",
+        )
+        sim_masked = tmp / "sim_masked"
+        sim_map = tmp / "sim_map.json"
+        pm6 = run_cli("mask", str(out_sim), "--out", str(sim_masked),
+                      "--map", str(sim_map), "--master", str(ext_master))
+        if pm6.returncode != 0:
+            fails.append(f"mask output+manifest thất bại rc={pm6.returncode}\n{pm6.stdout}\n{pm6.stderr}")
+        else:
+            sim_files = [f.relative_to(sim_masked).as_posix() for f in sim_masked.rglob("*") if f.is_file()]
+            if any("WIN-AAHQ1TPRTQU" in p or "10.151.120.20" in p for p in sim_files):
+                fails.append(f"tên thư mục/file vẫn còn WIN-AAHQ1TPRTQU/IP: {sim_files}")
+            note_m = next((f for f in sim_masked.rglob("*_notes.txt")), None)
+            if note_m is None:
+                fails.append(f"không thấy file *_notes.txt sau mask: {sim_files}")
+            else:
+                nt = note_m.read_text(encoding="utf-8")
+                for secret in ("WIN-AAHQ1TPRTQU", "10.151.120.20", "WEB-APP02",
+                               "10.151.120.21", "HeThong_Secret_2026",
+                               "KhachHang_External_Only", "Tập đoàn Alpha Việt Nam"):
+                    if secret in nt:
+                        fails.append(f"mask output+manifest vẫn sót '{secret}' trong {nt!r}")
+                if "WIN-AUTH-01" not in nt:
+                    fails.append("mask nhầm whitelist WIN-AUTH-01")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

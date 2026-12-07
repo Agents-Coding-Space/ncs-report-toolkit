@@ -73,7 +73,7 @@ _WHITELIST_SPAN_RE = re.compile(
     r"\b(?:RHSA|DSA|CESA|ALAS|APSB|VMSA|ELSA|SUSE-SU|GLSA|MSRC)-[A-Za-z0-9:\-]+\b|"
     r"\bCVSS:3\.[01]/[A-Za-z0-9:/._\-]+\b|"
     r"cpe:/[A-Za-z0-9:._+\-~\\/%]+|"
-    r"\b(?:WIN|LNX|ESXI|NET|UNIX)-[A-Z0-9]+-\d+\b|"
+    r"\b(?:WIN|LNX|ESXI|NET|UNIX)-[A-Z]{2,}-\d+(?!\.\d)\b|"
     r"\bMC-\d+\b",
     re.I,
 )
@@ -619,6 +619,56 @@ def _seed_from_master(sm: SecretMap, master_path: Path, known_ips: set[str]) -> 
             sm.get_or_add(owner, "owner")
 
 
+_HOST_IP_NAME_RE = re.compile(
+    r"^([A-Za-z][A-Za-z0-9._-]{1,63})-(\d{1,3}(?:\.\d{1,3}){3})(?:$|[_.-])"
+)
+
+
+def _seed_from_manifest(sm: SecretMap, manifest_path: Path, known_ips: set[str]) -> None:
+    if not manifest_path.is_file():
+        return
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+    for key in ("project", "system"):
+        val = str(data.get(key) or "").strip()
+        if val:
+            sm.get_or_add(val, "system")
+    for item in data.get("hosts") or ():
+        if not isinstance(item, dict):
+            continue
+        for hk in ("hostname", "label"):
+            hv = str(item.get(hk) or "").strip()
+            if hv and _valid_ipv4(hv) is None:
+                sm.get_or_add(hv, "host")
+        ip = str(item.get("ip") or "").strip()
+        if ip and _valid_ipv4(ip) is not None:
+            known_ips.add(ip)
+            sm.get_or_add(ip, "ip")
+
+
+def _seed_from_host_ip_names(sm: SecretMap, src: Path, files: list[Path],
+                             known_ips: set[str]) -> None:
+    parts: list[str] = [src.name]
+    if src.is_dir():
+        for f in files:
+            parts.extend(f.relative_to(src).parts)
+    for part in parts:
+        m = _HOST_IP_NAME_RE.match(part)
+        if not m:
+            continue
+        host, ip_s = m.group(1).strip("-._ "), m.group(2)
+        octets = _valid_ipv4(ip_s)
+        if octets is not None and not _is_ignored_ip(octets):
+            known_ips.add(ip_s)
+            sm.get_or_add(ip_s, "ip")
+        if host and _valid_ipv4(host) is None:
+            sm.get_or_add(host, "host")
+
+
 def _seed_from_nessus(sm: SecretMap, nessus_path: Path, known_ips: set[str]) -> None:
     try:
         for _, elem in ET.iterparse(str(nessus_path), events=("end",)):
@@ -732,16 +782,28 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
                 sm.get_or_add(tok, "customer")
 
     files = _iter_target_files(src)
-    if master_path:
-        _seed_from_master(sm, Path(master_path), known_ips)
-    else:
-        for f in files:
-            if f.suffix.lower() == ".xlsx" and "master" in f.name.lower():
-                _seed_from_master(sm, f, known_ips)
+    seen_masters: set[Path] = set()
+    master_cands: list[Path] = [Path(master_path)] if master_path else []
+    for f in files:
+        if f.suffix.lower() == ".xlsx" and "master" in f.name.lower():
+            master_cands.append(f)
+    for mp in master_cands:
+        try:
+            key = mp.resolve()
+        except OSError:
+            key = mp
+        if key in seen_masters:
+            continue
+        seen_masters.add(key)
+        _seed_from_master(sm, mp, known_ips)
 
     for f in files:
-        if f.suffix.lower() == ".nessus":
+        if f.name.lower() == "manifest.json":
+            _seed_from_manifest(sm, f, known_ips)
+        elif f.suffix.lower() == ".nessus":
             _seed_from_nessus(sm, f, known_ips)
+
+    _seed_from_host_ip_names(sm, src, files, known_ips)
 
     # Phase 2: Discover từ tên file/thư mục + nội dung
     for f in files:
