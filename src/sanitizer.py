@@ -377,8 +377,14 @@ def _iter_docx_runs_groups(doc: Document):
     for sec in doc.sections:
         for hf in (sec.header, sec.footer, sec.first_page_header, sec.first_page_footer,
                    sec.even_page_header, sec.even_page_footer):
-            if hf is not None:
-                roots.append(hf._element)
+            if hf is None or hf.is_linked_to_previous:
+                continue
+            try:
+                part_el = hf.part.element
+            except Exception:
+                continue
+            if part_el is not None:
+                roots.append(part_el)
 
     p_tag = f"{{{_W_NS}}}p"
     hl_tag = f"{{{_W_NS}}}hyperlink"
