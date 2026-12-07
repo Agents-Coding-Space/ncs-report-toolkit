@@ -1,0 +1,881 @@
+"""Công cụ ẩn danh dữ liệu 2 chiều hoàn toàn offline (Mask / Restore / Check).
+
+Bảo vệ thông tin nhạy cảm của khách hàng trước khi đưa tệp hoặc thư mục cho
+AI bên ngoài / Agent CLI:
+  - Seed từ Master*.xlsx, thẻ .nessus và --keywords.
+  - Phát hiện thông minh IPv4, MAC, Email, Domain nội bộ/khách hàng (tránh nhầm
+    CVE, KB, CVSS, CPE, mã CIS, số phiên bản phần mềm, domain kỹ thuật chuẩn).
+  - Hỗ trợ: .nessus, .xml, .json, .txt, .log, .md, .csv, .audit, .xlsx, .docx
+    cùng tên tệp / thư mục con.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Callable
+
+from docx import Document
+from openpyxl import load_workbook
+
+from . import master_input
+
+TEXT_EXTS = {".nessus", ".xml", ".json", ".txt", ".log", ".md", ".csv", ".audit"}
+SKIP_PREFIXES = ("~$",)
+
+PUBLIC_DOMAINS = frozenset({
+    "first.org", "nvd.nist.gov", "nist.gov", "cve.mitre.org", "mitre.org",
+    "tenable.com", "nessus.org", "cisecurity.org", "ubuntu.com", "canonical.com",
+    "microsoft.com", "oracle.com", "redhat.com", "debian.org", "apache.org",
+    "nginx.org", "openssl.org", "github.com", "githubusercontent.com",
+    "example.com", "example.local", "example.org", "example.net",
+    "w3.org", "schemas.openxmlformats.org", "schemas.microsoft.com",
+    "purl.org", "xmlsoap.org", "localhost",
+})
+
+_DOMAIN_TLDS = r"(?:gov\.vn|edu\.vn|org\.vn|com\.vn|net\.vn|vn|local|corp|internal|lan)"
+
+_IP_RE = re.compile(r"(?<![\d.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?![\d.])")
+_MAC_RE = re.compile(
+    r"(?<![0-9A-Fa-f:])((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})(?![0-9A-Fa-f:])"
+)
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})(?![A-Za-z0-9.\-])"
+)
+_DOMAIN_RE = re.compile(
+    rf"(?<![A-Za-z0-9.\-@])([A-Za-z0-9](?:[A-Za-z0-9\-]{{0,62}}\.)+{_DOMAIN_TLDS})(?![A-Za-z0-9\-])",
+    re.I,
+)
+
+# Ngữ cảnh ngay trước một chuỗi x.y.z.w cho thấy đó là số phiên bản chứ không phải IPv4
+_VER_CTX_RE = re.compile(
+    r"(?:^|[\s(\[/,:=_-])(?:"
+    r"version|ver|v|build|release|rel|rev|patch|sp|"
+    r"edge|chrome|chromium|firefox|safari|opera|brave|"
+    r"openssl|openssh|apache|httpd|nginx|tomcat|iis|"
+    r"python|java|jdk|jre|php|ruby|perl|golang|node|nodejs|dotnet|\.net|"
+    r"mysql|mariadb|postgres|postgresql|mssql|oracle|mongodb|redis|"
+    r"ubuntu|debian|centos|rhel|rocky|alma|windows|server|kernel|linux|"
+    r"vmware|esxi|vsphere|citrix|fortios|junos|ios|ios-xe|asa|pan-os|cis|"
+    r"cpe:/[ao]:[^\s/]+:[^\s/:]+|installed\s+version|fixed\s+version|"
+    r"should\s+be|prior\s+to|earlier\s+than|before"
+    r")[\s:/=_-]*$",
+    re.I,
+)
+
+_WHITELIST_SPAN_RE = re.compile(
+    r"\bCVE-\d{4}-\d{4,}\b|"
+    r"\bCWE-\d+\b|"
+    r"\bKB\d{5,}\b|"
+    r"\bUSN-\d{1,6}-\d{1,3}\b|"
+    r"\b(?:RHSA|DSA|CESA|ALAS|APSB|VMSA|ELSA|SUSE-SU|GLSA|MSRC)-[A-Za-z0-9:\-]+\b|"
+    r"\bCVSS:3\.[01]/[A-Za-z0-9:/._\-]+\b|"
+    r"cpe:/[A-Za-z0-9:._+\-~\\/%]+|"
+    r"\b(?:WIN|LNX|ESXI|NET|UNIX)-[A-Z0-9]+-\d+\b|"
+    r"\bMC-\d+\b",
+    re.I,
+)
+
+_FAKE_MARKERS_RE = re.compile(
+    r"^(?:KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
+    r"HOST-\d+|user\d+@example\.com|domain-\d+\.example\.local|"
+    r"00:00:5E:00:[0-9A-F]{2}:[0-9A-F]{2}|"
+    r"(?:192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3})$",
+    re.I,
+)
+
+_IGNORED_STRINGS = frozenset({"", "—", "-", "…", "n/a", "na", "none", "null", "localhost"})
+_CI_CATS = frozenset({"mac", "email", "domain", "host"})
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+
+
+def _is_public_domain(dom: str) -> bool:
+    low = dom.strip(".").lower()
+    if low in PUBLIC_DOMAINS:
+        return True
+    return any(low.endswith("." + pub) for pub in PUBLIC_DOMAINS)
+
+
+def _valid_ipv4(ip_str: str) -> tuple[int, ...] | None:
+    parts = ip_str.split(".")
+    if len(parts) != 4:
+        return None
+    nums: list[int] = []
+    for p in parts:
+        if not p.isdigit() or (len(p) > 1 and p.startswith("0")):
+            return None
+        val = int(p)
+        if val < 0 or val > 255:
+            return None
+        nums.append(val)
+    return tuple(nums)
+
+
+def _is_ignored_ip(octets: tuple[int, ...]) -> bool:
+    a, b, c, d = octets
+    if octets in ((127, 0, 0, 1), (0, 0, 0, 0)):
+        return True
+    if a == 127 or (a, b, c) == (255, 255, 255):
+        return True
+    # RFC 5737 TEST-NET-1 / 2 / 3 (dải giả của sanitizer)
+    if (a, b, c) in ((192, 0, 2), (198, 51, 100), (203, 0, 113)):
+        return True
+    return False
+
+
+def _is_cis_like(octets: tuple[int, ...]) -> bool:
+    """4 cụm số nhỏ kiểu mục CIS Benchmark (vd 18.6.4.2, 2.3.4.1)."""
+    a, b, c, d = octets
+    return 1 <= a <= 24 and a != 10 and b <= 20 and c <= 120 and d <= 30
+
+
+def _whitelist_spans(text: str) -> list[tuple[int, int]]:
+    return [(m.start(), m.end()) for m in _WHITELIST_SPAN_RE.finditer(text)]
+
+
+def _in_spans(spans: list[tuple[int, int]], start: int, end: int) -> bool:
+    return any(s <= start and end <= e for s, e in spans)
+
+
+def _is_likely_ip(text: str, start: int, end: int, ip_str: str,
+                  known_ips: set[str] | None = None,
+                  spans: list[tuple[int, int]] | None = None) -> bool:
+    octets = _valid_ipv4(ip_str)
+    if octets is None or _is_ignored_ip(octets):
+        return False
+    if start > 0 and text[start - 1] in (".", "-") and start >= 2 and text[start - 2].isdigit():
+        return False
+    if end < len(text) and text[end] == "-" and end + 1 < len(text) and text[end + 1].isdigit():
+        return False
+    if spans and _in_spans(spans, start, end):
+        return False
+    if known_ips and ip_str in known_ips:
+        return True
+    before = text[max(0, start - 48):start]
+    if _VER_CTX_RE.search(before):
+        return False
+    if _is_cis_like(octets):
+        return False
+    return True
+
+
+def _is_private_ip(octets: tuple[int, ...]) -> bool:
+    a, b, _, _ = octets
+    return a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+
+
+class SecretMap:
+    """Bảng ánh xạ 2 chiều nhất quán 1-to-1 giữa dữ liệu thật và dữ liệu giả."""
+
+    def __init__(self) -> None:
+        self.version: int = 1
+        self.counters: dict[str, int] = {}
+        self.forward: dict[str, str] = {}
+        self.reverse: dict[str, str] = {}
+        self.categories: dict[str, str] = {}
+        self._ci_forward: dict[str, str] = {}
+
+    @classmethod
+    def load(cls, path: str | Path) -> "SecretMap":
+        sm = cls()
+        p = Path(path)
+        if not p.is_file():
+            return sm
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        sm.version = int(data.get("version") or 1)
+        sm.counters = {str(k): int(v) for k, v in (data.get("counters") or {}).items()}
+        sm.forward = {str(k): str(v) for k, v in (data.get("forward") or {}).items()}
+        sm.reverse = {str(k): str(v) for k, v in (data.get("reverse") or {}).items()}
+        sm.categories = {str(k): str(v) for k, v in (data.get("categories") or {}).items()}
+        if not sm.reverse and sm.forward:
+            sm.reverse = {v: k for k, v in sm.forward.items()}
+        for real, _ in sm.forward.items():
+            cat = sm.categories.get(real, "")
+            if cat in _CI_CATS:
+                sm._ci_forward.setdefault(real.casefold(), real)
+        return sm
+
+    def save(self, path: str | Path) -> Path:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": self.version,
+            "counters": self.counters,
+            "forward": self.forward,
+            "reverse": self.reverse,
+            "categories": self.categories,
+        }
+        p.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return p
+
+    def _next_fake(self, category: str) -> str:
+        pools = ("192.0.2", "198.51.100", "203.0.113")
+        while True:
+            n = self.counters.get(category, 0) + 1
+            self.counters[category] = n
+            if category == "customer":
+                fake = f"KHACH_HANG_{n:02d}"
+            elif category == "system":
+                fake = f"HE_THONG_{n:02d}"
+            elif category == "contract":
+                fake = f"HD_{n:02d}"
+            elif category == "staff":
+                fake = f"NHAN_SU_{n:02d}"
+            elif category == "owner":
+                fake = f"OWNER_{n:02d}"
+            elif category == "host":
+                fake = f"HOST-{n:02d}"
+            elif category == "ip":
+                pool_idx = (n - 1) // 254
+                host_oct = ((n - 1) % 254) + 1
+                if pool_idx < len(pools):
+                    fake = f"{pools[pool_idx]}.{host_oct}"
+                else:
+                    fake = f"198.18.{(pool_idx - len(pools)) % 254}.{host_oct}"
+            elif category == "mac":
+                mid = 0x53 + ((n - 1) // 255)
+                low = ((n - 1) % 255) + 1
+                fake = f"00:00:5E:00:{mid:02X}:{low:02X}"
+            elif category == "email":
+                fake = f"user{n:02d}@example.com"
+            elif category == "domain":
+                fake = f"domain-{n:02d}.example.local"
+            else:
+                fake = f"REDACTED_{n:02d}"
+            if fake not in self.reverse:
+                return fake
+
+    def _can_register(self, val: str, category: str) -> bool:
+        if len(val) < 2:
+            return False
+        low = val.casefold()
+        if low in _IGNORED_STRINGS or val.startswith("[Cần điền"):
+            return False
+        if _FAKE_MARKERS_RE.match(val):
+            return False
+        if _WHITELIST_SPAN_RE.fullmatch(val):
+            return False
+        if category == "domain" and _is_public_domain(val):
+            return False
+        if category == "email":
+            dom = val.rsplit("@", 1)[-1].lower()
+            if dom in ("example.com", "example.local", "example.org", "example.net"):
+                return False
+        if category == "mac":
+            norm = val.upper().replace("-", ":")
+            if norm.startswith("00:00:5E:00:") or norm in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
+                return False
+        if category == "ip":
+            octets = _valid_ipv4(val)
+            if octets is None or _is_ignored_ip(octets):
+                return False
+        if category == "host" and (val.isdigit() or len(val) < 2):
+            return False
+        return True
+
+    def get_or_add(self, real: str, category: str) -> str | None:
+        val = str(real or "").strip()
+        if not self._can_register(val, category):
+            return None
+        if val in self.forward:
+            return self.forward[val]
+        if category in _CI_CATS:
+            prev_real = self._ci_forward.get(val.casefold())
+            if prev_real and prev_real in self.forward:
+                fake = self.forward[prev_real]
+                self.forward[val] = fake
+                self.categories[val] = category
+                return fake
+        fake = self._next_fake(category)
+        self.forward[val] = fake
+        self.reverse[fake] = val
+        self.categories[val] = category
+        if category in _CI_CATS:
+            self._ci_forward[val.casefold()] = val
+        return fake
+
+
+def _token_pattern(key: str) -> str:
+    esc = re.escape(key)
+    if _valid_ipv4(key) is not None:
+        return rf"(?<![\d.]){esc}(?![\d.])"
+    if key.isascii() and re.fullmatch(r"[A-Za-z0-9._:/@\-]+", key):
+        head = r"(?<![A-Za-z0-9])" if key[0].isalnum() else ""
+        tail = r"(?![A-Za-z0-9])" if key[-1].isalnum() else ""
+        return f"{head}{esc}{tail}"
+    return esc
+
+
+def _build_replacer(mapping: dict[str, str], case_insensitive_keys: set[str] | None = None
+                    ) -> Callable[[str], str]:
+    items = [(k, v) for k, v in mapping.items() if k and v and k != v]
+    if not items:
+        return lambda s: s
+    items.sort(key=lambda kv: (-len(kv[0]), kv[0]))
+
+    # Nhóm exact và case-insensitive nếu có domain/mac/email/host
+    exact_map: dict[str, str] = {}
+    ci_map: dict[str, str] = {}
+    parts: list[str] = []
+    for k, v in items:
+        parts.append(_token_pattern(k))
+        exact_map[k] = v
+        if case_insensitive_keys and k in case_insensitive_keys:
+            ci_map.setdefault(k.casefold(), v)
+
+    regex = re.compile("|".join(parts))
+    ci_regex = None
+    if ci_map:
+        ci_only = [k for k in items if k[0] in (case_insensitive_keys or ())]
+        if ci_only:
+            ci_regex = re.compile("|".join(_token_pattern(k) for k, _ in ci_only), re.I)
+
+    def _sub_exact(text: str) -> str:
+        if not text:
+            return text
+        spans = _whitelist_spans(text)
+
+        def _cb(m: re.Match) -> str:
+            if spans and _in_spans(spans, m.start(), m.end()):
+                return m.group(0)
+            tok = m.group(0)
+            return exact_map.get(tok) or ci_map.get(tok.casefold(), tok)
+
+        out = regex.sub(_cb, text)
+        if ci_regex is not None and ci_map:
+            spans2 = _whitelist_spans(out)
+
+            def _cb_ci(m: re.Match) -> str:
+                if spans2 and _in_spans(spans2, m.start(), m.end()):
+                    return m.group(0)
+                tok = m.group(0)
+                return ci_map.get(tok.casefold(), tok)
+
+            out = ci_regex.sub(_cb_ci, out)
+        return out
+
+    return _sub_exact
+
+
+def _replace_excel_formula(formula: str, fn: Callable[[str], str]) -> str:
+    """Chỉ thay literal nằm trong dấu ngoặc kép \"...\" của công thức Excel."""
+    def _lit(m: re.Match) -> str:
+        inner = m.group(1)
+        replaced = fn(inner)
+        return f'"{replaced}"'
+
+    return re.sub(r'"((?:[^"]|"")*)"', _lit, formula)
+
+
+def _iter_docx_runs_groups(doc: Document):
+    """Duyệt mọi nhóm `<w:r>` text liên tiếp cùng parent XML trong DOCX."""
+    roots = [doc.element.body]
+    for sec in doc.sections:
+        for hf in (sec.header, sec.footer, sec.first_page_header, sec.first_page_footer,
+                   sec.even_page_header, sec.even_page_footer):
+            if hf is not None:
+                roots.append(hf._element)
+
+    p_tag = f"{{{_W_NS}}}p"
+    hl_tag = f"{{{_W_NS}}}hyperlink"
+    r_tag = f"{{{_W_NS}}}r"
+    rpr_tag = f"{{{_W_NS}}}rPr"
+    t_tag = f"{{{_W_NS}}}t"
+
+    seen_p = set()
+    for root in roots:
+        for p_el in root.iter(p_tag):
+            if id(p_el) in seen_p:
+                continue
+            seen_p.add(id(p_el))
+            containers = [p_el]
+            containers.extend(p_el.findall(hl_tag))
+            for container in containers:
+                group: list = []
+                for child in list(container):
+                    if child.tag == r_tag:
+                        # Chỉ gom run chứa thuần text (không chứa drawing/tab/br/field)
+                        non_text = [c for c in child if c.tag not in (rpr_tag, t_tag)]
+                        if not non_text and child.findall(t_tag):
+                            group.append(child)
+                            continue
+                    if group:
+                        yield group
+                        group = []
+                if group:
+                    yield group
+
+
+def _replace_run_group(runs: list, fn: Callable[[str], str]) -> None:
+    """Thay nội dung qua nhiều `<w:r>` ghép nối mà vẫn giữ `<w:rPr>` từng đoạn."""
+    t_tag = f"{{{_W_NS}}}t"
+    texts = ["".join(t.text or "" for t in r.findall(t_tag)) for r in runs]
+    joined = "".join(texts)
+    if not joined:
+        return
+    updated = fn(joined)
+    if updated == joined:
+        return
+
+    # Tìm ánh xạ vị trí từ chuỗi cũ sang chuỗi mới bằng difflib-free: vì các run chỉ
+    # thay từng token dài->ngắn trên `joined`, ta đặt chuỗi mới vào `<w:t>` đầu tiên của
+    # nhóm nếu có nhiều run bị cắt ngang, giữ nguyên rPr của run đầu và xoá text dư ở các run sau.
+    if len(runs) == 1:
+        t_els = runs[0].findall(t_tag)
+        t_els[0].text = updated
+        if updated.startswith(" ") or updated.endswith(" "):
+            t_els[0].set(_XML_SPACE, "preserve")
+        for extra in t_els[1:]:
+            extra.text = ""
+        return
+
+    # Giữ rPr riêng nếu phần prefix/suffix hoàn toàn không nằm trong vùng thay đổi
+    pref = 0
+    while pref < len(joined) and pref < len(updated) and joined[pref] == updated[pref]:
+        pref += 1
+    suf = 0
+    while suf < (len(joined) - pref) and suf < (len(updated) - pref) \
+            and joined[len(joined) - 1 - suf] == updated[len(updated) - 1 - suf]:
+        suf += 1
+
+    # Phân bổ vị trí run [start, end)
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for txt in texts:
+        spans.append((pos, pos + len(txt)))
+        pos += len(txt)
+
+    old_mid_start = pref
+    old_mid_end = len(joined) - suf
+    new_mid = updated[pref:len(updated) - suf]
+
+    owner_idx = 0
+    for idx, (s, e) in enumerate(spans):
+        if s <= old_mid_start < e or (s == old_mid_start and idx == len(spans) - 1):
+            owner_idx = idx
+            break
+    else:
+        for idx, (s, e) in enumerate(spans):
+            if e > old_mid_start:
+                owner_idx = idx
+                break
+
+    new_texts: list[str] = []
+    for idx, ((s, e), orig) in enumerate(zip(spans, texts)):
+        if e <= old_mid_start or s >= old_mid_end:
+            new_texts.append(orig)
+        elif idx == owner_idx:
+            keep_left = orig[:max(0, old_mid_start - s)]
+            keep_right = orig[max(0, old_mid_end - s):] if e > old_mid_end else ""
+            new_texts.append(keep_left + new_mid + keep_right)
+        else:
+            keep_left = orig[:max(0, old_mid_start - s)] if s < old_mid_start else ""
+            keep_right = orig[max(0, old_mid_end - s):] if e > old_mid_end else ""
+            new_texts.append(keep_left + keep_right)
+
+    for r_el, val in zip(runs, new_texts):
+        t_els = r_el.findall(t_tag)
+        if not val:
+            parent = r_el.getparent()
+            if parent is not None:
+                parent.remove(r_el)
+            continue
+        t_els[0].text = val
+        if val.startswith(" ") or val.endswith(" "):
+            t_els[0].set(_XML_SPACE, "preserve")
+        elif _XML_SPACE in t_els[0].attrib:
+            del t_els[0].attrib[_XML_SPACE]
+        for extra in t_els[1:]:
+            extra.text = ""
+
+
+def _transform_docx(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
+    doc = Document(str(src))
+    for group in _iter_docx_runs_groups(doc):
+        _replace_run_group(group, fn)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(dst))
+
+
+def _transform_xlsx(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
+    wb = load_workbook(str(src), data_only=False)
+    try:
+        for ws in wb.worksheets:
+            for row in ws.iter_rows():
+                for cell in row:
+                    val = cell.value
+                    if isinstance(val, str) and val:
+                        if val.startswith("="):
+                            new_val = _replace_excel_formula(val, fn)
+                        else:
+                            new_val = fn(val)
+                        if new_val != val:
+                            cell.value = new_val
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        wb.save(str(dst))
+    finally:
+        wb.close()
+
+
+def _transform_text(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
+    raw = src.read_text(encoding="utf-8-sig", errors="replace")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(fn(raw), encoding="utf-8")
+
+
+def _extract_docx_texts(path: Path) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    doc = Document(str(path))
+    for i, group in enumerate(_iter_docx_runs_groups(doc), 1):
+        t_tag = f"{{{_W_NS}}}t"
+        txt = "".join(t.text or "" for r in group for t in r.findall(t_tag))
+        if txt.strip():
+            out.append((f"docx:segment#{i}", txt))
+    return out
+
+
+def _extract_xlsx_texts(path: Path) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    wb = load_workbook(str(path), data_only=False, read_only=True)
+    try:
+        for ws in wb.worksheets:
+            for r_idx, row in enumerate(ws.iter_rows(values_only=True), 1):
+                for c_idx, val in enumerate(row, 1):
+                    if isinstance(val, str) and val.strip():
+                        out.append((f"{ws.title}!R{r_idx}C{c_idx}", val))
+    finally:
+        wb.close()
+    return out
+
+
+def _iter_target_files(target: Path) -> list[Path]:
+    if target.is_file():
+        return [target]
+    files = []
+    for p in sorted(target.rglob("*")):
+        if not p.is_file():
+            continue
+        if any(part.startswith(SKIP_PREFIXES) for part in p.relative_to(target).parts):
+            continue
+        if ".maps" in p.relative_to(target).parts:
+            continue
+        files.append(p)
+    return files
+
+
+def _seed_from_master(sm: SecretMap, master_path: Path, known_ips: set[str]) -> None:
+    if not master_path.is_file():
+        return
+    info = master_input.read_info(master_path)
+    cat_map = {
+        "customer": "customer",
+        "unit": "customer",
+        "contact": "staff",
+        "system": "system",
+        "target": "system",
+        "contract_no": "contract",
+        "contract": "contract",
+        "staff": "staff",
+        "author": "staff",
+        "reviewer": "staff",
+        "approver": "staff",
+    }
+    for key, cat in cat_map.items():
+        val = (info.get(key) or "").strip()
+        if val:
+            if key == "staff":
+                for part in re.split(r"[,;\n]+", val):
+                    part = part.strip()
+                    if part:
+                        sm.get_or_add(part, cat)
+            else:
+                sm.get_or_add(val, cat)
+
+    for asset in master_input.read_assets(master_path):
+        ip = (asset.get("ip") or "").strip()
+        if ip and _valid_ipv4(ip) is not None:
+            known_ips.add(ip)
+            sm.get_or_add(ip, "ip")
+        host = (asset.get("hostname") or "").strip()
+        if host:
+            sm.get_or_add(host, "host")
+        mac = (asset.get("mac") or "").strip()
+        if mac:
+            for m in _MAC_RE.findall(mac):
+                sm.get_or_add(m, "mac")
+        owner = (asset.get("owner") or "").strip()
+        if owner:
+            sm.get_or_add(owner, "owner")
+
+
+def _seed_from_nessus(sm: SecretMap, nessus_path: Path, known_ips: set[str]) -> None:
+    try:
+        for _, elem in ET.iterparse(str(nessus_path), events=("end",)):
+            if elem.tag == "ReportHost":
+                rname = (elem.get("name") or "").strip()
+                if rname:
+                    if _valid_ipv4(rname) is not None:
+                        known_ips.add(rname)
+                        sm.get_or_add(rname, "ip")
+                    else:
+                        sm.get_or_add(rname, "host")
+                for tag in elem.findall("./HostProperties/tag"):
+                    tname = (tag.get("name") or "").strip().lower()
+                    tval = (tag.text or "").strip()
+                    if not tval:
+                        continue
+                    if tname == "host-ip":
+                        if _valid_ipv4(tval) is not None:
+                            known_ips.add(tval)
+                            sm.get_or_add(tval, "ip")
+                    elif tname in ("host-fqdn", "netbios-name", "hostname"):
+                        sm.get_or_add(tval, "host")
+                        for dm in _DOMAIN_RE.findall(tval):
+                            sm.get_or_add(dm, "domain")
+                    elif tname == "mac-address":
+                        for m in _MAC_RE.findall(tval):
+                            sm.get_or_add(m, "mac")
+                elem.clear()
+    except ET.ParseError:
+        pass
+
+
+def _discover_text(sm: SecretMap, text: str, known_ips: set[str],
+                   skip_formula_check: bool = False) -> None:
+    if not text:
+        return
+    if skip_formula_check and text.startswith("="):
+        for m in re.finditer(r'"((?:[^"]|"")*)"', text):
+            _discover_text(sm, m.group(1), known_ips, skip_formula_check=False)
+        return
+    spans = _whitelist_spans(text)
+    for m in _EMAIL_RE.finditer(text):
+        if not _in_spans(spans, m.start(), m.end()):
+            sm.get_or_add(m.group(1), "email")
+    for m in _MAC_RE.finditer(text):
+        if not _in_spans(spans, m.start(), m.end()):
+            sm.get_or_add(m.group(1), "mac")
+    for m in _DOMAIN_RE.finditer(text):
+        if not _in_spans(spans, m.start(), m.end()):
+            sm.get_or_add(m.group(1), "domain")
+    for m in _IP_RE.finditer(text):
+        ip_s = m.group(1)
+        if _is_likely_ip(text, m.start(1), m.end(1), ip_s, known_ips=known_ips, spans=spans):
+            sm.get_or_add(ip_s, "ip")
+
+
+def _discover_file(sm: SecretMap, path: Path, known_ips: set[str]) -> None:
+    ext = path.suffix.lower()
+    if ext in TEXT_EXTS:
+        _discover_text(sm, path.read_text(encoding="utf-8-sig", errors="replace"), known_ips)
+    elif ext == ".xlsx":
+        for _, val in _extract_xlsx_texts(path):
+            _discover_text(sm, val, known_ips, skip_formula_check=True)
+    elif ext == ".docx":
+        for _, val in _extract_docx_texts(path):
+            _discover_text(sm, val, known_ips)
+
+
+def _rewrite_rel_path(rel: Path, fn: Callable[[str], str]) -> Path:
+    parts = list(rel.parts)
+    out_parts = []
+    for i, part in enumerate(parts):
+        if i == len(parts) - 1:
+            p = Path(part)
+            out_parts.append(fn(p.stem) + p.suffix)
+        else:
+            out_parts.append(fn(part))
+    return Path(*out_parts) if out_parts else rel
+
+
+def _resolve_out_file(target_file: Path, out_arg: str | Path | None,
+                      fn: Callable[[str], str]) -> Path:
+    new_name = fn(target_file.stem) + target_file.suffix
+    if out_arg is None:
+        return Path("sanitized") / new_name
+    out = Path(out_arg)
+    if out.suffix.lower() == target_file.suffix.lower() and not out.is_dir():
+        return out
+    return out / new_name
+
+
+def mask_path(target: str | Path, out_dir: str | Path | None = None,
+              map_path: str | Path | None = None,
+              master_path: str | Path | None = None,
+              keywords: list[str] | None = None) -> dict:
+    """Ẩn danh tệp hoặc thư mục → bản sạch + secret_map.json."""
+    src = Path(target)
+    if not src.exists():
+        raise FileNotFoundError(f"Không tìm thấy nguồn: {src}")
+
+    base_name = src.stem if src.is_file() else src.name
+    mpath = Path(map_path) if map_path else (Path("sanitized") / ".maps" / f"{base_name}_secret_map.json")
+    sm = SecretMap.load(mpath)
+    known_ips: set[str] = {k for k, c in sm.categories.items() if c == "ip"}
+
+    # Phase 1: Seed từ --keywords, Master*.xlsx và .nessus
+    for kw in keywords or ():
+        for tok in re.split(r"[,;\n]+", str(kw or "")):
+            tok = tok.strip()
+            if tok:
+                sm.get_or_add(tok, "customer")
+
+    files = _iter_target_files(src)
+    if master_path:
+        _seed_from_master(sm, Path(master_path), known_ips)
+    else:
+        for f in files:
+            if f.suffix.lower() == ".xlsx" and "master" in f.name.lower():
+                _seed_from_master(sm, f, known_ips)
+
+    for f in files:
+        if f.suffix.lower() == ".nessus":
+            _seed_from_nessus(sm, f, known_ips)
+
+    # Phase 2: Discover từ tên file/thư mục + nội dung
+    for f in files:
+        if src.is_dir():
+            rel = f.relative_to(src)
+            for part in rel.parts:
+                _discover_text(sm, part, known_ips)
+        else:
+            _discover_text(sm, f.name, known_ips)
+        _discover_file(sm, f, known_ips)
+
+    # Phase 3: Replace đồng bộ
+    ci_keys = {k for k, cat in sm.categories.items() if cat in _CI_CATS}
+    fn = _build_replacer(sm.forward, ci_keys)
+
+    written: list[str] = []
+    if src.is_file():
+        dst = _resolve_out_file(src, out_dir, fn)
+        _apply_file_transform(src, dst, fn)
+        written.append(str(dst))
+        out_root = dst
+    else:
+        out_root = Path(out_dir) if out_dir else (Path("sanitized") / src.name)
+        out_root.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            dst = out_root / _rewrite_rel_path(f.relative_to(src), fn)
+            _apply_file_transform(f, dst, fn)
+            written.append(str(dst))
+
+    sm.save(mpath)
+    return {"out": str(out_root), "map": str(mpath), "files": written,
+            "entries": len(sm.forward)}
+
+
+def _apply_file_transform(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
+    ext = src.suffix.lower()
+    if ext in TEXT_EXTS:
+        _transform_text(src, dst, fn)
+    elif ext == ".xlsx":
+        _transform_xlsx(src, dst, fn)
+    elif ext == ".docx":
+        _transform_docx(src, dst, fn)
+    else:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def restore_path(target: str | Path, map_path: str | Path,
+                 out_dir: str | Path | None = None) -> dict:
+    """Khôi phục bản đã mask về giá trị thật từ secret_map.json."""
+    src = Path(target)
+    if not src.exists():
+        raise FileNotFoundError(f"Không tìm thấy nguồn đã mask: {src}")
+    mpath = Path(map_path)
+    if not mpath.is_file():
+        raise FileNotFoundError(f"Không tìm thấy bảng ánh xạ: {mpath}")
+
+    sm = SecretMap.load(mpath)
+    fn = _build_replacer(sm.reverse)
+    files = _iter_target_files(src)
+
+    written: list[str] = []
+    if src.is_file():
+        dst = _resolve_out_file(src, out_dir or (src.parent / "restored"), fn)
+        _apply_file_transform(src, dst, fn)
+        written.append(str(dst))
+        out_root = dst
+    else:
+        out_root = Path(out_dir) if out_dir else (src.parent / f"{src.name}_restored")
+        out_root.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            dst = out_root / _rewrite_rel_path(f.relative_to(src), fn)
+            _apply_file_transform(f, dst, fn)
+            written.append(str(dst))
+
+    return {"out": str(out_root), "map": str(mpath), "files": written,
+            "entries": len(sm.reverse)}
+
+
+def _scan_text_leaks(text: str, rel_label: str, loc: str,
+                     secret_regex: re.Pattern | None,
+                     leaks: list[dict]) -> None:
+    if not text:
+        return
+    if text.startswith("="):
+        for m in re.finditer(r'"((?:[^"]|"")*)"', text):
+            _scan_text_leaks(m.group(1), rel_label, f"{loc}[formula]", secret_regex, leaks)
+        return
+    spans = _whitelist_spans(text)
+    if secret_regex is not None:
+        for m in secret_regex.finditer(text):
+            if spans and _in_spans(spans, m.start(), m.end()):
+                continue
+            leaks.append({"file": rel_label, "location": loc, "kind": "secret", "value": m.group(0)})
+    for m in _IP_RE.finditer(text):
+        ip_s = m.group(1)
+        if _is_likely_ip(text, m.start(1), m.end(1), ip_s, spans=spans):
+            octets = _valid_ipv4(ip_s)
+            if octets and _is_private_ip(octets):
+                leaks.append({"file": rel_label, "location": loc, "kind": "private_ip", "value": ip_s})
+    for m in _MAC_RE.finditer(text):
+        if _in_spans(spans, m.start(), m.end()):
+            continue
+        norm = m.group(1).upper().replace("-", ":")
+        if not norm.startswith("00:00:5E:00:") and norm not in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
+            leaks.append({"file": rel_label, "location": loc, "kind": "mac", "value": m.group(1)})
+    for m in _EMAIL_RE.finditer(text):
+        if _in_spans(spans, m.start(), m.end()):
+            continue
+        dom = m.group(1).rsplit("@", 1)[-1].lower()
+        if dom not in ("example.com", "example.local", "example.org", "example.net"):
+            leaks.append({"file": rel_label, "location": loc, "kind": "email", "value": m.group(1)})
+
+
+def check_path(target: str | Path, map_path: str | Path | None = None) -> list[dict]:
+    """Quét chống rò rỉ: trả về danh sách rò rỉ (rỗng = sạch 100%)."""
+    src = Path(target)
+    if not src.exists():
+        raise FileNotFoundError(f"Không tìm thấy nguồn kiểm tra: {src}")
+
+    secret_regex = None
+    if map_path and Path(map_path).is_file():
+        sm = SecretMap.load(map_path)
+        secrets = sorted((k for k in sm.forward if len(k) >= 3 and not _FAKE_MARKERS_RE.match(k)),
+                         key=lambda s: (-len(s), s))
+        if secrets:
+            secret_regex = re.compile("|".join(_token_pattern(k) for k in secrets))
+
+    leaks: list[dict] = []
+    for f in _iter_target_files(src):
+        rel = f.name if src.is_file() else f.relative_to(src).as_posix()
+        _scan_text_leaks(rel, rel, "filename", secret_regex, leaks)
+        ext = f.suffix.lower()
+        if ext in TEXT_EXTS:
+            raw = f.read_text(encoding="utf-8-sig", errors="replace")
+            for ln, line in enumerate(raw.splitlines(), 1):
+                _scan_text_leaks(line, rel, f"line:{ln}", secret_regex, leaks)
+        elif ext == ".xlsx":
+            for loc, val in _extract_xlsx_texts(f):
+                _scan_text_leaks(val, rel, loc, secret_regex, leaks)
+        elif ext == ".docx":
+            for loc, val in _extract_docx_texts(f):
+                _scan_text_leaks(val, rel, loc, secret_regex, leaks)
+    return leaks

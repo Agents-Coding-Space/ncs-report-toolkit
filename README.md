@@ -14,6 +14,7 @@ flowchart LR
 
     S0["Tuỳ chọn: map_cis_checklist.py<br/>hoặc Skill ncs-checklist-builder"] -.-> A
     S1["Tuỳ chọn: Skill ncs-va-grouper<br/>(Việt hoá VA)"] -.-> D
+    S2["Tuỳ chọn: sanitize.py<br/>(Ẩn danh trước khi đưa AI)"] -.-> D
 ```
 
 - **Tách 2 bước độc lập**: Bước 1 tạo Excel, Bước 2 đọc lại kết quả đã review tay để xuất Word/PDF — chạy lại Bước 2 **không ghi đè** chỉnh sửa của bạn.
@@ -49,13 +50,15 @@ ncs-report-toolkit/
 ├── Assets/                          # Mẫu gốc dùng chung (KHÔNG sửa trực tiếp cho từng dự án)
 │   ├── Master.xlsx                  # Mẫu Master mặc định
 │   ├── SAMPLE.docx                  # Mẫu báo cáo Word
-│   ├── Checklist_Danh_gia_Goc.xlsx
+│   ├── Checklist_Danh_gia_Goc.xlsx  # Bộ Checklist gốc mặc định
 │   └── config/ncs_config.json       # Cấu hình nhóm VA, overrides, quy tắc
 │
 ├── inputs/                          # Dữ liệu đầu vào (mỗi dự án 1 thư mục con)
+│   ├── Master.xlsx                  # [Tuỳ chọn] Master dùng chung cho nhiều dự án
+│   ├── Checklist*.xlsx              # [Tuỳ chọn] Checklist dùng chung cho nhiều dự án
 │   └── <TenDuAn>/
 │       ├── *.nessus                 # [BẮT BUỘC] Các file quét Nessus
-│       ├── Master*.xlsx             # [Tuỳ chọn] Không có -> lấy Assets/Master.xlsx
+│       ├── Master*.xlsx             # [Tuỳ chọn] Ưu tiên cao hơn Master dùng chung
 │       └── Checklist*.xlsx          # [Tuỳ chọn] Ưu tiên *_Mapped.xlsx -> không có lấy gốc
 │
 └── outputs/                         # Kết quả đầu ra (tự sinh, tự tăng _v2, _v3 khi chạy lại)
@@ -83,6 +86,8 @@ ncs-report-toolkit/
 | Ghi đè thư mục output cũ | `python parse_nessus.py --system DEMO --overwrite` |
 | Chỉ kiểm tra QA, không xuất file | `python parse_nessus.py --system DEMO --qa-only` |
 | Chỉ đồng bộ Master từ VA/Audit | `python generate_report.py --system DEMO --master-only` |
+| Xuất Word/PDF không đọc lại `_Audit.xlsx` | `python generate_report.py --system DEMO --no-audit-read` |
+| Xuất Word/PDF không đồng bộ lại Master | `python generate_report.py --system DEMO --no-master` |
 | Chỉ xuất Word, bỏ qua PDF | `python generate_report.py --system DEMO --no-pdf` |
 
 ## Quy trình Review trên Excel (giữa Bước 1 và Bước 2)
@@ -90,12 +95,29 @@ ncs-report-toolkit/
 | File | Sheet | Việc cần làm |
 | --- | --- | --- |
 | `<TenDuAn>_Master.xlsx` | `1. Thông tin khách hàng` | Điền các ô còn trống (tô đỏ nhạt): Khách hàng, Hợp đồng, Nhân sự, **Kết luận**… |
-| `<TenDuAn>_Master.xlsx` | `2. Danh mục tài sản` | Bổ sung `Vai trò`, `Môi trường`, `Vùng mạng/VLAN`, `Owner` (có sẵn dropdown). |
-| `<Host>_VA.xlsx` | `Tổng hợp theo nhóm` | Kiểm tra mức độ (`C`, `D`) và điền cột **`Ảnh hưởng` (`Y`)** cho từng nhóm `MC-xx`. |
-| `<Host>_VA.xlsx` | `Chi tiết lỗ hổng` | Điều chỉnh 8 metric CVSS (`V–AC`) và `Exposure` (`AF`) nếu cần — điểm tự tính lại bằng công thức Excel. |
-| `<Host>_Audit.xlsx` | `Checklist` | Cập nhật cột **`Kết quả` (H)** (`Đạt` / `Không đạt` / `N/A` / `Cần kiểm tra thủ công`) cho các mục thủ công. |
+| `<TenDuAn>_Master.xlsx` | `2. Danh mục tài sản` | Bổ sung `Vai trò`, `Môi trường`, `Vùng mạng/VLAN`, `Owner` (có sẵn dropdown); `Ghi chú` để trống mặc định để tự ghi. |
+| `<Host>_VA.xlsx` | `Tổng hợp theo nhóm` | Kiểm tra `Mức độ (Nessus)` (`C`), `Mức độ (báo cáo)` (`D`), xem `Mức độ sau review` / `Ưu tiên khắc phục`, điền **`Ảnh hưởng` (`Y`)**. |
+| `<Host>_VA.xlsx` | `Chi tiết lỗ hổng` | Điều chỉnh 8 metric CVSS (`V–AC`) và **`Khả năng khai thác thực tế` (`AF`)** nếu cần — `Điểm CVSS sau review`, `Mức độ sau review`, `Ưu tiên khắc phục` tự tính lại; `Ghi chú` (`U`) chỉ nhắc khi thiếu CVSS / vùng mạng. |
+| `<Host>_Audit.xlsx` | `Checklist` | Cập nhật cột **`Kết quả` (H)** (`Đạt` / `Không đạt` / `N/A` / `Cần kiểm tra thủ công` / `Chưa đánh giá`) — nền tự đổi màu theo dropdown; `Ghi chú` (`J`) để trống mặc định trừ lỗi thực thi. |
 
-Sau khi chỉnh xong, nhấn **`Ctrl+S`** lưu file rồi chạy `python generate_report.py`. *(Nếu quên mở Excel bấm `Ctrl+S`, Bước 2 vẫn tự tính lại điểm CVSS bằng Python.)*
+Sau khi chỉnh xong, nhấn **`Ctrl+S`** lưu file rồi chạy `python generate_report.py`. *(Nếu quên mở Excel bấm `Ctrl+S`, Bước 2 vẫn tự tính lại điểm CVSS, CVSS Vector và mức độ bằng Python.)*
+
+## Ẩn danh dữ liệu trước khi đưa AI (`sanitize.py`)
+
+Công cụ ẩn danh 2 chiều chạy hoàn toàn offline cho `.nessus`, `.xlsx`, `.docx`, `.txt`, `.json`, `.xml`, `.audit` (bảo toàn công thức Excel, format Word, tên file và danh sách trắng `CVE`/`KB`/`CVSS`/số phiên bản):
+
+```bash
+# 1. Ẩn danh bản sạch vào sanitized/<ten>/ + bảng map vào sanitized/.maps/
+python sanitize.py mask inputs/<DuAn> --keywords "TenCongTy,TenDuAn,SoHD"
+
+# 2. Quét xác nhận 0 rò rỉ trước khi gửi lên Web AI hoặc Agent CLI
+python sanitize.py check sanitized/<DuAn> --map sanitized/.maps/<DuAn>_secret_map.json
+
+# 3. Khôi phục dữ liệu thật sau khi AI xử lý xong
+python sanitize.py restore sanitized/<DuAn> --map sanitized/.maps/<DuAn>_secret_map.json
+```
+
+Thư mục `sanitized/.maps/` và mọi `*secret_map*.json` đã được chặn khỏi Git (`.gitignore`) và Agent CLI (`.claudeignore`, `.geminiignore`, `.cursorignore`) để bảng đối chiếu bí mật không bao giờ bị đẩy lên hoặc đọc nhầm.
 
 ## Tuỳ chọn mở rộng (Skills & CIS Mapping)
 
@@ -106,7 +128,7 @@ Giữ một bản Checklist tiếng Việt duy nhất, map tự động sang CIS
 ```bash
 python map_cis_checklist.py --seed                                          # Gắn dấu vân tay Tech_Key/Policy_Key (1 lần)
 python map_cis_checklist.py --source Assets/portal_audits/.../CIS.audit     # Map sang đời OS mới
-python map_cis_checklist.py --learn Assets/..._Mapped.xlsx       # Lưu các dòng đã duyệt vào cache
+python map_cis_checklist.py --learn Assets/..._Mapped.xlsx                  # Lưu các dòng đã duyệt vào cache
 ```
 
 - **Màu xanh**: Tự khớp chính xác (`Cache` / `CIS ID` / `Tech_Key` / `Policy_Key`).
@@ -127,5 +149,12 @@ python Skills/ncs-va-grouper/scripts/validate_va_enrichment.py --system-dir outp
 
 - **Chống bịa dữ liệu (Anti-hardcode)**: Mọi trường thông tin còn thiếu sẽ để trống hoặc hiện `[Cần điền ...]` **tô nền vàng** trong Word để người review thấy ngay.
 - **Không đổi tên cột tiêu đề** trong `Checklist*.xlsx`, `_VA.xlsx`, `_Audit.xlsx` (script định vị cột theo tên tiêu đề; có thể đổi thứ tự cột nhưng đổi tên sẽ không đọc được).
-- **Không đổi vị trí cột** trong sheet `2. Danh mục tài sản` của `Master.xlsx` (đọc theo vị trí cột cố định `A..P`).
-- **Kiểm thử tự động**: Chạy `python tests/test_smoke.py`, `python tests/test_cis.py`, `python tests/test_skills_contract.py` sau mỗi lần sửa code.
+- **Sheet `2. Danh mục tài sản` trong `Master.xlsx`**: nhận diện theo tên tiêu đề dòng 5 và fallback về vị trí cột mặc định `A..P` nếu tiêu đề bị đổi nhẹ.
+- **Kiểm thử tự động**: Chạy đủ 4 bộ test sau mỗi lần sửa code:
+
+```bash
+python tests/test_sanitizer.py
+python tests/test_smoke.py
+python tests/test_cis.py
+python tests/test_skills_contract.py
+```

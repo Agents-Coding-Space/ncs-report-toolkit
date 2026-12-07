@@ -19,6 +19,8 @@ inputs/*
 !inputs/README.md
 outputs/*
 !outputs/README.md
+sanitized/.maps/
+*secret_map*.json
 Assets/_Reference/
 *.nessus
 !tests/fixtures/*.nessus

@@ -1,0 +1,297 @@
+"""Unit & integration test cho sanitize.py / src/sanitizer.py — chạy OFFLINE.
+
+    python tests/test_sanitizer.py
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import PatternFill
+
+ROOT = Path(__file__).resolve().parent.parent
+PY = sys.executable
+
+
+def run_cli(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([PY, "sanitize.py", *args], cwd=str(ROOT),
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+def _build_master(path: Path) -> None:
+    wb = Workbook()
+    ws1 = wb.active
+    ws1.title = "1. Thông tin khách hàng"
+    ws1.append(["Trường", "Giá trị"])
+    ws1.append(["", ""])
+    ws1.append(["", ""])
+    ws1.append(["Tên khách hàng", "Tập đoàn Alpha Việt Nam"])
+    ws1.append(["Hệ thống thông tin", "Hệ thống Cơ sở dữ liệu IDP"])
+    ws1.append(["Số hợp đồng", "HD-2026/ALPHA-99"])
+    ws1.append(["Nhân sự thực hiện", "Nguyễn Văn An, Trần Thị Bình"])
+
+    ws2 = wb.create_sheet("2. Danh mục tài sản")
+    for _ in range(4):
+        ws2.append([])
+    ws2.append(["STT", "Tên máy chủ / Hostname", "Địa chỉ IP", "Loại thiết bị",
+                "Hệ điều hành & phiên bản", "Vai trò / Ứng dụng chạy trên máy",
+                "Địa chỉ MAC", "Môi trường", "Mức độ quan trọng", "Vật lý/Ảo hóa",
+                "Vùng mạng / VLAN", "Owner", "Loại đánh giá", "Tiêu chuẩn đánh giá", "Ghi chú"])
+    ws2.append([])
+    ws2.append([1, "IDP-DB01", "10.151.166.40", "Máy chủ", "Ubuntu 22.04",
+                "Database", "AA:BB:CC:DD:EE:01", "Production", "Rất quan trọng",
+                "VMware", "LAN / Nội bộ", "Nguyễn Văn C", "VA", "CIS", ""])
+    wb.save(path)
+    wb.close()
+
+
+def _build_va_xlsx(path: Path) -> None:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Tổng hợp"
+    ws["A7"] = "10.151.166.40"
+    ws["A7"].fill = PatternFill("solid", fgColor="FFC6EFCE", bgColor="FFC6EFCE")
+    ws["B7"] = "IDP-DB01.idp.gov.vn"
+    ws["C7"] = "secops@idp.gov.vn"
+    ws["G7"] = 10
+    ws["G8"] = 5
+    ws["H7"] = "=SUM(G7:G10)"
+    ws["I7"] = '=COUNTIFS(A7:A10,"10.151.166.40")'
+    ws["J7"] = "CVE-2026-100201 | KB5122882 | 18.6.4.2 | Edge 151.0.4129.86"
+    wb.save(path)
+    wb.close()
+
+
+def _build_nessus(path: Path) -> None:
+    xml = """<?xml version="1.0" encoding="utf-8"?>
+<NessusClientData_v2>
+  <Report name="IDP Audit">
+    <ReportHost name="10.151.166.40">
+      <HostProperties>
+        <tag name="host-ip">10.151.166.40</tag>
+        <tag name="host-fqdn">IDP-DB01.idp.gov.vn</tag>
+        <tag name="netbios-name">IDP-DB01</tag>
+        <tag name="mac-address">AA:BB:CC:DD:EE:01</tag>
+      </HostProperties>
+      <ReportItem port="443" svc_name="www" protocol="tcp" severity="3" pluginID="1001" pluginName="Edge 151.0.4129.86 Vulnerability">
+        <cve>CVE-2026-100201</cve>
+        <cvss3_vector>CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</cvss3_vector>
+        <see_also>https://www.first.org/cvss/v3.1/specification-document</see_also>
+        <plugin_output>Host IDP-DB01 (10.151.166.40) missing KB5122882 for CIS 18.6.4.2 (Edge 151.0.4129.86). Contact: admin@idp.gov.vn</plugin_output>
+      </ReportItem>
+    </ReportHost>
+  </Report>
+</NessusClientData_v2>
+"""
+    path.write_text(xml, encoding="utf-8")
+
+
+def _build_docx(path: Path) -> None:
+    doc = Document()
+    doc.sections[0].header.paragraphs[0].text = "Tập đoàn Alpha Việt Nam - IDP-DB01 (10.151.166.40)"
+
+    # Cố tình chia 1 IP và hostname qua nhiều w:r run với định dạng in đậm/nghiêng khác nhau
+    p = doc.add_paragraph()
+    r1 = p.add_run("Máy chủ ")
+    r1.bold = True
+    p.add_run("IDP-")
+    p.add_run("DB01")
+    p.add_run(" địa chỉ 10.151.")
+    r_ip2 = p.add_run("166.40")
+    r_ip2.italic = True
+    p.add_run(" có CVE-2026-100201 và Edge 151.0.4129.86 (18.6.4.2).")
+
+    # Hyperlink nội bộ giữ nguyên cấu trúc w:hyperlink
+    hp = doc.add_paragraph()
+    hl = OxmlElement("w:hyperlink")
+    hl.set(qn("w:anchor"), "Appendix_A_1")
+    hr = OxmlElement("w:r")
+    ht = OxmlElement("w:t")
+    ht.text = "Xem IDP-DB01 (10.151.166.40)"
+    hr.append(ht)
+    hl.append(hr)
+    hp._p.append(hl)
+
+    tbl = doc.add_table(rows=2, cols=2)
+    tbl.rows[0].cells[0].text = "Khách hàng"
+    tbl.rows[0].cells[1].text = "Tập đoàn Alpha Việt Nam"
+    tbl.rows[1].cells[0].text = "Tham chiếu"
+    tbl.rows[1].cells[1].text = "https://www.first.org/cvss/v3.1/specification-document | KB5122882"
+    doc.save(path)
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="ncs_san_"))
+    fails: list[str] = []
+    try:
+        src = tmp / "DuAn_IDP-DB01"
+        sub = src / "IDP-DB01-10.151.166.40"
+        sub.mkdir(parents=True)
+        _build_master(src / "Master_Demo.xlsx")
+        _build_nessus(src / "IDP-DB01-10.151.166.40.nessus")
+        _build_va_xlsx(sub / "IDP-DB01-10.151.166.40_VA.xlsx")
+        _build_docx(src / "Report_IDP-DB01.docx")
+        (src / "notes_10.151.166.40.txt").write_text(
+            "Khách hàng: Tập đoàn Alpha Việt Nam\n"
+            "Hệ thống: Hệ thống Cơ sở dữ liệu IDP\n"
+            "Hợp đồng: HD-2026/ALPHA-99\n"
+            "Host: IDP-DB01 (10.151.166.40 / AA:BB:CC:DD:EE:01)\n"
+            "Email: secops@idp.gov.vn | Domain: mail.idp.gov.vn\n"
+            "Whitelist: CVE-2026-100201 KB5122882 CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H "
+            "18.6.4.2 Edge 151.0.4129.86 https://www.first.org/cvss/v3.1/specification-document\n",
+            encoding="utf-8",
+        )
+
+        masked = tmp / "masked"
+        smap = tmp / "secret_map.json"
+        restored = tmp / "restored"
+
+        # 1. Mask
+        p = run_cli("mask", str(src), "--out", str(masked), "--map", str(smap),
+                    "--keywords", "Tập đoàn Alpha Việt Nam")
+        if p.returncode != 0:
+            fails.append(f"mask rc={p.returncode}\n{p.stdout}\n{p.stderr}")
+        if not smap.is_file():
+            fails.append("mask không tạo file secret_map.json")
+
+        # 2. Check sạch 100% (exit 0)
+        pc = run_cli("check", str(masked), "--map", str(smap))
+        if pc.returncode != 0:
+            fails.append(f"check phải exit 0 sau mask, có rc={pc.returncode}\n{pc.stdout}")
+
+        # Kiểm tra tên file và whitelist sau khi mask
+        m_files = sorted(f.relative_to(masked).as_posix() for f in masked.rglob("*") if f.is_file())
+        if any("10.151.166.40" in f or "IDP-DB01" in f for f in m_files):
+            fails.append(f"tên file/thư mục sau mask vẫn còn dữ liệu thật: {m_files}")
+
+        va_masked = next((f for f in masked.rglob("*_VA.xlsx")), None)
+        if va_masked is None:
+            fails.append(f"không thấy file *_VA.xlsx sau mask: {m_files}")
+        else:
+            wb = load_workbook(va_masked, data_only=False)
+            ws = wb["Tổng hợp"]
+            if ws["H7"].value != "=SUM(G7:G10)":
+                fails.append(f"công thức =SUM bị hỏng sau mask: {ws['H7'].value!r}")
+            i7 = str(ws["I7"].value or "")
+            if not i7.startswith("=COUNTIFS(A7:A10,") or "10.151.166.40" in i7:
+                fails.append(f"công thức COUNTIFS không giữ/mask đúng literal: {i7!r}")
+            j7 = str(ws["J7"].value or "")
+            for keep in ("CVE-2026-100201", "KB5122882", "18.6.4.2", "Edge 151.0.4129.86"):
+                if keep not in j7:
+                    fails.append(f"XLSX đã mask nhầm whitelist '{keep}': {j7!r}")
+            if ws["A7"].fill.fgColor.rgb != "FFC6EFCE":
+                fails.append("XLSX làm mất màu nền ô khi mask")
+            wb.close()
+
+        nes_masked = next((f for f in masked.rglob("*.nessus")), None)
+        if nes_masked is None:
+            fails.append("thiếu file .nessus sau mask")
+        else:
+            ntxt = nes_masked.read_text(encoding="utf-8")
+            for keep in ("CVE-2026-100201", "KB5122882",
+                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                         "18.6.4.2", "Edge 151.0.4129.86",
+                         "https://www.first.org/cvss/v3.1/specification-document"):
+                if keep not in ntxt:
+                    fails.append(f".nessus đã mask nhầm whitelist '{keep}'")
+
+        doc_masked = next((f for f in masked.rglob("Report_*.docx")), None)
+        if doc_masked is None:
+            fails.append("thiếu Report_*.docx sau mask")
+        else:
+            dm = Document(str(doc_masked))
+            all_doc_txt = "\n".join(
+                [dm.sections[0].header.paragraphs[0].text]
+                + [pa.text for pa in dm.paragraphs]
+                + [c.text for tbl in dm.tables for r in tbl.rows for c in r.cells]
+            )
+            for secret in ("Tập đoàn Alpha Việt Nam", "IDP-DB01", "10.151.166.40"):
+                if secret in all_doc_txt:
+                    fails.append(f"DOCX sau mask vẫn còn '{secret}' (kể cả split run/header/table)")
+            for keep in ("CVE-2026-100201", "Edge 151.0.4129.86", "18.6.4.2",
+                         "https://www.first.org/cvss/v3.1/specification-document", "KB5122882"):
+                if keep not in all_doc_txt:
+                    fails.append(f"DOCX đã mask nhầm whitelist '{keep}'")
+            if not list(dm.element.body.iter(qn("w:hyperlink"))):
+                fails.append("DOCX mất <w:hyperlink> sau mask")
+
+        # Kiểm tra tái sử dụng --map giữ nhất quán ID qua nhiều lần chạy
+        extra = tmp / "extra_note.txt"
+        extra.write_text("Kiểm tra thêm cho 10.151.166.40 và IDP-DB01\n", encoding="utf-8")
+        extra_out = tmp / "extra_masked.txt"
+        pe = run_cli("mask", str(extra), "--out", str(extra_out), "--map", str(smap))
+        if pe.returncode != 0 or not extra_out.exists():
+            fails.append(f"mask tái sử dụng --map thất bại rc={pe.returncode}")
+        else:
+            txt_m = next(masked.rglob("notes_*.txt")).read_text(encoding="utf-8")
+            txt_e = extra_out.read_text(encoding="utf-8")
+            # Cả 2 file phải ánh xạ 10.151.166.40 sang cùng 1 fake IP
+            import json
+            f_ip = json.loads(smap.read_text(encoding="utf-8"))["forward"]["10.151.166.40"]
+            if f_ip not in txt_m or f_ip not in txt_e:
+                fails.append(f"tái sử dụng --map không giữ nhất quán fake IP {f_ip}")
+
+        # 3. Restore + kiểm tra round-trip 100%
+        pr = run_cli("restore", str(masked), "--map", str(smap), "--out", str(restored))
+        if pr.returncode != 0:
+            fails.append(f"restore rc={pr.returncode}\n{pr.stdout}\n{pr.stderr}")
+
+        va_res = restored / "IDP-DB01-10.151.166.40" / "IDP-DB01-10.151.166.40_VA.xlsx"
+        if not va_res.is_file():
+            fails.append("restore không khôi phục đúng tên thư mục/file _VA.xlsx")
+        else:
+            wbr = load_workbook(va_res, data_only=False)
+            wsr = wbr["Tổng hợp"]
+            if wsr["A7"].value != "10.151.166.40" or wsr["B7"].value != "IDP-DB01.idp.gov.vn":
+                fails.append(f"restore XLSX sai giá trị ô: A7={wsr['A7'].value!r}, B7={wsr['B7'].value!r}")
+            if wsr["H7"].value != "=SUM(G7:G10)" or wsr["I7"].value != '=COUNTIFS(A7:A10,"10.151.166.40")':
+                fails.append(f"restore XLSX sai công thức: H7={wsr['H7'].value!r}, I7={wsr['I7'].value!r}")
+            wbr.close()
+
+        doc_res = restored / "Report_IDP-DB01.docx"
+        if not doc_res.is_file():
+            fails.append("restore thiếu Report_IDP-DB01.docx")
+        else:
+            dr = Document(str(doc_res))
+            if "10.151.166.40" not in dr.sections[0].header.paragraphs[0].text:
+                fails.append("restore DOCX thiếu IP ở header")
+            if not any("10.151.166.40" in p.text and "IDP-DB01" in p.text for p in dr.paragraphs):
+                fails.append("restore DOCX không khôi phục đầy đủ chuỗi split-run")
+            if dr.tables[0].rows[0].cells[1].text.strip() != "Tập đoàn Alpha Việt Nam":
+                fails.append("restore DOCX sai bảng")
+
+        nes_res = restored / "IDP-DB01-10.151.166.40.nessus"
+        if not nes_res.is_file() or nes_res.read_text(encoding="utf-8") != (src / "IDP-DB01-10.151.166.40.nessus").read_text(encoding="utf-8"):
+            fails.append("restore .nessus không khớp nguyên bản gốc")
+
+        txt_res = restored / "notes_10.151.166.40.txt"
+        if not txt_res.is_file() or txt_res.read_text(encoding="utf-8") != (src / "notes_10.151.166.40.txt").read_text(encoding="utf-8"):
+            fails.append("restore .txt không khớp nguyên bản gốc")
+
+        # 4. Cố tình chèn IP thật vào thư mục đã mask → check phải exit 1 + báo tên file
+        leak_file = masked / "leaked_note.txt"
+        leak_file.write_text("IP lọt: 10.99.88.77\n", encoding="utf-8")
+        pl = run_cli("check", str(masked), "--map", str(smap))
+        if pl.returncode != 1 or "leaked_note.txt" not in (pl.stdout or ""):
+            fails.append(f"check phải exit 1 và báo leaked_note.txt, có rc={pl.returncode}\n{pl.stdout}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if fails:
+        print("FAIL")
+        for f in fails:
+            print(" -", f)
+        return 1
+    print("PASS — mask → check (0 leak) → restore 4 định dạng + whitelist + công thức Excel + phát hiện rò rỉ OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
