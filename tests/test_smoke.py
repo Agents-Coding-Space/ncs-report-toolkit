@@ -162,6 +162,9 @@ def main() -> int:
                 fails.append("Sheet1 phải đếm theo cột W (Mức độ tính lại)")
             if f"$G${grp_last}" not in f7:
                 fails.append(f"Sheet1 phải dừng đúng dòng nhóm cuối ({grp_last})")
+            for r_info in range(7, ws.max_row + 1):
+                if ws.cell(r_info, 2).value and str(ws.cell(r_info, 12).value or "").strip():
+                    fails.append(f"VA/Thông tin chung dòng {r_info} cột Ghi chú phải trống mặc định")
 
         if "Chi tiết lỗ hổng" in wb.sheetnames:
             ws = wb["Chi tiết lỗ hổng"]
@@ -287,6 +290,10 @@ def main() -> int:
                     if (ws.row_dimensions[r].height or 0) > 50]
             if tall:
                 fails.append(f"Checklist còn dòng cao > 50pt: {tall[:5]}")
+            for r_ck in range(7, ws.max_row + 1):
+                res_v = str(ws.cell(r_ck, 8).value or "").strip()
+                if res_v in ("Đạt", "Không đạt") and str(ws.cell(r_ck, 10).value or "").strip():
+                    fails.append(f"{ap.parent.name}/Checklist dòng {r_ck} ({res_v}) cột Ghi chú phải trống")
         if "Tổng hợp nhóm" in wb.sheetnames:
             ws = wb["Tổng hợp nhóm"]
             if str(ws.cell(7, 2).value or "").strip() != "Tổng cộng":
@@ -356,6 +363,9 @@ def main() -> int:
                     fails.append(f"Master/2. Danh mục tài sản thiếu dropdown cột {col}")
             if not any(k.startswith("K7:") and d.errorStyle == "warning" for k, d in dvs_a.items()):
                 fails.append("Master/2. Danh mục tài sản cột K phải dùng errorStyle='warning'")
+            for r_a in range(7, wsa.max_row + 1):
+                if wsa.cell(r_a, 3).value and str(wsa.cell(r_a, 15).value or "").strip():
+                    fails.append(f"Master/2. Danh mục tài sản dòng {r_a} cột Ghi chú phải trống mặc định")
         if "1. Thông tin khách hàng" in wb.sheetnames:
             ws1 = wb["1. Thông tin khách hàng"]
             if not ws1.conditional_formatting:
@@ -586,8 +596,8 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     from docx import Document
     from docx.oxml.ns import qn
-    from src import (checklist as ck_mod, config, grouping, master_input, nessus,
-                     pipeline, report, theme, va_read)
+    from src import (build_audit, build_va, checklist as ck_mod, config, grouping,
+                     master_input, nessus, pipeline, report, risk, theme, va_read)
     config.load(ROOT / "Assets" / "config" / "ncs_config.json")
     config.apply()
     default_ck = ROOT / "Assets" / "Checklist_Danh_gia_Goc.xlsx"
@@ -601,6 +611,53 @@ def main() -> int:
         legacy_path, legacy_source = pipeline.resolve_checklist(None, out / "inputs", PROJ)
         if legacy_path != default_ck or "tương thích ngược" not in legacy_source:
             fails.append("Resolver không fallback về checklist cũ khi thiếu bản mới")
+
+    # 7.7b Ghi chú mặc định trong Audit (chỉ ERROR có ghi chú) & VA (chỉ thiếu CVSS/Khả năng khai thác có ghi chú)
+    c_note = ck_mod.Criterion(code="WIN-NOTE-01", form="Automated")
+    for res_kind, want_nonempty in (("PASSED", False), ("FAILED", False), ("ERROR", True)):
+        h_nt = nessus.Host(ip="10.0.9.1", os_family="WIN",
+                           audits=[nessus.Audit(code="WIN-NOTE-01", result=res_kind,
+                                                host_ip="10.0.9.1", benchmark="CIS")])
+        ro_nt = build_audit.rollup(h_nt, c_note, {"WIN-NOTE-01": c_note})
+        has_note = bool((ro_nt.get("note") or "").strip())
+        if has_note != want_nonempty:
+            fails.append(f"rollup({res_kind}) note={ro_nt.get('note')!r}, want_nonempty={want_nonempty}")
+
+    h_zone = nessus.Host(ip="10.0.9.2", hostname="lan-srv", os_family="WIN", zone="LAN / Nội bộ")
+    h_nozone = nessus.Host(ip="10.0.9.3", hostname="unk-srv", os_family="WIN", zone="")
+    va_rows_test = [
+        {"plugin_id": "1001", "plugin_name": "Local Vuln", "severity": 2,
+         "cvss3": 5.5, "cvss3_vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+         "host": h_nozone, "manual": False},
+        {"plugin_id": "1002", "plugin_name": "LAN Vuln", "severity": 3,
+         "cvss3": 7.5, "cvss3_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+         "host": h_zone, "manual": False},
+        {"plugin_id": "1003", "plugin_name": "Missing CVSS", "severity": 2,
+         "cvss3": None, "cvss3_vector": "", "host": h_zone, "manual": True},
+        {"plugin_id": "1004", "plugin_name": "No Zone Net", "severity": 3,
+         "cvss3": 7.5, "cvss3_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+         "host": h_nozone, "manual": False},
+    ]
+    for r_va in va_rows_test:
+        risk.annotate(r_va, (r_va["host"].zone or ""), "")
+    va_groups_test, va_cnt_test = grouping.build_groups(va_rows_test)
+    va_note_xlsx = out / "va_notes_test.xlsx"
+    build_va.build({"project": PROJ, "date": "07/12/2026", "hosts": [h_zone, h_nozone],
+                    "groups": va_groups_test, "rows": va_rows_test,
+                    "counters": va_cnt_test, "note": "", "fallback_zone": ""},
+                   va_note_xlsx)
+    nwb = openpyxl.load_workbook(va_note_xlsx)
+    nws = nwb["Chi tiết lỗ hổng"]
+    nhdr = {nws.cell(6, c).value: c for c in range(1, nws.max_column + 1)}
+    got_notes = {str(nws.cell(r_v, nhdr["Plugin ID"]).value): str(nws.cell(r_v, nhdr["Ghi chú"]).value or "")
+                 for r_v in range(7, nws.max_row + 1) if nws.cell(r_v, nhdr["Plugin ID"]).value}
+    nwb.close()
+    if got_notes.get("1001") or got_notes.get("1002"):
+        fails.append(f"VA Ghi chú dòng bình thường (AV:L / có vùng mạng) phải trống: {got_notes}")
+    if "Thiếu CVSS" not in got_notes.get("1003", ""):
+        fails.append(f"VA Ghi chú dòng thiếu CVSS sai: {got_notes.get('1003')!r}")
+    if "Chưa có vùng mạng" not in got_notes.get("1004", ""):
+        fails.append(f"VA Ghi chú dòng thiếu Khả năng khai thác sai: {got_notes.get('1004')!r}")
 
     # 7.8 Tự dò 4 tầng cho Master và Checklist (CLI > inputs/<DuAn>/ > inputs/ dùng chung > Assets/)
     tier_root = out / "tier_inputs"

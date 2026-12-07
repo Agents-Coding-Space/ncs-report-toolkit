@@ -14,7 +14,7 @@ Checklist thì cả 2 sheet tự cập nhật.
 Quy tắc gộp sub-control:
   Kết quả = mức XẤU NHẤT (ERROR > FAILED > WARNING > PASSED)
   Bằng chứng = mọi actual_value, mỗi block có tiền tố [<check text>] khi >1 sub-control
-  Ghi chú = "N sub-control: nF không đạt, nW cảnh báo, nE lỗi; Benchmark: ..."
+  Ghi chú = trống mặc định; chỉ ghi cảnh báo ngắn khi có lỗi thực thi (ERROR).
 """
 from __future__ import annotations
 
@@ -121,23 +121,11 @@ def rollup(host, crit, code_index) -> dict:
         else:
             blocks.append(body)
     evidence = "\n\n".join(blocks)
-    bench = items[0].benchmark
-    parts = [f"{len(items)} sub-control"]
-    if counts.get("FAILED"):
-        parts.append(f"{counts['FAILED']} không đạt")
-    if counts.get("WARNING"):
-        parts.append(f"{counts['WARNING']} cảnh báo")
-    if counts.get("ERROR"):
-        parts.append(f"{counts['ERROR']} lỗi")
-    if counts.get("PASSED"):
-        parts.append(f"{counts['PASSED']} đạt")
-    note_txt = ", ".join(parts)
-    if bench:
-        note_txt += f"; Benchmark: {bench}"
+    note_txt = ""
     if worst == "ERROR":
         errs = [a.error for a in items if a.result == "ERROR" and a.error]
-        if errs:
-            note_txt += f"; Lỗi: {errs[0][:200]}"
+        note_txt = (f"Lỗi thực thi — {errs[0][:200]}"
+                    if errs else "Lỗi thực thi — cần kiểm tra lại quyền/lệnh quét")
     return {"result": worst, "evidence": evidence, "note": note_txt,
             "n": len(items), "counts": counts, "manual": False, "display": ""}
 

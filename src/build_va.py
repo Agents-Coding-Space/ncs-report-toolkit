@@ -245,17 +245,9 @@ def _sheet_info(ws, project, date, hosts, note, rows=(), last_group=0):
 
     r = 7
     for i, h in enumerate(hosts, 1):
-        errs = sum(1 for a in h.audits if a.result == "ERROR")
-        manual = sum(1 for m in rows if m.get("host") is h and m.get("manual"))
-        parts = []
-        if errs:
-            parts.append(f"Audit: {errs} lỗi thực thi")
-        if manual:
-            parts.append(f"{manual} dòng cần kiểm tra thủ công")
-        note_txt = "; ".join(parts) or "—"
         vals = [i, h.label, h.ip, h.os or "—",
                 "CREDENTIALED" if h.credentialed else "UNCREDENTIALED",
-                None, None, None, None, None, None, note_txt]
+                None, None, None, None, None, None, ""]
         for c, v in enumerate(vals, 1):
             if v is None:
                 continue
@@ -393,8 +385,9 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
                 ", ".join((m.get("cves") or [])[:8]) or "—",
                 ", ".join((m.get("mskb") or [])[:8]) or "—",
                 m.get("solution") or "—",
-                "Thiếu CVSS — cần xác định mức độ thủ công" if m.get("manual") else
-                m.get("exposure_reason", ""),
+                ("Thiếu CVSS — cần chọn tay Mức độ" if m.get("manual")
+                 else ("Chưa có vùng mạng — cần chọn Khả năng khai thác thực tế"
+                       if not (re.get("exposure") or "").strip() else "")),
                 parts.get("AV", ""), parts.get("AC", ""), parts.get("PR", ""),
                 parts.get("UI", ""), parts.get("S", ""), parts.get("C", ""),
                 parts.get("I", ""), parts.get("A", ""),
