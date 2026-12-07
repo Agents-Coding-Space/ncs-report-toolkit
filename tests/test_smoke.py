@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
@@ -497,10 +498,66 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     from docx import Document
     from docx.oxml.ns import qn
-    from src import checklist as ck_mod, config, grouping, nessus, pipeline, report, theme, va_read  # noqa: E402
+    from src import (checklist as ck_mod, config, grouping, master_input, nessus,
+                     pipeline, report, theme, va_read)
     config.load(ROOT / "Assets" / "config" / "ncs_config.json")
     config.apply()
-    ck = ck_mod.load(str(ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"))
+    default_ck = ROOT / "Assets" / "Checklist_Danh_gia_Goc.xlsx"
+    if pipeline.DEFAULT_CHECKLIST != default_ck or not default_ck.is_file():
+        fails.append("Checklist mặc định phải nằm trực tiếp trong Assets/")
+    if pipeline.resolve_checklist(None, out / "inputs", PROJ) != (
+            default_ck, "mặc định Assets/Checklist_Danh_gia_Goc.xlsx"):
+        fails.append("Resolver không trả đường dẫn và log mặc định mới")
+    with patch.object(pipeline, "DEFAULT_CHECKLIST", out / default_ck.name), \
+            patch.object(pipeline, "LEGACY_CHECKLIST", default_ck):
+        legacy_path, legacy_source = pipeline.resolve_checklist(None, out / "inputs", PROJ)
+        if legacy_path != default_ck or "tương thích ngược" not in legacy_source:
+            fails.append("Resolver không fallback về checklist cũ khi thiếu bản mới")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Windows"
+    ws.append(["Mã kiểm tra", "Hạng mục kiểm tra"])
+    ws.append(["18.6.4.2", "Tiêu chí thử nghiệm"])
+    ws.append(["18.6.4.2-invalid", "Không phải mã CIS"])
+    numeric_ck = out / "numeric_cis.xlsx"
+    wb.save(numeric_ck)
+    wb.close()
+    numeric = ck_mod.load(numeric_ck)
+    item = numeric.index("WIN").get("18.6.4.2")
+    if item is None or numeric.cis_index("WIN").get("18.6.4.2") != [item]:
+        fails.append("Checklist không nhận diện mã CIS trực tiếp khi thiếu cột CIS ID")
+    if len(numeric.criteria("WIN")) != 1:
+        fails.append("Checklist nhận nhầm mã CIS có hậu tố không hợp lệ")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = master_input.ASSET_SHEET
+    fields = {
+        1: ("  ĐỊA CHỈ IP  ", "192.0.2.7"),
+        3: ("Tên máy chủ/\nHostname", "fixture-server"),
+        6: ("Vai trò (đã đổi nhãn)", "App"),
+        11: ("Vùng mạng / VLAN", "VLAN 200"),
+        12: ("Đầu mối Quản trị  (Owner)", "Fixture Ops"),
+        17: ("Asset_ID", "M07"),
+        18: ("STT", 7),
+    }
+    for col, (header, value) in fields.items():
+        ws.cell(5, col, header)
+        ws.cell(7, col, value)
+    ws.cell(8, 1, "192.0.2.8")
+    ws.cell(8, 18, "Ví dụ")
+    ws.cell(9, 3, "fixture-no-ip")
+    reordered_master = out / "reordered_master.xlsx"
+    wb.save(reordered_master)
+    wb.close()
+    assets = master_input.read_assets(reordered_master)
+    expected = {"row": 7, "stt": "7", "ip": "192.0.2.7", "hostname": "fixture-server",
+                "asset_id": "M07", "role": "App", "vlan": "VLAN 200", "owner": "Fixture Ops"}
+    if len(assets) != 1 or any(assets[0].get(key) != val for key, val in expected.items()):
+        fails.append(f"Bộ đọc Master sai khi đổi vị trí hoặc đổi nhãn cột: {assets}")
+
+    ck = ck_mod.load(default_ck)
     h_cis = nessus.Host(ip="10.0.1.1", hostname="win-cis", os_family="WIN",
                         os="Microsoft Windows Server 2022 Standard Build 20348",
                         benchmark_name="CIS Windows Server 2022")

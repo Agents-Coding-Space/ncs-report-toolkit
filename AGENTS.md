@@ -37,7 +37,7 @@ Tham số CLI luôn thắng manifest.
 | Đã review xong, cần DOCX/PDF | `generate_report.py` |
 
 Đường dẫn quy ước: `inputs/<DuAn>/` (dữ liệu vào) · `outputs/<DuAn>/` (sản phẩm) ·
-`Assets/` (mẫu dùng chung: `Master.xlsx`, `SAMPLE.docx`, `Checklists/`, `config/`) ·
+`Assets/` (mẫu dùng chung: `Master.xlsx`, `SAMPLE.docx`, `Checklist_Danh_gia_Goc.xlsx`, `config/`) ·
 `tests/fixtures/` (dữ liệu giả để test).
 
 ## 3. Luật cứng

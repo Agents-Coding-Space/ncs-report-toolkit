@@ -92,6 +92,8 @@ class Criterion:
                 tok = tok.strip().strip("()")
                 if tok and CIS_ID_RE.fullmatch(tok) and tok not in out:
                     out.append(tok)
+        if CIS_ID_RE.fullmatch(self.code) and self.code not in out:
+            out.append(self.code)
         return out
 
     @property
@@ -204,7 +206,7 @@ def load(path: str | Path) -> Checklist:
             if raw_cis:
                 m = CIS_ID_RE.search(str(raw_cis))
                 cis_first = m.group(1) if m else ""
-            if not (code and CODE_RE.match(code)) and not cis_first:
+            if not (CODE_RE.match(code) or CIS_ID_RE.fullmatch(code) or cis_first):
                 txt = _norm(ws.cell(r, 1).value) or _norm(raw_code)
                 if GROUP_RE.match(txt):
                     cur_group = txt

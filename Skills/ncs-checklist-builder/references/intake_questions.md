@@ -86,7 +86,7 @@ Quy ước nhãn nguồn: `[Master]` = đã có trong `Master.xlsx`, chỉ xác 
 | B2 | Có Excel xuất từ CIS Workbench? | `(Khuyến nghị) Không` · `Có (bổ sung đường dẫn)` | `[HỎI]` |
 | B3 | Có file `.audit` Tenable/Nessus để quét? | `(Khuyến nghị) Có — dùng assets/audits/` · `Có — đường dẫn khác` · `Không, chỉ cần checklist chay` | `[DÒ]` `assets/audits/`, `Assets/portal_audits/` |
 | B4 | Đã có file `.nessus` quét thử/thật? | `(Khuyến nghị) Chưa` · `Có — quét thử` · `Có — quét thật` | `[DÒ]` `inputs/`, `Evidence/` |
-| B5 | Kế thừa checklist cũ? | `(Khuyến nghị) Có — Assets/Checklists/Checklist_Danh_gia_Goc.xlsx` · `Có — file khác` · `Không` | `[DÒ]` `Assets/Checklists/` |
+| B5 | Kế thừa checklist cũ? | `(Khuyến nghị) Có — Assets/Checklist_Danh_gia_Goc.xlsx` · `Có — file khác` · `Không` | `[DÒ]` `Assets/` |
 
 ### Nhóm C — Vai trò máy & Thành phần kỹ thuật đặc thù
 

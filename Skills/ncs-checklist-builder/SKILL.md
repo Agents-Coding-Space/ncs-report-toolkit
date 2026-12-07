@@ -202,7 +202,7 @@ python scripts/extract_audit.py `
 python scripts/extract_audit.py `
     --audit assets/audits/TCVN_11930/TCVN_11930_2017_Ubuntu_Server_v1.0.audit `
     --sheet Checklist_Ubuntu_TCVN --standard TCVN --os "Ubuntu Server" --role Server `
-    --from-checklist ../../Assets/Checklists/Checklist_Danh_gia_Goc.xlsx `
+    --from-checklist ../../Assets/Checklist_Danh_gia_Goc.xlsx `
     --out catalog/catalog.json --merge
 ```
 

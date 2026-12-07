@@ -9,6 +9,8 @@ Không bao giờ ghi vào 2 sheet này — chỉ đọc.
 """
 from __future__ import annotations
 
+import re
+import unicodedata
 from pathlib import Path
 
 from openpyxl import load_workbook
@@ -26,6 +28,24 @@ ASSET_COL = {"stt": 1, "hostname": 2, "ip": 3, "device": 4, "os": 5, "role": 6,
              "mac": 7, "env": 8, "critical": 9, "virt": 10, "vlan": 11,
              "owner": 12, "kind": 13, "std": 14, "note": 15}
 ASSET_ID_COL = 16
+ASSET_HEADERS = {
+    "stt": ("STT",),
+    "hostname": ("Tên máy chủ / Hostname",),
+    "ip": ("Địa chỉ IP",),
+    "device": ("Loại thiết bị",),
+    "os": ("Hệ điều hành & phiên bản",),
+    "role": ("Vai trò / Ứng dụng chạy trên máy",),
+    "mac": ("Địa chỉ MAC",),
+    "env": ("Môi trường",),
+    "critical": ("Mức độ quan trọng",),
+    "virt": ("Vật lý/Ảo hóa",),
+    "vlan": ("Vùng mạng/VLAN",),
+    "owner": ("Owner", "Đầu mối Quản trị (Owner)"),
+    "kind": ("Loại đánh giá",),
+    "std": ("Tiêu chuẩn đánh giá",),
+    "note": ("Ghi chú",),
+    "asset_id": ("Asset_ID",),
+}
 
 # nhãn trong sheet 1 → khóa trong meta
 INFO_KEYS = {
@@ -118,6 +138,11 @@ def read_info(master_path: str | Path) -> dict[str, str]:
     return out
 
 
+def _asset_header(value) -> str:
+    text = unicodedata.normalize("NFC", _clean(value)).casefold()
+    return re.sub(r"\s*/\s*", "/", " ".join(text.split()))
+
+
 def read_assets(master_path: str | Path) -> list[dict]:
     """Đọc sheet `2. Danh mục tài sản` → list dòng tài sản (bỏ dòng VD / không có IP)."""
     p = Path(master_path)
@@ -130,28 +155,35 @@ def read_assets(master_path: str | Path) -> list[dict]:
     if ASSET_SHEET not in wb.sheetnames:
         wb.close()
         return []
-    ws = wb[ASSET_SHEET]
-    out: list[dict] = []
-    for idx, row in enumerate(ws.iter_rows(min_row=ASSET_FIRST, max_col=ASSET_ID_COL,
-                                          values_only=True), start=ASSET_FIRST):
-        vals = list(row) + [None] * (ASSET_ID_COL - len(row))
-        stt = _clean(vals[0])
-        ip = _clean(vals[2])
-        hostname = _clean(vals[1])
-        if not ip:
-            continue
-        if stt.lower() in ("vd", "ví dụ", "vi du"):
-            continue
-        rec = {"row": idx, "stt": stt, "asset_id": _clean(vals[15])}
-        for key, col in ASSET_COL.items():
-            if key == "stt":
-                continue
-            rec[key] = _clean(vals[col - 1])
-        rec["ip"] = ip
-        rec["hostname"] = hostname
-        out.append(rec)
-    wb.close()
-    return out
+    try:
+        ws = wb[ASSET_SHEET]
+        with_headers = ws.iter_rows(min_row=ASSET_HDR_ROW, max_row=ASSET_HDR_ROW,
+                                    values_only=True)
+        positions = {}
+        try:
+            for col, label in enumerate(next(with_headers, ()), start=1):
+                positions.setdefault(_asset_header(label), col)
+        finally:
+            with_headers.close()
+
+        columns = {**ASSET_COL, "asset_id": ASSET_ID_COL}
+        for key, aliases in ASSET_HEADERS.items():
+            for label in aliases:
+                col = positions.get(_asset_header(label))
+                if col is not None:
+                    columns[key] = col
+                    break
+
+        out: list[dict] = []
+        for idx, row in enumerate(ws.iter_rows(min_row=ASSET_FIRST,
+                                              max_col=max(columns.values()),
+                                              values_only=True), start=ASSET_FIRST):
+            rec = {key: _clean(row[col - 1]) for key, col in columns.items()}
+            if rec["ip"] and rec["stt"].casefold() not in ("vd", "ví dụ", "vi du"):
+                out.append({"row": idx, **rec})
+        return out
+    finally:
+        wb.close()
 
 
 # ---------------------------------------------------------------- matching
@@ -159,7 +191,6 @@ DOMAIN_RE = None
 
 
 def norm_name(s: str) -> str:
-    import re
     s = (s or "").strip().lower()
     s = re.sub(r"\.(local|corp|lan|internal|vn|com)$", "", s)
     return re.sub(r"\s+", "", s)

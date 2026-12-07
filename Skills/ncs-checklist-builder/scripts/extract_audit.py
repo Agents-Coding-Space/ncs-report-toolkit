@@ -27,7 +27,7 @@ Ví dụ
     python scripts/extract_audit.py ... --sections sections_ubuntu24.json
 
     # học tên nhóm từ checklist cũ (mã → Nhóm)
-    python scripts/extract_audit.py ... --from-checklist Assets/Checklists/Checklist_Danh_gia_Goc.xlsx
+    python scripts/extract_audit.py ... --from-checklist Assets/Checklist_Danh_gia_Goc.xlsx
 """
 from __future__ import annotations
 

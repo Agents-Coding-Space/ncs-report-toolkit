@@ -27,9 +27,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from src import audit_src, checklist as ck_mod, cis_map, cis_workbook  # noqa: E402
-
-DEFAULT_CHECKLIST = ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"
+from src import audit_src, checklist as ck_mod, cis_map, cis_workbook, pipeline  # noqa: E402
 
 
 def _say(msg: str = "") -> None:
@@ -219,8 +217,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description="Gắn Tech_Key/Policy_Key và map Checklist tiếng Việt → CIS ID đa phiên bản.",
         epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--checklist", default=str(DEFAULT_CHECKLIST),
-                   help="Checklist gốc (mặc định Assets/Checklists/Checklist_Danh_gia_Goc.xlsx)")
+    p.add_argument("--checklist", default=str(pipeline.default_checklist()[0]),
+                   help="Checklist gốc (mặc định Assets/Checklist_Danh_gia_Goc.xlsx)")
     p.add_argument("--source", help="File/thư mục .audit | .nessus | CIS .xlsx")
     p.add_argument("--out", help="File xuất (mặc định <tên>_Seeded.xlsx / <tên>_Mapped.xlsx)")
     p.add_argument("--cache", help="File cache JSON (mặc định Assets/config/cis_mapping_cache.json)")

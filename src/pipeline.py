@@ -15,7 +15,8 @@ from . import (build_audit, build_master, build_va, checklist as ck_mod,
                va_read)
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_CHECKLIST = ROOT / "Assets" / "Checklists" / "Checklist_Danh_gia_Goc.xlsx"
+DEFAULT_CHECKLIST = ROOT / "Assets" / "Checklist_Danh_gia_Goc.xlsx"
+LEGACY_CHECKLIST = ROOT / "Assets" / "Checklists" / DEFAULT_CHECKLIST.name
 DEFAULT_MASTER = ROOT / "Assets" / "Master.xlsx"
 DEFAULT_TEMPLATE = ROOT / "Assets" / "SAMPLE.docx"
 DEFAULT_CONFIG = ROOT / "Assets" / "config" / "ncs_config.json"
@@ -177,6 +178,12 @@ def rel_path(path, base: Path = ROOT) -> str:
 _rel = rel_path                      # alias nội bộ
 
 
+def default_checklist() -> tuple[Path, str]:
+    if not DEFAULT_CHECKLIST.is_file() and LEGACY_CHECKLIST.is_file():
+        return LEGACY_CHECKLIST, f"tương thích ngược Assets/Checklists/{LEGACY_CHECKLIST.name}"
+    return DEFAULT_CHECKLIST, f"mặc định Assets/{DEFAULT_CHECKLIST.name}"
+
+
 def resolve_checklist(cli_value, inputs_root: Path | str, name: str,
                       manifest: dict | None = None) -> tuple[Path, str]:
     """Thứ tự ưu tiên: CLI → manifest.json → `inputs/<DuAn>/Checklist*.xlsx` → mặc định."""
@@ -191,7 +198,7 @@ def resolve_checklist(cli_value, inputs_root: Path | str, name: str,
                 prefer=("Checklist*_Mapped.xlsx", "*Checklist*_Mapped.xlsx"))
     if hit:
         return hit, f"dự án ({hit.parent.name}/)"
-    return DEFAULT_CHECKLIST, "mặc định Assets/Checklists"
+    return default_checklist()
 
 
 def resolve_master(cli_value, inputs_root: Path | str, name: str,
