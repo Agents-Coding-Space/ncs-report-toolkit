@@ -514,6 +514,91 @@ def main() -> int:
         if legacy_path != default_ck or "tương thích ngược" not in legacy_source:
             fails.append("Resolver không fallback về checklist cũ khi thiếu bản mới")
 
+    # 7.8 Tự dò 4 tầng cho Master và Checklist (CLI > inputs/<DuAn>/ > inputs/ dùng chung > Assets/)
+    tier_root = out / "tier_inputs"
+    proj_a = tier_root / "DuAnA"
+    proj_b = tier_root / "DuAnB"
+    proj_a.mkdir(parents=True, exist_ok=True)
+    proj_b.mkdir(parents=True, exist_ok=True)
+    # File nằm ở dự án khác + file khoá tạm ~$ ở mọi cấp không được chọn nhầm
+    for p_dummy in (
+        proj_b / "Master.xlsx",
+        proj_b / "Checklist_Other.xlsx",
+        proj_a / "~$Master.xlsx",
+        proj_a / "~$Checklist_A.xlsx",
+        tier_root / "~$Master.xlsx",
+        tier_root / "~$Checklist_Shared.xlsx",
+    ):
+        p_dummy.write_bytes(b"dummy")
+
+    if pipeline.resolve_master(None, tier_root, "DuAnA") != (
+            pipeline.DEFAULT_MASTER, "mặc định Assets/Master.xlsx"):
+        fails.append("Tier 4 Master: không fallback về Assets hoặc quét nhầm thư mục dự án khác")
+    if pipeline.resolve_checklist(None, tier_root, "DuAnA") != (
+            default_ck, "mặc định Assets/Checklist_Danh_gia_Goc.xlsx"):
+        fails.append("Tier 4 Checklist: không fallback về Assets hoặc quét nhầm thư mục dự án khác")
+
+    # Tier 3: file dùng chung ngay dưới inputs/
+    shared_ms = tier_root / "Master.xlsx"
+    shared_ck = tier_root / "Checklist_Shared.xlsx"
+    shared_ms.write_bytes(b"shared_ms")
+    shared_ck.write_bytes(b"shared_ck")
+    if pipeline.resolve_master(None, tier_root, "DuAnA") != (shared_ms, "dùng chung (tier_inputs/)"):
+        fails.append("Tier 3 Master: không tự dò Master dùng chung")
+    if pipeline.resolve_checklist(None, tier_root, "DuAnA") != (shared_ck, "dùng chung (tier_inputs/)"):
+        fails.append("Tier 3 Checklist: không tự dò Checklist dùng chung")
+    shared_mapped = tier_root / "Checklist_Shared_Mapped.xlsx"
+    shared_mapped.write_bytes(b"shared_mapped")
+    if pipeline.resolve_checklist(None, tier_root, "DuAnA") != (shared_mapped, "dùng chung (tier_inputs/)"):
+        fails.append("Tier 3 Checklist: không ưu tiên *_Mapped.xlsx ở thư mục dùng chung")
+
+    # Kiểm tra tìm được inputs/ từ nessus_paths khi nằm dưới inputs/, nhưng không quét nhầm tests/fixtures/
+    scan_a = proj_a / "scan.nessus"
+    scan_a.write_bytes(b"")
+    real_inputs = out / "inputs"
+    real_duanx = real_inputs / "DuAnX"
+    real_duanx.mkdir(parents=True, exist_ok=True)
+    real_shared_ms = real_inputs / "Master.xlsx"
+    real_shared_ms.write_bytes(b"real_shared_ms")
+    if pipeline.resolve_master(None, out / "missing_root", "other_name",
+                               nessus_paths=[real_duanx / "a.nessus"]) != (
+            real_shared_ms, "dùng chung (inputs/)"):
+        fails.append("Tier 3 Master qua nessus_paths không nhận diện đúng thư mục inputs/ dùng chung")
+    real_proj_ms = real_duanx / "Master.xlsx"
+    real_proj_ms.write_bytes(b"real_proj_ms")
+    if pipeline.resolve_master(None, out / "missing_root", "other_name",
+                               nessus_paths=[real_duanx / "a.nessus"]) != (
+            real_proj_ms, "dự án (DuAnX/)"):
+        fails.append("Tier 2 Master qua nessus_paths không ưu tiên thư mục chứa .nessus dưới inputs/")
+    if pipeline.resolve_checklist(None, out / "missing_root", PROJ, nessus_paths=[FIXTURE]) != (
+            default_ck, "mặc định Assets/Checklist_Danh_gia_Goc.xlsx"):
+        fails.append("Resolver không được coi tests/fixtures/ (ngoài inputs/) là thư mục dự án")
+
+    # Tier 2: cùng thư mục dự án ưu tiên hơn dùng chung
+    proj_ms = proj_a / "Master.xlsx"
+    proj_ck = proj_a / "Checklist_A.xlsx"
+    proj_ms.write_bytes(b"proj_ms")
+    proj_ck.write_bytes(b"proj_ck")
+    if pipeline.resolve_master(None, tier_root, "DuAnA") != (proj_ms, "dự án (DuAnA/)"):
+        fails.append("Tier 2 Master: không ưu tiên file trong thư mục dự án")
+    if pipeline.resolve_checklist(None, tier_root, "DuAnA") != (proj_ck, "dự án (DuAnA/)"):
+        fails.append("Tier 2 Checklist: không ưu tiên file trong thư mục dự án")
+    proj_mapped = proj_a / "Checklist_A_Mapped.xlsx"
+    proj_mapped.write_bytes(b"proj_mapped")
+    if pipeline.resolve_checklist(None, tier_root, "DuAnA") != (proj_mapped, "dự án (DuAnA/)"):
+        fails.append("Tier 2 Checklist: không ưu tiên *_Mapped.xlsx trong thư mục dự án")
+    if pipeline.resolve_master(None, tier_root, "other_name", nessus_paths=[scan_a]) != (
+            proj_ms, "dự án (DuAnA/)"):
+        fails.append("Tier 2 Master qua nessus_paths không ưu tiên thư mục chứa .nessus dưới root")
+
+    # Tier 1: CLI luôn thắng mọi tầng dưới
+    cli_ms = out / "cli_master.xlsx"
+    cli_ck = out / "cli_ck.xlsx"
+    if pipeline.resolve_master(str(cli_ms), tier_root, "DuAnA") != (cli_ms, "CLI"):
+        fails.append("Tier 1 Master: tham số CLI không ưu tiên cao nhất")
+    if pipeline.resolve_checklist(str(cli_ck), tier_root, "DuAnA") != (cli_ck, "CLI"):
+        fails.append("Tier 1 Checklist: tham số CLI không ưu tiên cao nhất")
+
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Windows"
@@ -644,10 +729,14 @@ def main() -> int:
          "fixed_pkg": ["app-1.2.3"], "solution": "Modify the configuration or install package."},
         {"plugin_id": "900011", "plugin_name": "Test App",
          "patch_publication": "2026/01/01", "solution": "Modify the configuration."},
+        {"plugin_id": "35453", "plugin_name": "Microsoft Windows Update Reboot Required",
+         "solution": "Reboot the remote host to allow the pending updates to be applied."},
+        {"plugin_id": "35453", "plugin_name": "Microsoft Windows Update Reboot Required",
+         "solution": ""},
     ):
         got = grouping.action_of(patch_sig)
         if got != "Patch":
-            fails.append(f"tín hiệu Patch bị lấn quyền bởi Modify: got={got}")
+            fails.append(f"action_of({patch_sig['plugin_id']} / {patch_sig['plugin_name']})={got}, cần Patch")
 
     q = pipeline.qa({
         "counters": {"sum_crit": 0, "total_crit": 0, "sum_high": 0, "total_high": 0},

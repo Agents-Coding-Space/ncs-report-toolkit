@@ -164,11 +164,11 @@ def main(argv: list[str] | None = None) -> int:
             rc = 1
             continue
 
-        # Checklist/Master: CLI > manifest.json > inputs/<DuAn>/ > mặc định
+        # Checklist/Master: CLI > manifest.json > inputs/<DuAn>/ > inputs/ dùng chung > mặc định
         ck_path, ck_src = pipeline.resolve_checklist(args.checklist, pipeline.INPUTS,
-                                                     name, manifest)
+                                                     name, manifest, paths)
         ms_path, ms_src = pipeline.resolve_master(args.master, pipeline.INPUTS,
-                                                  name, manifest)
+                                                  name, manifest, paths)
         print(f"  [INFO] checklist: {ck_path}  ({ck_src})")
         print(f"  [INFO] master   : {ms_path}  ({ms_src})")
         sys_opts = replace(opts, checklist=ck_path, master=ms_path)

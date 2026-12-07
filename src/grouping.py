@@ -271,7 +271,7 @@ _CONFIG_SOLUTION = re.compile(
 PATCH_PAT = re.compile(
     r"end of life|unsupported|seol|\beol\b|obsolete|no longer supported|"
     r"security update|security updates|cumulative update|\bkb\d{5,}|"
-    r"missing (?:security )?(?:update|patch)|"
+    r"missing (?:security )?(?:update|patch)|reboot required|"
     r"<|prior to|before version|outdated|\busn-\d+", re.I)
 
 CONFIG_PAT = re.compile(

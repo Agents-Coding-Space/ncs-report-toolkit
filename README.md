@@ -71,7 +71,7 @@ ncs-report-toolkit/
         └── <TenDuAn>_Report.pdf
 ```
 
-> **Thứ tự ưu tiên file đầu vào:** Tham số CLI (`--master` / `--checklist`) > File trong `inputs/<TenDuAn>/` > File gốc trong `Assets/`.
+> **Thứ tự ưu tiên file đầu vào:** Tham số CLI (`--master` / `--checklist`) > Cùng thư mục dự án (`inputs/<TenDuAn>/`) > Thư mục `inputs/` dùng chung > Mặc định trong `Assets/`.
 
 ## Các lệnh thường dùng
 

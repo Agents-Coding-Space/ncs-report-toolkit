@@ -21,6 +21,7 @@ DEFAULT_MASTER = ROOT / "Assets" / "Master.xlsx"
 DEFAULT_TEMPLATE = ROOT / "Assets" / "SAMPLE.docx"
 DEFAULT_CONFIG = ROOT / "Assets" / "config" / "ncs_config.json"
 INPUTS = ROOT / "inputs"
+DEFAULT_INPUTS = INPUTS
 INPUTS_LEGACY = ROOT / "Evidence" / ".nessus"
 OUTPUTS = ROOT / "outputs"
 OUTPUTS_LEGACY = ROOT / "Outputs"
@@ -184,35 +185,88 @@ def default_checklist() -> tuple[Path, str]:
     return DEFAULT_CHECKLIST, f"mặc định Assets/{DEFAULT_CHECKLIST.name}"
 
 
+def _is_inputs_child(d: Path, root: Path) -> bool:
+    """Chỉ nhận `d` là thư mục dự án khi nằm trực tiếp dưới `root` hoặc thư mục `inputs/`."""
+    parent = d.parent
+    if not parent.is_dir():
+        return False
+    return (parent.name.lower() == "inputs"
+            or (root.exists() and parent.resolve() == root.resolve())
+            or parent == root)
+
+
+def _resolve_dirs(inputs_root: Path | str | None, name: str,
+                  nessus_paths: list[Path] | None = None) -> tuple[Path | None, Path | None]:
+    """Xác định `(thư mục dự án, thư mục inputs/ dùng chung)` — không quét đệ quy dự án khác."""
+    root = Path(inputs_root) if inputs_root else DEFAULT_INPUTS
+    cand = root / name if name else None
+    proj_dir = cand if (cand and cand.is_dir()) else None
+    if proj_dir is None and nessus_paths:
+        for raw in nessus_paths:
+            p = Path(raw)
+            d = p if p.is_dir() else p.parent
+            if d.is_dir():
+                if root.exists() and d.resolve() == root.resolve():
+                    break
+                if _is_inputs_child(d, root):
+                    proj_dir = d
+                    break
+
+    shared_dir: Path | None = None
+    if proj_dir is not None and _is_inputs_child(proj_dir, root):
+        shared_dir = proj_dir.parent
+    elif root.is_dir():
+        shared_dir = root
+
+    if proj_dir is not None and shared_dir is not None and proj_dir.resolve() == shared_dir.resolve():
+        proj_dir = None
+    return proj_dir, shared_dir
+
+
 def resolve_checklist(cli_value, inputs_root: Path | str, name: str,
-                      manifest: dict | None = None) -> tuple[Path, str]:
-    """Thứ tự ưu tiên: CLI → manifest.json → `inputs/<DuAn>/Checklist*.xlsx` → mặc định."""
+                      manifest: dict | None = None,
+                      nessus_paths: list[Path] | None = None) -> tuple[Path, str]:
+    """4 tầng: CLI → manifest → dự án (`inputs/<DuAn>/`) → dùng chung (`inputs/`) → Assets."""
     if cli_value:
-        return Path(cli_value), "tham số --checklist"
+        return Path(cli_value), "CLI"
     if manifest and manifest.get("checklist"):
         p = abs_path(manifest["checklist"])
         if p.exists():
             return p, "manifest.json"
-    hit = _pick(project_inputs(inputs_root, name),
-                ("Checklist*.xlsx", "*Checklist*.xlsx"),
-                prefer=("Checklist*_Mapped.xlsx", "*Checklist*_Mapped.xlsx"))
-    if hit:
-        return hit, f"dự án ({hit.parent.name}/)"
+    proj_dir, shared_dir = _resolve_dirs(inputs_root, name, nessus_paths)
+    pats = ("Checklist*.xlsx", "*Checklist*.xlsx")
+    pref = ("Checklist*_Mapped.xlsx", "*Checklist*_Mapped.xlsx")
+    if proj_dir is not None:
+        hit = _pick(proj_dir, pats, prefer=pref)
+        if hit:
+            return hit, f"dự án ({hit.parent.name}/)"
+    if shared_dir is not None:
+        hit = _pick(shared_dir, pats, prefer=pref)
+        if hit:
+            return hit, f"dùng chung ({hit.parent.name}/)"
     return default_checklist()
 
 
 def resolve_master(cli_value, inputs_root: Path | str, name: str,
-                   manifest: dict | None = None) -> tuple[Path, str]:
-    """Thứ tự ưu tiên: CLI → manifest.json → `inputs/<DuAn>/Master*.xlsx` → mặc định."""
+                   manifest: dict | None = None,
+                   nessus_paths: list[Path] | None = None) -> tuple[Path, str]:
+    """4 tầng: CLI → manifest → dự án (`inputs/<DuAn>/`) → dùng chung (`inputs/`) → Assets."""
     if cli_value:
-        return Path(cli_value), "tham số --master"
+        return Path(cli_value), "CLI"
     if manifest and manifest.get("master"):
         p = abs_path(manifest["master"])
         if p.exists():
             return p, "manifest.json"
-    hit = _pick(project_inputs(inputs_root, name), ("Master*.xlsx", "*Master*.xlsx"))
-    if hit:
-        return hit, f"dự án ({hit.parent.name}/)"
+    proj_dir, shared_dir = _resolve_dirs(inputs_root, name, nessus_paths)
+    pats = ("Master*.xlsx", "*Master*.xlsx")
+    if proj_dir is not None:
+        hit = _pick(proj_dir, pats)
+        if hit:
+            return hit, f"dự án ({hit.parent.name}/)"
+    if shared_dir is not None:
+        hit = _pick(shared_dir, pats)
+        if hit:
+            return hit, f"dùng chung ({hit.parent.name}/)"
     return DEFAULT_MASTER, "mặc định Assets/Master.xlsx"
 
 

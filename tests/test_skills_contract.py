@@ -74,6 +74,8 @@ def main() -> int:
         catalog = tmp / "catalog.json"
         checklist = inputs / f"Checklist_{PROJ}.xlsx"
         shutil.copy2(FIX / "fixture_small.nessus", inputs / "fixture_small.nessus")
+        shared_master = tmp / "inputs" / "Master.xlsx"
+        shutil.copy2(ROOT / "Assets" / "Master.xlsx", shared_master)
 
         # ---------------------------------------------------------------- (1) builder
         p = run(str(SK / "extract_audit.py"), "--audit", FIX / "cis_v1.audit",
@@ -101,6 +103,8 @@ def main() -> int:
             fails.append("parse_nessus không tự dò checklist của dự án:\n" + std[:1200])
         if "dự án (" not in std:
             fails.append("parse_nessus không báo nguồn checklist là 'dự án':\n" + std[:1200])
+        if "dùng chung (inputs/)" not in std:
+            fails.append("parse_nessus không báo nguồn master là 'dùng chung (inputs/)':\n" + std[:1200])
 
         sd = outs / PROJ
         man_path = sd / "manifest.json"
@@ -120,6 +124,8 @@ def main() -> int:
             if not str(man.get("checklist", "")).replace("\\", "/").endswith(
                     f"inputs/{PROJ}/Checklist_{PROJ}.xlsx"):
                 fails.append(f"manifest.checklist sai: {man.get('checklist')}")
+            if not str(man.get("master", "")).replace("\\", "/").endswith("inputs/Master.xlsx"):
+                fails.append(f"manifest.master sai: {man.get('master')}")
             if len(man.get("nessus_paths") or []) != 1:
                 fails.append(f"manifest.nessus_paths sai: {man.get('nessus_paths')}")
             hosts = man.get("hosts") or []

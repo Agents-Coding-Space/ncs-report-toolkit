@@ -125,12 +125,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{'=' * 70}\n### {sysobj.name}\n{'=' * 70}")
         out_dir = (base_out / sysobj.name if args.overwrite
                    else pipeline.next_output_dir(base_out, sysobj.name))
-        # Checklist/Master: CLI > manifest cũ > inputs/<DuAn>/ > mặc định
+        # Checklist/Master: CLI > manifest cũ > inputs/<DuAn>/ > inputs/ dùng chung > mặc định
         prev = pipeline.read_manifest(out_dir)
         ck_path, ck_src = pipeline.resolve_checklist(args.checklist, args.inputs,
-                                                     sysobj.name, prev)
+                                                     sysobj.name, prev, sysobj.paths)
         ms_path, ms_src = pipeline.resolve_master(args.master, args.inputs,
-                                                  sysobj.name, prev)
+                                                  sysobj.name, prev, sysobj.paths)
         print(f"[INFO] dùng checklist: {ck_path}  ({ck_src})")
         print(f"[INFO] dùng master   : {ms_path}  ({ms_src})")
         opts = replace(opts, checklist=ck_path, master=ms_path)
