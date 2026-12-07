@@ -702,7 +702,7 @@ def _resolve_out_file(target_file: Path, out_arg: str | Path | None,
                       fn: Callable[[str], str]) -> Path:
     new_name = fn(target_file.stem) + target_file.suffix
     if out_arg is None:
-        return Path("sanitized") / new_name
+        return Path("Masked") / new_name
     out = Path(out_arg)
     if out.suffix.lower() == target_file.suffix.lower() and not out.is_dir():
         return out
@@ -719,7 +719,7 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         raise FileNotFoundError(f"Không tìm thấy nguồn: {src}")
 
     base_name = src.stem if src.is_file() else src.name
-    mpath = Path(map_path) if map_path else (Path("sanitized") / ".maps" / f"{base_name}_secret_map.json")
+    mpath = Path(map_path) if map_path else (Path("Masked") / ".maps" / f"{base_name}_secret_map.json")
     sm = SecretMap.load(mpath)
     known_ips: set[str] = {k for k, c in sm.categories.items() if c == "ip"}
 
@@ -763,7 +763,7 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         written.append(str(dst))
         out_root = dst
     else:
-        out_root = Path(out_dir) if out_dir else (Path("sanitized") / src.name)
+        out_root = Path(out_dir) if out_dir else (Path("Masked") / src.name)
         out_root.mkdir(parents=True, exist_ok=True)
         for f in files:
             dst = out_root / _rewrite_rel_path(f.relative_to(src), fn)

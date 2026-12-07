@@ -80,8 +80,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.init:
         ins, outs = pipeline.ensure_dirs(args.inputs, args.out)
+        masked = ins.parent / "Masked"
+        masked.mkdir(parents=True, exist_ok=True)
         print(f"[OK] dữ liệu vào : {ins}")
         print(f"[OK] sản phẩm ra : {outs}")
+        print(f"[OK] bản đã mask : {masked}")
         print(f"     1. tạo thư mục dự án: {ins / '<DuAn>'}")
         print("     2. bỏ file .nessus vào đó")
         print("     3. chạy: python parse_nessus.py")

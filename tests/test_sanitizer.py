@@ -290,8 +290,15 @@ def main() -> int:
         if pl.returncode != 1 or "leaked_note.txt" not in (pl.stdout or ""):
             fails.append(f"check phải exit 1 và báo leaked_note.txt, có rc={pl.returncode}\n{pl.stdout}")
 
-        # 5. Tự dò inputs/outputs/sanitized + Master 3 tầng + --system
+        # 5. Tự dò inputs/outputs/Masked + Master 3 tầng + --system + --init
         ws = tmp / "ws"
+        init_res = subprocess.run(
+            [PY, "parse_nessus.py", "--init", "--inputs", str(ws / "inputs"), "--out", str(ws / "outputs")],
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if init_res.returncode != 0 or not (ws / "Masked").is_dir():
+            fails.append(f"parse_nessus.py --init không tạo Masked/: rc={init_res.returncode}\n{init_res.stdout}")
+
         (ws / "inputs" / "ProjA").mkdir(parents=True)
         (ws / "inputs" / "EmptyDir").mkdir(parents=True)
         (ws / "inputs" / ".hidden").mkdir(parents=True)
@@ -324,14 +331,14 @@ def main() -> int:
         if sys_a != ws / "outputs" / "ProjA":
             fails.append(f"_resolve_system_target không ưu tiên outputs/: {sys_a}")
 
-        # _discover_sanitized bỏ .maps/ và tự ghép map
-        (ws / "sanitized" / ".maps").mkdir(parents=True)
-        (ws / "sanitized" / "ProjA").mkdir(parents=True)
-        (ws / "sanitized" / "ProjA" / "doc.txt").write_text("ok", encoding="utf-8")
-        (ws / "sanitized" / ".maps" / "ProjA_secret_map.json").write_text("{}", encoding="utf-8")
+        # _discover_sanitized bỏ .maps/ và tự ghép map trong Masked/
+        (ws / "Masked" / ".maps").mkdir(parents=True)
+        (ws / "Masked" / "ProjA").mkdir(parents=True)
+        (ws / "Masked" / "ProjA" / "doc.txt").write_text("ok", encoding="utf-8")
+        (ws / "Masked" / ".maps" / "ProjA_secret_map.json").write_text("{}", encoding="utf-8")
         san_items = sanitize_cli._discover_sanitized(ws)
         if len(san_items) != 1 or san_items[0][0] != "ProjA" \
-                or san_items[0][2] != ws / "sanitized" / ".maps" / "ProjA_secret_map.json":
+                or san_items[0][2] != ws / "Masked" / ".maps" / "ProjA_secret_map.json":
             fails.append(f"_discover_sanitized sai: {san_items}")
 
         # CLI `mask --system ProjA`

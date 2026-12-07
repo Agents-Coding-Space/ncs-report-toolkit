@@ -1,5 +1,5 @@
 inputs/
 outputs/
-sanitized/.maps/
+Masked/.maps/
 *secret_map*.json
 *.nessus

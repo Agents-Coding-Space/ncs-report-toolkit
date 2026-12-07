@@ -85,8 +85,8 @@ def _discover_master(target: Path, root: Path = ROOT) -> Path | None:
 
 
 def _discover_sanitized(root: Path = ROOT) -> list[tuple[str, Path, Path | None]]:
-    """Quét các bản đã mask trong sanitized/ (bỏ .maps/), tự ghép secret_map mặc định."""
-    san_dir = root / "sanitized"
+    """Quét các bản đã mask trong Masked/ (bỏ .maps/), tự ghép secret_map mặc định."""
+    san_dir = root / "Masked"
     if not san_dir.is_dir():
         return []
     maps_dir = san_dir / ".maps"
@@ -141,8 +141,8 @@ def build_parser() -> argparse.ArgumentParser:
     pm = sub.add_parser("mask", help="Ẩn danh file hoặc thư mục và sinh bảng ánh xạ bí mật.")
     pm.add_argument("target", nargs="?", help="File hoặc thư mục nguồn cần ẩn danh.")
     pm.add_argument("--system", help="Tên dự án: tự tìm trong outputs/<TenDuAn> hoặc inputs/<TenDuAn>.")
-    pm.add_argument("--out", help="Thư mục/file đích (mặc định sanitized/<ten_goc>/).")
-    pm.add_argument("--map", help="File JSON ánh xạ (mặc định sanitized/.maps/<ten_goc>_secret_map.json).")
+    pm.add_argument("--out", help="Thư mục/file đích (mặc định Masked/<ten_goc>/).")
+    pm.add_argument("--map", help="File JSON ánh xạ (mặc định Masked/.maps/<ten_goc>_secret_map.json).")
     pm.add_argument("--master", help="Đường dẫn Master.xlsx để ưu tiên seed thông tin khách hàng/tài sản.")
     pm.add_argument("--keywords", default="", help="Các từ khoá nhạy cảm phân tách bằng dấu phẩy.")
 
@@ -224,7 +224,7 @@ def _pick_mask_target(root: Path = ROOT) -> str | None:
 def _pick_sanitized_target(root: Path = ROOT) -> tuple[str, str | None] | None:
     items = _discover_sanitized(root)
     if items:
-        print("\nBản đã mask trong sanitized/:")
+        print("\nBản đã mask trong Masked/:")
         for idx, (name, _, map_path) in enumerate(items, 1):
             hint = f"map: {map_path.name}" if map_path else "chưa có map mặc định"
             print(f"  {idx}. {name} ({hint})")
@@ -238,7 +238,7 @@ def _pick_sanitized_target(root: Path = ROOT) -> tuple[str, str | None] | None:
                 return None
             tp = Path(target)
             stem = tp.name if tp.is_dir() else tp.stem
-            cand = root / "sanitized" / ".maps" / f"{stem}_secret_map.json"
+            cand = root / "Masked" / ".maps" / f"{stem}_secret_map.json"
             return target, (str(cand) if cand.is_file() else None)
         if sel.isdigit() and 1 <= int(sel) <= len(items):
             _, target_path, map_path = items[int(sel) - 1]
@@ -269,8 +269,8 @@ def _interactive_menu() -> int:
         hint = f"tự dò: {auto_master}" if auto_master else "không thấy — bỏ qua"
         master_in = _clean_input(f"File Master.xlsx bổ sung [Enter = {hint}]: ")
         master = master_in or (str(auto_master) if auto_master else None)
-        out = _clean_input("Thư mục/file xuất [Enter = mặc định sanitized/]: ") or None
-        map_file = _clean_input("File secret_map.json [Enter = mặc định sanitized/.maps/]: ") or None
+        out = _clean_input("Thư mục/file xuất [Enter = mặc định Masked/]: ") or None
+        map_file = _clean_input("File secret_map.json [Enter = mặc định Masked/.maps/]: ") or None
         keywords = input("Từ khoá nhạy cảm cách nhau bởi dấu phẩy [Enter = bỏ qua]: ").strip()
         return _run_mask(target, out, map_file, master, keywords)
     if choice == "2":

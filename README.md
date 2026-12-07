@@ -119,17 +119,19 @@ Khi `--apply`, kết quả ở `Chi tiết từng máy` được ưu tiên ghi �
 Công cụ ẩn danh 2 chiều chạy hoàn toàn offline cho `.nessus`, `.xlsx`, `.docx`, `.txt`, `.json`, `.xml`, `.audit` (bảo toàn công thức Excel, format Word, tên file và danh sách trắng `CVE`/`KB`/`CVSS`/số phiên bản):
 
 ```bash
-# 1. Ẩn danh bản sạch vào sanitized/<ten>/ + bảng map vào sanitized/.maps/
+# 1. Ẩn danh bản sạch vào Masked/<ten>/ + bảng map vào Masked/.maps/
 python sanitize.py mask inputs/<DuAn> --keywords "TenCongTy,TenDuAn,SoHD"
+# hoặc chọn nhanh theo tên dự án (ưu tiên outputs/<DuAn> rồi inputs/<DuAn>):
+python sanitize.py mask --system <DuAn>
 
 # 2. Quét xác nhận 0 rò rỉ trước khi gửi lên Web AI hoặc Agent CLI
-python sanitize.py check sanitized/<DuAn> --map sanitized/.maps/<DuAn>_secret_map.json
+python sanitize.py check Masked/<DuAn> --map Masked/.maps/<DuAn>_secret_map.json
 
 # 3. Khôi phục dữ liệu thật sau khi AI xử lý xong
-python sanitize.py restore sanitized/<DuAn> --map sanitized/.maps/<DuAn>_secret_map.json
+python sanitize.py restore Masked/<DuAn> --map Masked/.maps/<DuAn>_secret_map.json
 ```
 
-Thư mục `sanitized/.maps/` và mọi `*secret_map*.json` đã được chặn khỏi Git (`.gitignore`) và Agent CLI (`.claudeignore`, `.geminiignore`, `.cursorignore`) để bảng đối chiếu bí mật không bao giờ bị đẩy lên hoặc đọc nhầm.
+Thư mục `Masked/` và mọi `*secret_map*.json` đã được chặn khỏi Git (`.gitignore`), đồng thời `Masked/.maps/` bị chặn khỏi Agent CLI (`.claudeignore`, `.geminiignore`, `.cursorignore`) để Agent làm việc trên dữ liệu sạch trong `Masked/<DuAn>/` mà không bao giờ đọc nhầm bảng đối chiếu bí mật.
 
 ## Tuỳ chọn mở rộng (Skills & CIS Mapping)
 
