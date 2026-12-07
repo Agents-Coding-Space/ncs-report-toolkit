@@ -15,6 +15,7 @@ Hoặc dùng trực tiếp qua CLI:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -55,22 +56,31 @@ def _discover_mask_targets(root: Path = ROOT) -> list[tuple[str, str, Path]]:
 
 
 def _find_master_in(folder: Path) -> Path | None:
-    if not folder.is_dir():
-        return None
-    cands = sorted(
-        (p for p in folder.glob("Master*.xlsx")
-         if p.is_file() and not p.name.startswith("~$")),
-        key=lambda p: p.name.lower(),
-    )
-    return cands[0] if cands else None
+    """Tìm Master*.xlsx hoặc *_Master.xlsx trong `folder/` trước, rồi `folder/xlsx/`."""
+    for sub in (folder, folder / "xlsx"):
+        if not sub.is_dir():
+            continue
+        cands = sorted(
+            {p for pat in ("Master*.xlsx", "*_Master.xlsx") for p in sub.glob(pat)
+             if p.is_file() and not p.name.startswith("~$")},
+            key=lambda p: p.name.lower(),
+        )
+        if cands:
+            return cands[0]
+    return None
 
 
 def _discover_master(target: Path, root: Path = ROOT) -> Path | None:
-    """Tự dò Master*.xlsx theo thứ tự: thư mục chọn → inputs/<TênDựÁn> → inputs/."""
+    """Tự dò Master*.xlsx / *_Master.xlsx: <target>(/xlsx) → inputs/<TenDuAn>[bỏ _vN] → inputs/."""
     target_dir = target if target.is_dir() else target.parent
     project_name = target.name if target.is_dir() else target.parent.name
+    base_name = re.sub(r"_v\d+$", "", project_name)
+    candidates = [target_dir, root / "inputs" / project_name]
+    if base_name and base_name != project_name:
+        candidates.append(root / "inputs" / base_name)
+    candidates.append(root / "inputs")
     seen: set[Path] = set()
-    for folder in (target_dir, root / "inputs" / project_name, root / "inputs"):
+    for folder in candidates:
         try:
             key = folder.resolve()
         except OSError:

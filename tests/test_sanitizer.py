@@ -321,6 +321,16 @@ def main() -> int:
         m2 = sanitize_cli._discover_master(ws / "outputs" / "ProjA", ws)
         if m2 != ws / "inputs" / "ProjA" / "Master_ProjA.xlsx":
             fails.append(f"_discover_master tầng 2 sai: {m2}")
+        # Hậu tố _v2 ở outputs/ProjA_v2 → tự dò về inputs/ProjA/Master_ProjA.xlsx
+        (ws / "outputs" / "ProjA_v2" / "xlsx").mkdir(parents=True)
+        m_v2 = sanitize_cli._discover_master(ws / "outputs" / "ProjA_v2", ws)
+        if m_v2 != ws / "inputs" / "ProjA" / "Master_ProjA.xlsx":
+            fails.append(f"_discover_master bỏ hậu tố _v2 sai: {m_v2}")
+        # *_Master.xlsx trong <target>/xlsx/ thắng tầng inputs/
+        (ws / "outputs" / "ProjA_v2" / "xlsx" / "ProjA_Master.xlsx").write_text("m_xlsx", encoding="utf-8")
+        m_sub = sanitize_cli._discover_master(ws / "outputs" / "ProjA_v2", ws)
+        if m_sub != ws / "outputs" / "ProjA_v2" / "xlsx" / "ProjA_Master.xlsx":
+            fails.append(f"_discover_master <target>/xlsx/*_Master.xlsx sai: {m_sub}")
         (ws / "outputs" / "ProjA" / "Master_Out.xlsx").write_text("m_out", encoding="utf-8")
         m1 = sanitize_cli._discover_master(ws / "outputs" / "ProjA", ws)
         if m1 != ws / "outputs" / "ProjA" / "Master_Out.xlsx":
