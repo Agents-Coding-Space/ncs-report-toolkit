@@ -17,6 +17,8 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import PatternFill
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import sanitize as sanitize_cli  # noqa: E402
 PY = sys.executable
 
 
@@ -96,6 +98,7 @@ def _build_nessus(path: Path) -> None:
 def _build_docx(path: Path) -> None:
     doc = Document()
     doc.sections[0].header.paragraphs[0].text = "Tập đoàn Alpha Việt Nam - IDP-DB01 (10.151.166.40)"
+    doc.sections[0].footer.paragraphs[0].text = "Hợp đồng HD-2026/ALPHA-99 | Liên hệ: secops@idp.gov.vn"
 
     # Cố tình chia 1 IP và hostname qua nhiều w:r run với định dạng in đậm/nghiêng khác nhau
     p = doc.add_paragraph()
@@ -208,13 +211,15 @@ def main() -> int:
         else:
             dm = Document(str(doc_masked))
             all_doc_txt = "\n".join(
-                [dm.sections[0].header.paragraphs[0].text]
+                [dm.sections[0].header.paragraphs[0].text,
+                 dm.sections[0].footer.paragraphs[0].text]
                 + [pa.text for pa in dm.paragraphs]
                 + [c.text for tbl in dm.tables for r in tbl.rows for c in r.cells]
             )
-            for secret in ("Tập đoàn Alpha Việt Nam", "IDP-DB01", "10.151.166.40"):
+            for secret in ("Tập đoàn Alpha Việt Nam", "IDP-DB01", "10.151.166.40",
+                           "HD-2026/ALPHA-99", "secops@idp.gov.vn"):
                 if secret in all_doc_txt:
-                    fails.append(f"DOCX sau mask vẫn còn '{secret}' (kể cả split run/header/table)")
+                    fails.append(f"DOCX sau mask vẫn còn '{secret}' (kể cả split run/header/footer/table)")
             for keep in ("CVE-2026-100201", "Edge 151.0.4129.86", "18.6.4.2",
                          "https://www.first.org/cvss/v3.1/specification-document", "KB5122882"):
                 if keep not in all_doc_txt:
@@ -262,6 +267,9 @@ def main() -> int:
             dr = Document(str(doc_res))
             if "10.151.166.40" not in dr.sections[0].header.paragraphs[0].text:
                 fails.append("restore DOCX thiếu IP ở header")
+            if "HD-2026/ALPHA-99" not in dr.sections[0].footer.paragraphs[0].text \
+                    or "secops@idp.gov.vn" not in dr.sections[0].footer.paragraphs[0].text:
+                fails.append("restore DOCX sai footer")
             if not any("10.151.166.40" in p.text and "IDP-DB01" in p.text for p in dr.paragraphs):
                 fails.append("restore DOCX không khôi phục đầy đủ chuỗi split-run")
             if dr.tables[0].rows[0].cells[1].text.strip() != "Tập đoàn Alpha Việt Nam":
@@ -281,6 +289,68 @@ def main() -> int:
         pl = run_cli("check", str(masked), "--map", str(smap))
         if pl.returncode != 1 or "leaked_note.txt" not in (pl.stdout or ""):
             fails.append(f"check phải exit 1 và báo leaked_note.txt, có rc={pl.returncode}\n{pl.stdout}")
+
+        # 5. Tự dò inputs/outputs/sanitized + Master 3 tầng + --system
+        ws = tmp / "ws"
+        (ws / "inputs" / "ProjA").mkdir(parents=True)
+        (ws / "inputs" / "EmptyDir").mkdir(parents=True)
+        (ws / "inputs" / ".hidden").mkdir(parents=True)
+        (ws / "outputs" / "ProjA").mkdir(parents=True)
+        (ws / "outputs" / "ProjB").mkdir(parents=True)
+        (ws / "inputs" / "ProjA" / "a.nessus").write_text("x", encoding="utf-8")
+        (ws / "outputs" / "ProjA" / "o.txt").write_text("10.151.166.40\n", encoding="utf-8")
+        (ws / "outputs" / "ProjB" / "b.txt").write_text("y", encoding="utf-8")
+        (ws / "inputs" / "Master.xlsx").write_text("m_root", encoding="utf-8")
+
+        targets = [(s, n) for s, n, _ in sanitize_cli._discover_mask_targets(ws)]
+        if targets != [("inputs", "ProjA"), ("outputs", "ProjA"), ("outputs", "ProjB")]:
+            fails.append(f"_discover_mask_targets sai (không bỏ rỗng/ẩn): {targets}")
+
+        # Master tier 3 (inputs/Master.xlsx) -> tier 2 (inputs/ProjA/Master*.xlsx) -> tier 1 (target/Master*.xlsx)
+        m3 = sanitize_cli._discover_master(ws / "outputs" / "ProjA", ws)
+        if m3 != ws / "inputs" / "Master.xlsx":
+            fails.append(f"_discover_master tầng 3 sai: {m3}")
+        (ws / "inputs" / "ProjA" / "Master_ProjA.xlsx").write_text("m_in", encoding="utf-8")
+        m2 = sanitize_cli._discover_master(ws / "outputs" / "ProjA", ws)
+        if m2 != ws / "inputs" / "ProjA" / "Master_ProjA.xlsx":
+            fails.append(f"_discover_master tầng 2 sai: {m2}")
+        (ws / "outputs" / "ProjA" / "Master_Out.xlsx").write_text("m_out", encoding="utf-8")
+        m1 = sanitize_cli._discover_master(ws / "outputs" / "ProjA", ws)
+        if m1 != ws / "outputs" / "ProjA" / "Master_Out.xlsx":
+            fails.append(f"_discover_master tầng 1 sai: {m1}")
+
+        # --system ưu tiên outputs/<TenDuAn> trước inputs/<TenDuAn>
+        sys_a = sanitize_cli._resolve_system_target("ProjA", ws)
+        if sys_a != ws / "outputs" / "ProjA":
+            fails.append(f"_resolve_system_target không ưu tiên outputs/: {sys_a}")
+
+        # _discover_sanitized bỏ .maps/ và tự ghép map
+        (ws / "sanitized" / ".maps").mkdir(parents=True)
+        (ws / "sanitized" / "ProjA").mkdir(parents=True)
+        (ws / "sanitized" / "ProjA" / "doc.txt").write_text("ok", encoding="utf-8")
+        (ws / "sanitized" / ".maps" / "ProjA_secret_map.json").write_text("{}", encoding="utf-8")
+        san_items = sanitize_cli._discover_sanitized(ws)
+        if len(san_items) != 1 or san_items[0][0] != "ProjA" \
+                or san_items[0][2] != ws / "sanitized" / ".maps" / "ProjA_secret_map.json":
+            fails.append(f"_discover_sanitized sai: {san_items}")
+
+        # CLI `mask --system ProjA`
+        orig_root = sanitize_cli.ROOT
+        try:
+            sanitize_cli.ROOT = ws
+            (ws / "outputs" / "ProjA" / "Master_Out.xlsx").unlink()
+            (ws / "inputs" / "ProjA" / "Master_ProjA.xlsx").unlink()
+            (ws / "inputs" / "Master.xlsx").unlink()
+            sys_out = tmp / "sys_masked"
+            sys_map = tmp / "sys_map.json"
+            rc_sys = sanitize_cli.main([
+                "mask", "--system", "ProjA", "--out", str(sys_out), "--map", str(sys_map),
+            ])
+            if rc_sys != 0 or not (sys_out / "o.txt").is_file() \
+                    or "10.151.166.40" in (sys_out / "o.txt").read_text(encoding="utf-8"):
+                fails.append(f"mask --system thất bại rc={rc_sys}")
+        finally:
+            sanitize_cli.ROOT = orig_root
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
