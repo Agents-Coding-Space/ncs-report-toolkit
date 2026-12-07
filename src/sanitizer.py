@@ -374,16 +374,17 @@ def _replace_excel_formula(formula: str, fn: Callable[[str], str]) -> str:
 def _iter_docx_runs_groups(doc: Document):
     """Duyệt mọi nhóm `<w:r>` text liên tiếp cùng parent XML trong DOCX."""
     roots = [doc.element.body]
-    for sec in doc.sections:
-        for hf in (sec.header, sec.footer, sec.first_page_header, sec.first_page_footer,
-                   sec.even_page_header, sec.even_page_footer):
-            if hf is None or hf.is_linked_to_previous:
-                continue
+    seen_roots = {doc.element.body}
+    for rel in doc.part.rels.values():
+        if getattr(rel, "is_external", False):
+            continue
+        if "header" in rel.reltype or "footer" in rel.reltype:
             try:
-                part_el = hf.part.element
+                part_el = rel.target_part.element
             except Exception:
                 continue
-            if part_el is not None:
+            if part_el is not None and part_el not in seen_roots:
+                seen_roots.add(part_el)
                 roots.append(part_el)
 
     p_tag = f"{{{_W_NS}}}p"
@@ -395,9 +396,9 @@ def _iter_docx_runs_groups(doc: Document):
     seen_p = set()
     for root in roots:
         for p_el in root.iter(p_tag):
-            if id(p_el) in seen_p:
+            if p_el in seen_p:
                 continue
-            seen_p.add(id(p_el))
+            seen_p.add(p_el)
             containers = [p_el]
             containers.extend(p_el.findall(hl_tag))
             for container in containers:
