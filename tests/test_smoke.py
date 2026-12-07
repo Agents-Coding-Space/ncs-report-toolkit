@@ -140,28 +140,35 @@ def main() -> int:
                     grp_last = r
                     codes.add(str(wsg.cell(r, 2).value))
             hdr = [wsg.cell(6, c).value for c in range(1, wsg.max_column + 1)]
-            for need_h in ("Mức độ (Nessus)", "Mức độ (báo cáo)", "Điểm CVSS sau review",
-                           "Khả năng khai thác thực tế", "Rủi ro thực tế sau review",
-                           "Mức độ sau review", "Ưu tiên khắc phục", "Ảnh hưởng"):
+            if len(hdr) != 22:
+                fails.append(f"sheet nhóm phải có đúng 22 cột (A..V), có {len(hdr)}")
+            for rm_h in ("Mức độ (báo cáo)", "Plugin tiêu biểu", "Rủi ro thực tế sau review"):
+                if rm_h in hdr:
+                    fails.append(f"sheet nhóm vẫn còn cột thừa '{rm_h}'")
+            for need_h in ("Mức độ (Nessus)", "Điểm CVSS sau review",
+                           "Khả năng khai thác thực tế", "Mức độ sau review",
+                           "Ưu tiên khắc phục", "Ảnh hưởng"):
                 if need_h not in hdr:
-                    fails.append(f"sheet nhóm thiếu cột mới '{need_h}'")
+                    fails.append(f"sheet nhóm thiếu cột '{need_h}'")
             if not wsg.protection.sheet:
                 fails.append("sheet nhóm chưa protect")
-            if wsg.cell(7, 25).protection.locked:
-                fails.append("cột 'Ảnh hưởng' phải được mở khoá")
-            if wsg.cell(7, 3).protection.locked:
-                fails.append("cột 'Mức độ' (C) phải mở khoá để chọn dropdown")
-            if wsg.cell(7, 4).protection.locked:
-                fails.append("cột 'Mức độ (báo cáo)' (D) phải mở khoá")
-            if not any("C7" in str(dv.sqref) for dv in wsg.data_validations.dataValidation):
-                fails.append("sheet nhóm thiếu dropdown mức độ ở C7:D")
+            if wsg.cell(7, 22).protection.locked:
+                fails.append("cột 'Ảnh hưởng' (V) phải được mở khoá")
+            if not wsg.cell(7, 3).protection.locked:
+                fails.append("cột 'Mức độ (Nessus)' (C) phải khoá (tĩnh)")
+            for fcol in (18, 19, 20, 21):
+                fval = str(wsg.cell(7, fcol).value or "")
+                if not fval.startswith("="):
+                    fails.append(f"sheet nhóm cột {get_column_letter(fcol)} phải là công thức")
+                if any(err in fval for err in ("#REF!", "#NAME?", "#VALUE!")):
+                    fails.append(f"sheet nhóm cột {get_column_letter(fcol)} lỗi công thức: {fval}")
             if len(wsg.conditional_formatting) < 2:
-                fails.append("sheet nhóm thiếu conditional formatting cho C/D/V/W")
+                fails.append("sheet nhóm thiếu conditional formatting cho C/T")
             tall = [r for r in range(7, wsg.max_row + 1)
                     if (wsg.row_dimensions[r].height or 0) > 50]
             if tall:
                 fails.append(f"sheet nhóm còn dòng cao > 50pt: {tall[:5]}")
-            if "$2000" in str(wsg.cell(7, 20).value or ""):
+            if "$2000" in str(wsg.cell(7, 18).value or ""):
                 fails.append("công thức nhóm còn chặn cứng dòng 2000")
         codes_by_host[vp.parent.name] = codes
 
@@ -172,10 +179,10 @@ def main() -> int:
                 fails.append("Sheet1 còn COUNTIFS wildcard (đếm sai IP .1 vs .10)")
             if "SUMPRODUCT" not in f7.upper() or "SEARCH" not in f7.upper():
                 fails.append("Sheet1 phải đếm theo nguyên token IP (SUMPRODUCT+SEARCH)")
-            if "'Tổng hợp theo nhóm'!$W$" not in f7:
-                fails.append("Sheet1 phải đếm theo cột W (Mức độ tính lại)")
-            if f"$G${grp_last}" not in f7:
-                fails.append(f"Sheet1 phải dừng đúng dòng nhóm cuối ({grp_last})")
+            if "'Tổng hợp theo nhóm'!$T$" not in f7:
+                fails.append("Sheet1 phải đếm theo cột T (Mức độ sau review)")
+            if f"$F${grp_last}" not in f7:
+                fails.append(f"Sheet1 phải trỏ IP cột F và dừng đúng dòng nhóm cuối ({grp_last})")
             for r_info in range(7, ws.max_row + 1):
                 if ws.cell(r_info, 2).value and str(ws.cell(r_info, 12).value or "").strip():
                     fails.append(f"VA/Thông tin chung dòng {r_info} cột Ghi chú phải trống mặc định")
@@ -183,38 +190,44 @@ def main() -> int:
         if "Chi tiết lỗ hổng" in wb.sheetnames:
             ws = wb["Chi tiết lỗ hổng"]
             det_hdr = [ws.cell(6, c).value for c in range(1, ws.max_column + 1)]
-            for need_h in ("Khả năng khai thác (gốc)", "Điểm CVSS sau review",
-                           "Mức CVSS sau review", "Khả năng khai thác thực tế",
-                           "Rủi ro thực tế sau review", "Mức độ sau review", "Ưu tiên khắc phục"):
-                if need_h not in det_hdr:
-                    fails.append(f"sheet chi tiết thiếu cột mới '{need_h}'")
-            if len(ws.data_validations.dataValidation) != 15:
-                fails.append(f"cần 15 dropdown, có {len(ws.data_validations.dataValidation)}")
-            if len(ws.conditional_formatting) < 6:
-                fails.append("sheet chi tiết thiếu conditional formatting K/O/P/AE/AG/AH")
+            if len(det_hdr) != 41:
+                fails.append(f"sheet chi tiết phải có 30 hiển thị + 11 helper = 41 cột, có {len(det_hdr)}")
+            for rm_h in ("Khả năng khai thác (gốc)", "Rủi ro thực tế", "Mức độ (báo cáo)",
+                         "Ưu tiên", "Rủi ro thực tế sau review"):
+                if rm_h in det_hdr[:30]:
+                    fails.append(f"sheet chi tiết vẫn còn cột thừa '{rm_h}'")
+            for need_h in ("Mức CVSS", "Điểm CVSS sau review", "Mức CVSS sau review",
+                           "Khả năng khai thác thực tế", "Mức độ sau review", "Ưu tiên khắc phục"):
+                if need_h not in det_hdr[:30]:
+                    fails.append(f"sheet chi tiết thiếu cột '{need_h}'")
+            if len(ws.data_validations.dataValidation) < 11:
+                fails.append(f"cần ít nhất 11 dropdown, có {len(ws.data_validations.dataValidation)}")
+            if len(ws.conditional_formatting) < 3:
+                fails.append("sheet chi tiết thiếu conditional formatting K/AA/AC")
             tall = [r for r in range(7, ws.max_row + 1)
                     if (ws.row_dimensions[r].height or 0) > 50]
             if tall:
                 fails.append(f"sheet chi tiết còn dòng cao > 50pt: {tall[:5]}")
-            for col in (36, 45):
+            for col in (31, 40, 41):
                 if not ws.column_dimensions[get_column_letter(col)].hidden:
                     fails.append(f"cột helper {col} phải ẩn")
-            if not str(ws.cell(7, 30).value or "").startswith("="):
-                fails.append("cột AD sheet chi tiết phải là công thức")
-            if not str(ws.cell(7, 44).value or "").startswith("="):
-                fails.append("cột AR (helper score) phải là công thức")
+            for col in (26, 27, 29, 30, 39):
+                fval = str(ws.cell(7, col).value or "")
+                if not fval.startswith("="):
+                    fails.append(f"sheet chi tiết cột {get_column_letter(col)} phải là công thức")
+                if any(err in fval for err in ("#REF!", "#NAME?", "#VALUE!")):
+                    fails.append(f"sheet chi tiết cột {get_column_letter(col)} lỗi công thức: {fval}")
             for col, want_locked, label in ((4, False, "D (Loại xử lý)"),
                                             (11, False, "K (Mức CVSS)"),
-                                            (14, False, "N (Exposure)"),
-                                            (15, False, "O (Rủi ro thực tế)"),
-                                            (22, False, "V (AV)"), (29, False, "AC (A)"),
-                                            (30, True, "AD (Điểm CVSS)"),
-                                            (31, True, "AE (Mức CVSS)"),
-                                            (32, False, "AF (Exposure)")):
+                                            (18, False, "R (AV)"), (25, False, "Y (A)"),
+                                            (26, True, "Z (Điểm CVSS sau review)"),
+                                            (27, True, "AA (Mức CVSS sau review)"),
+                                            (28, False, "AB (Khả năng khai thác thực tế)"),
+                                            (30, True, "AD (Ưu tiên khắc phục)")):
                 got = ws.cell(7, col).protection.locked
                 if got != want_locked:
                     fails.append(f"cột {label}: locked={got}, cần {want_locked}")
-            f_impact = str(ws.cell(7, 41).value or "")
+            f_impact = str(ws.cell(7, 36).value or "")
             if "0.9731" not in f_impact:
                 fails.append("công thức Impact chưa theo CVSS v3.1 (thiếu 0.9731)")
             if 'SEARCH("CVSS:3.0"' not in f_impact:
@@ -876,7 +889,6 @@ def main() -> int:
                 "Mức độ (Nessus)": "Mức độ",
                 "Điểm CVSS sau review": "Điểm CVSS TB (tính lại)",
                 "Khả năng khai thác thực tế": "Exposure (tổng hợp)",
-                "Rủi ro thực tế sau review": "Rủi ro thực tế (tính lại)",
                 "Mức độ sau review": "Mức độ (tính lại)",
                 "Ưu tiên khắc phục": "Ưu tiên (tính lại)",
             }
@@ -885,11 +897,9 @@ def main() -> int:
                     cell.value = old_grp[cell.value]
             lws3 = lwb["Chi tiết lỗ hổng"]
             old_det = {
-                "Khả năng khai thác (gốc)": "Exposure",
                 "Điểm CVSS sau review": "Điểm CVSS (tính lại)",
                 "Mức CVSS sau review": "Mức CVSS (tính lại)",
                 "Khả năng khai thác thực tế": "Exposure (tính lại)",
-                "Rủi ro thực tế sau review": "Rủi ro thực tế (tính lại)",
                 "Mức độ sau review": "Mức độ (báo cáo) tính lại",
                 "Ưu tiên khắc phục": "Ưu tiên (tính lại)",
             }

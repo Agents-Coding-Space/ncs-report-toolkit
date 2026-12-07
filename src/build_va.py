@@ -1,15 +1,14 @@
 """Xuất file <project>_VA.xlsx — 4 sheet, công thức CVSS v3.1 thuần (không VBA).
 
 Sheet 1  Thông tin chung            — trạng thái quét từng máy
-Sheet 2  Tổng hợp theo nhóm         — 1 dòng / nhóm (MC-xx); cột cuối = Ảnh hưởng (nhập tay)
-Sheet 3  Chi tiết lỗ hổng           — 1 dòng / (host, plugin) + 15 dropdown + công thức
-Sheet 4  _CVSS (hiển thị, khoá) — bảng tra hệ số / ma trận / hướng dẫn Vector CVSS v3.1
+Sheet 2  Tổng hợp theo nhóm         — 1 dòng / nhóm (MC-xx); R..U công thức, V = Ảnh hưởng
+Sheet 3  Chi tiết lỗ hổng           — 1 dòng / (host, plugin) + 11 dropdown + công thức Z..AD
+Sheet 4  _CVSS (hiển thị, khoá)     — bảng tra hệ số / ma trận / hướng dẫn Vector CVSS v3.1
 
 Tuỳ chọn (config `va.extra_sheets = true`): thêm "Dữ liệu gốc Nessus" + "Đối soát dữ liệu".
 
-Mọi cột công thức đều khoá khi bật `va.protect`; chỉ các cột nhập liệu (D, K, N, O,
-V..AC, AF) và cột "Ảnh hưởng" của sheet nhóm được mở khoá; P/Q chỉ mở cho dòng
-thiếu CVSS (nhập tay).
+Mọi cột công thức đều khoá khi bật `va.protect`; chỉ các cột nhập liệu (D, K, R..Y, AB)
+và cột "Ảnh hưởng" (V) của sheet nhóm được mở khoá; AC chỉ mở cho dòng thiếu CVSS.
 """
 from __future__ import annotations
 
@@ -32,54 +31,47 @@ INFO_HDR = ["STT", "Tên máy", "Địa chỉ IP", "Hệ điều hành", "Trạn
 INFO_W = {"A": 5, "B": 32, "C": 16, "D": 46, "E": 20, "F": 18,
           "G": 11, "H": 9, "I": 11, "J": 8, "K": 15, "L": 44}
 
-GROUP_HDR = ["STT", "Mã nhóm", "Mức độ (Nessus)", "Mức độ (báo cáo)", "Nguyên nhân gốc",
+GROUP_HDR = ["STT", "Mã nhóm", "Mức độ (Nessus)", "Nguyên nhân gốc",
              "Số host ảnh hưởng", "Host ảnh hưởng (IP)", "Số lỗ hổng",
              "Số điểm phát hiện", "CVSS cao nhất", "CVE", "KB / Advisory",
              "Hệ điều hành / Thiết bị", "Tên lỗ hổng tiêu biểu",
              "Cổng / Dịch vụ ảnh hưởng", "Khuyến nghị khắc phục",
-             "Plugin tiêu biểu", "Scan nguồn", "Ngày quét",
+             "Scan nguồn", "Ngày quét",
              "Điểm CVSS sau review", "Khả năng khai thác thực tế",
-             "Rủi ro thực tế sau review", "Mức độ sau review",
-             "Ưu tiên khắc phục", "Ảnh hưởng"]
-GROUP_W = {"A": 5, "B": 10, "C": 12, "D": 13, "E": 34, "F": 9, "G": 30, "H": 8,
-           "I": 10, "J": 8, "K": 34, "L": 22, "M": 30, "N": 34, "O": 22, "P": 56,
-           "Q": 34, "R": 20, "S": 12, "T": 11, "U": 15, "V": 13, "W": 13,
-           "X": 9, "Y": 48}
+             "Mức độ sau review", "Ưu tiên khắc phục", "Ảnh hưởng"]
+GROUP_W = {"A": 5, "B": 10, "C": 13, "D": 34, "E": 9, "F": 30, "G": 8,
+           "H": 10, "I": 8, "J": 34, "K": 22, "L": 30, "M": 34, "N": 22, "O": 56,
+           "P": 20, "Q": 12, "R": 11, "S": 15, "T": 13, "U": 9, "V": 48}
 
 DETAIL_HDR = ["STT", "Mã nhóm", "Nguyên nhân gốc", "Loại xử lý", "Hostname", "IP",
               "Plugin ID", "Tên plugin", "Family", "Cổng/Dịch vụ", "Mức CVSS",
-              "CVSS", "Vector", "Khả năng khai thác (gốc)", "Rủi ro thực tế",
-              "Mức độ (báo cáo)", "Ưu tiên", "CVE", "KB", "Khuyến nghị", "Ghi chú",
+              "CVSS", "Vector", "CVE", "KB", "Khuyến nghị", "Ghi chú",
               "AV", "AC", "PR", "UI", "S", "C", "I", "A",
               "Điểm CVSS sau review", "Mức CVSS sau review",
-              "Khả năng khai thác thực tế", "Rủi ro thực tế sau review",
-              "Mức độ sau review", "Ưu tiên khắc phục"]
+              "Khả năng khai thác thực tế", "Mức độ sau review", "Ưu tiên khắc phục"]
 DETAIL_W = {"A": 5, "B": 9, "C": 30, "D": 16, "E": 22, "F": 15, "G": 9, "H": 46,
-            "I": 22, "J": 18, "K": 12, "L": 7, "M": 34, "N": 11, "O": 13, "P": 14,
-            "Q": 7, "R": 30, "S": 20, "T": 50, "U": 26,
-            "V": 6, "W": 6, "X": 6, "Y": 6, "Z": 6, "AA": 6, "AB": 6, "AC": 6,
-            "AD": 11, "AE": 12, "AF": 13, "AG": 13, "AH": 14, "AI": 9}
+            "I": 22, "J": 18, "K": 12, "L": 7, "M": 34, "N": 30, "O": 20, "P": 50,
+            "Q": 26, "R": 6, "S": 6, "T": 6, "U": 6, "V": 6, "W": 6, "X": 6,
+            "Y": 6, "Z": 11, "AA": 12, "AB": 15, "AC": 13, "AD": 9}
 HELPER_HDR = ["wAV", "wAC", "wPR", "wUI", "ISC", "Impact", "Exploitability",
               "Base", "Score", "ExpRank", "LvlRank"]
 
-VEC_COLS = {22: "AV", 23: "AC", 24: "PR", 25: "UI", 26: "S", 27: "C", 28: "I", 29: "A"}
+VEC_COLS = {18: "AV", 19: "AC", 20: "PR", 21: "UI", 22: "S", 23: "C", 24: "I", 25: "A"}
 EXP_ORDER = {"Cao": 0, "Trung bình": 1, "Thấp": 2, "": 9}
 _LVL_ORDER = {theme.SEV_CRIT: 0, theme.SEV_HIGH: 1, theme.SEV_MED: 2,
               theme.SEV_LOW: 3, theme.SEV_INFO: 4}
 _EXP_ORDER = EXP_ORDER
-HELPER_FIRST = 36
-DETAIL_LAST_COL = HELPER_FIRST + len(HELPER_HDR) - 1      # 45
+HELPER_FIRST = 31
+DETAIL_LAST_COL = HELPER_FIRST + len(HELPER_HDR) - 1      # 41
 
 MANUAL_TAG = "⚠ nhập tay"              # dòng thiếu CVSS — người dùng tự chọn
-GROUP_TEXT_COLS = {5, 7, 11, 12, 13, 14, 15, 16, 17, 18, 25}
-DETAIL_TEXT_COLS = {3, 5, 8, 9, 10, 13, 18, 19, 20, 21}
+GROUP_TEXT_COLS = {4, 6, 10, 11, 12, 13, 14, 15, 16, 22}
+DETAIL_TEXT_COLS = {3, 5, 8, 9, 10, 13, 14, 15, 16, 17}
 
 # Vùng người dùng được sửa (mở khoá khi protect)
-# AD (Điểm CVSS) và AE (Mức CVSS) là CÔNG THỨC → phải khoá, không nằm trong vùng mở.
-# P/Q chỉ mở cho từng dòng thiếu CVSS (xem _sheet_detail).
-EDIT_DETAIL = ("D7:D{R}", "K7:K{R}", "N7:N{R}", "O7:O{R}",
-               "V7:AC{R}", "AF7:AF{R}")
-EDIT_GROUP = ("C7:D{R}", "Y7:Y{R}")      # mức độ (review) + Ảnh hưởng
+# Z, AA, AC, AD là CÔNG THỨC → khoá (AC chỉ mở cho từng dòng thiếu CVSS trong _sheet_detail).
+EDIT_DETAIL = ("D7:D{R}", "K7:K{R}", "R7:Y{R}", "AB7:AB{R}")
+EDIT_GROUP = ("V7:V{R}",)                  # cột Ảnh hưởng
 
 RAW_HDR = ["Plugin Name", "Plugin ID", "Severity", "Risk Factor", "Family", "Type",
            "Version", "Published Date", "Modified Date", "VPR", "EPSS",
@@ -104,11 +96,6 @@ RAW_W = {"A": 44, "B": 10, "C": 11, "D": 11, "E": 22, "F": 12, "G": 9,
 def _sev_values() -> list[str]:
     """5 mức độ chuẩn (config) + nhãn cảnh báo cho dòng thiếu CVSS."""
     return sev_levels() + [MANUAL_TAG]
-
-
-def _prio_values() -> list[str]:
-    """P1..P4/Theo dõi suy ra từ bảng ánh xạ mức độ → ưu tiên trong config."""
-    return list(dict.fromkeys(risk.PRIO[s] for s in sev_levels() if s in risk.PRIO))
 
 
 def _sev_fill(cell, sev: str) -> None:
@@ -231,8 +218,8 @@ GRP_SHEET = "Tổng hợp theo nhóm"
 def _sheet_info(ws, project, date, hosts, note, rows=(), last_group=0):
     """Số liệu là công thức SUMPRODUCT/SEARCH trỏ sang sheet nhóm → tự nhảy.
 
-    Đếm theo NGUYÊN TOKEN IP (không dùng wildcard) và theo cột `W` (Mức độ tính
-    lại) để khớp với mục 4.1 và tự cập nhật khi người dùng đổi dropdown.
+    Đếm theo NGUYÊN TOKEN IP (không dùng wildcard) và theo cột `T` (Mức độ sau
+    review) để khớp với mục 4.1 và tự cập nhật khi người dùng đổi dropdown.
     """
     set_widths(ws, INFO_W)
     widths = {i: INFO_W[k] for i, k in enumerate(INFO_W, 1)}
@@ -287,17 +274,17 @@ def _sheet_info(ws, project, date, hosts, note, rows=(), last_group=0):
 def _sheet_groups(ws, project, date, groups, note, last_detail=0):
     set_widths(ws, GROUP_W)
     widths = {i: GROUP_W[k] for i, k in enumerate(GROUP_W, 1)}
-    title_block(ws, "Y", "BÁO CÁO TỔNG HỢP LỖ HỔNG BẢO MẬT (VA)", project, date, note)
+    title_block(ws, "V", "BÁO CÁO TỔNG HỢP LỖ HỔNG BẢO MẬT (VA)", project, date, note)
     header_row(ws, 6, GROUP_HDR, widths=widths)
 
     r = 7
     for i, g in enumerate(groups, 1):
-        vals = [i, g["code"], g["severity"], g.get("report_level", g["severity"]),
-                g["title"], g["n_hosts"], ", ".join(g["hosts"]),
+        vals = [i, g["code"], g["severity"], g["title"],
+                g["n_hosts"], ", ".join(g["hosts"]),
                 g["n_vulns"], g["n_instances"],
                 round(g["cvss_max"], 1) if g["cvss_max"] else "—",
                 g["cves"], g["mskb"], g["os_list"], g["plugin_names"],
-                f"{g['ports']}\n{g['svcs']}", g["solutions"], g["plugin_names"],
+                f"{g['ports']}\n{g['svcs']}", g["solutions"],
                 g["scans"], g["dates"]]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, clip(v))
@@ -305,40 +292,29 @@ def _sheet_groups(ws, project, date, groups, note, last_detail=0):
             cell.border = BORDER
             cell.alignment = (AL("left", "top") if c in GROUP_TEXT_COLS
                               else AL("center", "center"))
-        # cột 20..24: công thức Excel thuần (tự nhảy khi đổi dropdown ở sheet chi tiết)
+        # cột 18..21 (R..U): công thức Excel thuần (tự nhảy khi đổi dropdown ở sheet chi tiết)
         for col, formula in cvss_excel.group_formulas(r, last_detail).items():
             cell = ws.cell(r, col, formula)
             cell.font = F(10, True)
             cell.border = BORDER
             cell.alignment = AL("center", "center")
-        # cột 25: Ảnh hưởng — người dùng nhập, script KHÔNG tự điền
-        cell = ws.cell(r, 25, None)
+        # cột 22 (V): Ảnh hưởng — người dùng nhập, script KHÔNG tự điền
+        cell = ws.cell(r, 22, None)
         cell.font = F(10)
         cell.border = BORDER
         cell.alignment = AL("left", "top")
 
         zebra(ws, r, len(GROUP_HDR))
         _sev_fill(ws.cell(r, 3), g["severity"])
-        # mức đã review: thiếu CVSS → cảnh báo nhập tay; thiếu Exposure → để trống + vàng
-        rep = g.get("report_level", "")
-        if rep:
-            _sev_fill(ws.cell(r, 4), rep)
-        elif all(m.get("manual") for m in g["members"]):
-            ws.cell(r, 4, MANUAL_TAG)
-            ws.cell(r, 4).fill = P(YELLOW)
-            ws.cell(r, 4).font = F(10, True, "FF9C0006")
-        else:
-            ws.cell(r, 4).fill = P(YELLOW)
-        ws.cell(r, 25).fill = P(YELLOW)
+        ws.cell(r, 22).fill = P(YELLOW)
         autoheight_all(ws, r, widths, len(GROUP_HDR), cap=ROW_CAP)
         r += 1
 
     last = max(7, r - 1)
     if r > 7:
-        add_dropdown(ws, f"C7:D{last}", _sev_values(), title="Mức độ")
-        cf_level(ws, f"C7:D{last}", size=10)
-        cf_level(ws, f"V7:W{last}", size=10)
-    page(ws, "Y", last, 6, "A7")
+        cf_level(ws, f"C7:C{last}", size=10)
+        cf_level(ws, f"T7:T{last}", size=10)
+    page(ws, "V", last, 6, "A7")
 
 
 # ---------------------------------------------------------------- sheet 3
@@ -350,11 +326,10 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
         for m in g["members"]:
             code_of[id(m)] = (g["code"], g["title"], g["action"])
 
-    title_block(ws, "AI", "CHI TIẾT LỖ HỔNG THEO TỪNG MÁY CHỦ (VA)", project, date,
-                f"1 dòng = 1 cặp (máy chủ, plugin). Các cột D, K, N, O, P, Q là dropdown "
-                f"(loại xử lý / mức độ / khả năng khai thác / ưu tiên); 8 cột V..AC là metric CVSS "
-                f"v{cvss.VERSION} (dropdown); cột AF là Khả năng khai thác thực tế (dropdown) — đổi giá trị, "
-                f"các cột AD..AI tự tính lại bằng công thức Excel, không cần chạy script.")
+    title_block(ws, "AD", "CHI TIẾT LỖ HỔNG THEO TỪNG MÁY CHỦ (VA)", project, date,
+                f"1 dòng = 1 cặp (máy chủ, plugin). D (Loại xử lý), K (Mức CVSS), "
+                f"R..Y (8 metric CVSS v{cvss.VERSION}) và AB (Khả năng khai thác thực tế) "
+                f"là dropdown — đổi giá trị, Z..AD và sheet 'Tổng hợp theo nhóm' tự tính lại.")
     header_row(ws, 6, DETAIL_HDR, widths=widths)
     for i, h in enumerate(HELPER_HDR, HELPER_FIRST):
         c = ws.cell(6, i, h)
@@ -379,18 +354,16 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
                 f"{port}\n{svc}" if svc else port, sev,
                 round(m.get("cvss3") or m.get("cvss2") or 0, 1) or "—",
                 m.get("cvss3_vector") or m.get("cvss2_vector") or "—",
-                m.get("exposure", "—"), m.get("risk_actual", "—"),
-                m.get("report_level", "—"), m.get("priority", "—"),
                 ", ".join((m.get("cves") or [])[:8]) or "—",
                 ", ".join((m.get("mskb") or [])[:8]) or "—",
                 m.get("solution") or "—",
-                ("Thiếu CVSS — cần chọn tay Mức độ" if m.get("manual")
+                ("Thiếu CVSS — cần chọn tay Mức độ sau review" if m.get("manual")
                  else ("Chưa có vùng mạng — cần chọn Khả năng khai thác thực tế"
                        if not (re.get("exposure") or "").strip() else "")),
                 parts.get("AV", ""), parts.get("AC", ""), parts.get("PR", ""),
                 parts.get("UI", ""), parts.get("S", ""), parts.get("C", ""),
                 parts.get("I", ""), parts.get("A", ""),
-                # AD/AE để trống (công thức ghi đè); AF (32): Exposure khởi tạo
+                # Z/AA (26/27) để trống (công thức ghi đè); AB (28): Exposure khởi tạo
                 None, None, re.get("exposure") or ""]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, clip(v))
@@ -400,37 +373,34 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
                               else AL("center", "center"))
         for col, formula in cvss_excel.detail_formulas(r).items():
             cell = ws.cell(r, col, formula)
-            cell.font = F(9, True if col <= 35 else False)
+            cell.font = F(9, True if col <= 30 else False)
             cell.border = BORDER
             cell.alignment = AL("center", "center")
         zebra(ws, r, len(DETAIL_HDR))
         _sev_fill(ws.cell(r, 11), sev)
-        _sev_fill(ws.cell(r, 15), m.get("risk_actual", ""))
-        _sev_fill(ws.cell(r, 16), m.get("report_level", ""))
         if m.get("manual"):
-            ws.cell(r, 16).fill = P(YELLOW)
-            ws.cell(r, 16).font = F(9, True, "FF9C0006")
-            # dòng thiếu CVSS → mở khoá P/Q để người dùng tự chọn mức độ / ưu tiên
-            for col in (16, 17):
-                ws.cell(r, col).protection = Protection(locked=False)
+            ws.cell(r, 29).fill = P(YELLOW)
+            ws.cell(r, 29).font = F(9, True, "FF9C0006")
+            # dòng thiếu CVSS → mở khoá AC (29) + gắn dropdown mức độ để chọn tay
+            ws.cell(r, 29).protection = Protection(locked=False)
+            add_dropdown(ws, f"AC{r}", _sev_values(), title="Mức độ sau review")
         elif not (m.get("re") or {}).get("exposure"):
-            # thiếu vùng mạng → Exposure để trống + vàng, người dùng tự chọn
-            ws.cell(r, 32).fill = P(YELLOW)
+            # thiếu vùng mạng → AB (Khả năng khai thác thực tế) để trống + vàng, tự chọn
+            ws.cell(r, 28).fill = P(YELLOW)
         autoheight_all(ws, r, widths, len(DETAIL_HDR), cap=ROW_CAP)
         r += 1
 
     last = r - 1
     _add_dropdowns(ws, last)
     if last >= 7:
-        for rng in (f"K7:K{last}", f"O7:O{last}", f"P7:P{last}",
-                    f"AE7:AE{last}", f"AG7:AG{last}", f"AH7:AH{last}"):
+        for rng in (f"K7:K{last}", f"AA7:AA{last}", f"AC7:AC{last}"):
             cf_level(ws, rng, size=9)
-    page(ws, "AI", last, 6, "A7")
+    page(ws, "AD", last, 6, "A7")
     return last
 
 
 def _add_dropdowns(ws, last_row: int) -> None:
-    """15 dropdown: 8 metric CVSS (V..AC) + Exposure (AF) + 6 cột nghiệp vụ (D,K,N,O,P,Q)."""
+    """11 dropdown: 8 metric CVSS (R..Y) + Exposure (AB) + Loại xử lý (D) + Mức CVSS (K)."""
     if last_row < 7:
         return
     for col, key in VEC_COLS.items():
@@ -439,15 +409,10 @@ def _add_dropdowns(ws, last_row: int) -> None:
                      title=f"Metric {key}")
 
     src = f"{cvss_excel.SHEET}!$D${cvss_excel.EXP_FIRST}:$D${cvss_excel.EXP_LAST}"
-    add_dropdown(ws, f"AF7:AF{last_row}", source=src, title="Khả năng khai thác thực tế")
-    add_dropdown(ws, f"N7:N{last_row}", source=src, title="Khả năng khai thác (gốc)")
+    add_dropdown(ws, f"AB7:AB{last_row}", source=src, title="Khả năng khai thác thực tế")
 
-    sev = _sev_values()
     add_dropdown(ws, f"D7:D{last_row}", list(grouping.ACTIONS), title="Loại xử lý")
-    add_dropdown(ws, f"K7:K{last_row}", sev, title="Mức CVSS")
-    add_dropdown(ws, f"O7:O{last_row}", sev, title="Rủi ro thực tế")
-    add_dropdown(ws, f"P7:P{last_row}", sev, title="Mức độ (báo cáo)")
-    add_dropdown(ws, f"Q7:Q{last_row}", _prio_values(), title="Ưu tiên khắc phục")
+    add_dropdown(ws, f"K7:K{last_row}", _sev_values(), title="Mức CVSS")
 
 
 # ---------------------------------------------------------------- sheet phụ (tuỳ chọn)

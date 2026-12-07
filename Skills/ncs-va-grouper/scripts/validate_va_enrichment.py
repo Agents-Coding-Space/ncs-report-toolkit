@@ -18,15 +18,16 @@ import re
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.cell_range import MultiCellRange
 
 from _common import (CVSS_SHEET, DETAIL_COLS, DETAIL_SHEET, GROUP_COLS,
                      GROUPS_SHEET, GROUPS_SHEET_OLD, HDR_ROW, INFO_SHEET,
-                     clean, cves_in, find_va_files, has_vietnamese,
-                     header_map, kbs_in, load_json, looks_placeholder,
-                     private_ips, resolve_path, setup_stdout, usns_in)
+                     clean, col_of, cves_in, find_va_files,
+                     formula_cols_groups, has_vietnamese, header_map, kbs_in,
+                     load_json, looks_placeholder, private_ips, resolve_path,
+                     setup_stdout, usns_in)
 
-FORMULA_COLS_S2 = ("T", "U", "V", "W", "X")
-FORMULA_COLS_S3 = ("AD", "AE", "AF", "AG", "AH", "AI")
 FORMULA_COLS_S1 = ("F", "G", "H", "I", "J", "K")
 RAW_SUFFIXES = ("— Chỉnh cấu hình", "– Chỉnh cấu hình",
                 "— Lỗ hổng đặc thù", "– Lỗ hổng đặc thù",
@@ -88,11 +89,12 @@ def scan_files(files: list[Path], rep: Report) -> tuple[dict[str, dict], dict[st
             if not ws.protection.sheet:
                 rep.fail("2", f"{path.name}: sheet nhóm chưa protect")
 
+            grp_formula_cols = formula_cols_groups(ws)
             for row in range(HDR_ROW + 1, ws.max_row + 1):
                 code = clean(ws.cell(row, c_code).value)
                 if not code:
                     continue
-                for letter in FORMULA_COLS_S2:
+                for letter in grp_formula_cols:
                     if not str(ws[f"{letter}{row}"].value or "").startswith("="):
                         rep.fail("2", f"{path.name}!{code}: cột {letter} mất công thức")
                         break
@@ -142,30 +144,50 @@ def scan_files(files: list[Path], rep: Report) -> tuple[dict[str, dict], dict[st
                 c3_cve = hdr3.get(DETAIL_COLS["cves"])
                 c3_kb = hdr3.get(DETAIL_COLS["kb"])
                 c3_sol = hdr3.get(DETAIL_COLS["solution"])
-                # Mỗi cột nhập liệu phải có dropdown riêng (8 metric + Exposure + 6 nghiệp vụ)
-                covered = " ".join(str(x.sqref) for x in ws3.data_validations.dataValidation)
-                missing = [c for c in ("D", "K", "N", "O", "P", "Q", "V", "AF")
-                           if f"{c}{HDR_ROW + 1}" not in covered]
+                # Mỗi cột nhập liệu phải có dropdown riêng (8 metric + Exposure + Loại xử lý + Mức CVSS)
+                dv_list = list(ws3.data_validations.dataValidation)
+
+                def _has_dv(col_idx: int) -> bool:
+                    target_row = HDR_ROW + 1
+                    for dv in dv_list:
+                        for cr in MultiCellRange(str(dv.sqref)).ranges:
+                            if cr.min_col <= col_idx <= cr.max_col and cr.min_row <= target_row <= cr.max_row:
+                                return True
+                    return False
+
+                expected_dv_names = ("Loại xử lý", "Mức CVSS", "AV", "AC", "PR", "UI",
+                                     "S", "C", "I", "A", "Khả năng khai thác thực tế")
+                missing = [name for name in expected_dv_names
+                           if hdr3.get(name) and not _has_dv(hdr3[name])]
                 if missing:
                     rep.fail("2", f"{path.name}: thiếu dropdown cột {', '.join(missing)}")
-                if len(ws3.data_validations.dataValidation) < 15:
-                    rep.fail("2", f"{path.name}: cần ít nhất 15 dropdown, có "
-                                 f"{len(ws3.data_validations.dataValidation)}")
-                for col in (36, 45):
-                    letter = ws3.cell(HDR_ROW, col).column_letter
+                min_dv = 15 if ("Khả năng khai thác (gốc)" in hdr3 or "Exposure" in hdr3) else 11
+                if len(dv_list) < min_dv:
+                    rep.fail("2", f"{path.name}: cần ít nhất {min_dv} dropdown, có {len(dv_list)}")
+
+                helper_names = ("wAV", "wAC", "wPR", "wUI", "ISC", "Impact",
+                                "Exploitability", "Base", "Score", "ExpRank", "LvlRank")
+                helper_cols = [hdr3[h] for h in helper_names if h in hdr3]
+                if not helper_cols:
+                    helper_cols = [31, 40]
+                for col in (helper_cols[0], helper_cols[-1]):
+                    letter = get_column_letter(col)
                     if not ws3.column_dimensions[letter].hidden:
                         rep.fail("2", f"{path.name}: cột helper {letter} phải ẩn")
                 if not ws3.protection.sheet:
                     rep.fail("2", f"{path.name}: sheet chi tiết chưa protect")
+
+                c_score_det = col_of(hdr3, "Điểm CVSS sau review", "Điểm CVSS (tính lại)")
+                c_exp_det = col_of(hdr3, "Khả năng khai thác thực tế", "Exposure (tính lại)")
                 if ws3.max_row > HDR_ROW:
-                    if ws3.cell(HDR_ROW + 1, 30).protection.locked is False:
-                        rep.fail("2", f"{path.name}: cột AD (công thức) bị mở khoá")
-                    if ws3.cell(HDR_ROW + 1, 32).protection.locked is True:
-                        rep.fail("2", f"{path.name}: cột AF (Exposure) bị khoá")
+                    if c_score_det and ws3.cell(HDR_ROW + 1, c_score_det).protection.locked is False:
+                        rep.fail("2", f"{path.name}: cột {get_column_letter(c_score_det)} (công thức) bị mở khoá")
+                    if c_exp_det and ws3.cell(HDR_ROW + 1, c_exp_det).protection.locked is True:
+                        rep.fail("2", f"{path.name}: cột {get_column_letter(c_exp_det)} (Exposure) bị khoá")
                 for row in range(HDR_ROW + 1, ws3.max_row + 1):
                     code = clean(ws3.cell(row, c3_code).value) if c3_code else ""
-                    if code and not str(ws3.cell(row, 30).value or "").startswith("="):
-                        rep.fail("2", f"{path.name}: dòng {row} mất công thức AD")
+                    if code and c_score_det and not str(ws3.cell(row, c_score_det).value or "").startswith("="):
+                        rep.fail("2", f"{path.name}: dòng {row} mất công thức {get_column_letter(c_score_det)}")
                         break
                     if code:
                         source["cve"].update(cves_in(ws3.cell(row, c3_cve).value if c3_cve else ""))

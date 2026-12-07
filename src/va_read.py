@@ -93,6 +93,8 @@ def read(path: str | Path) -> dict:
             "priority": str(ws.cell(r, c_prio).value or "").strip() if c_prio else "",
             "cvss_vector": "",
         }
+        if not rec["risk"] and rec["report"]:
+            rec["risk"] = rec["report"]
         res[str(code).strip()] = rec
     wb_cached.close()
 
@@ -105,7 +107,7 @@ def read(path: str | Path) -> dict:
 
 
 def _from_detail(path: Path, res: dict) -> int:
-    """Trích xuất `cvss_vector` từ 8 cột V..AC và tính lại khi thiếu cached value."""
+    """Trích xuất `cvss_vector` từ 8 cột metric và tính lại khi thiếu cached value."""
     try:
         wb = load_workbook(str(path), data_only=False)
     except Exception:
@@ -118,6 +120,7 @@ def _from_detail(path: Path, res: dict) -> int:
     c_code = hdr.get("Mã nhóm")
     c_edit_exp = _first(hdr, "Khả năng khai thác thực tế", "Exposure (tính lại)",
                         "Exposure", "Khả năng khai thác (gốc)")
+    c_rep_det = _first(hdr, "Mức độ sau review", "Mức độ (báo cáo)")
     c_vec = hdr.get("Vector")
     vec_cols = {k: hdr.get(k) for k in COLS}
     if not c_code or any(v is None for v in vec_cols.values()):
@@ -145,6 +148,10 @@ def _from_detail(path: Path, res: dict) -> int:
             score = cvss.score_of(vec_str) if vec_str else None
         exp = str(ws.cell(r, c_edit_exp).value or "").strip() if c_edit_exp else ""
         rk, rep = risk.risk_of(score, exp)
+        if score is None and c_rep_det:
+            manual_rep = str(ws.cell(r, c_rep_det).value or "").strip()
+            if manual_rep and not manual_rep.startswith(("=", "⚠")):
+                rep = rk = manual_rep
         item = {"score": score, "exposure": exp, "risk": rk, "report": rep,
                 "vector": vec_str,
                 "priority": risk.PRIO.get(rep, "") if rep and not rep.startswith("⚠") else ""}

@@ -6,10 +6,10 @@
         [--learn] [--overrides-out catalog/suggested_overrides.json]
 
 Bảo toàn tuyệt đối:
-  - Sheet 2 chỉ ghi E (Nguyên nhân gốc), P (Khuyến nghị), Y (Ảnh hưởng).
-  - Sheet 3 chỉ ghi C (Nguyên nhân gốc).
-  - Không đụng công thức T..X (sheet 2), AD..AI (sheet 3), toàn bộ Sheet 1.
-  - Giữ dropdown, `_CVSS` veryHidden, `ws.protection`, trạng thái khoá ô.
+  - Sheet 2 chỉ ghi Nguyên nhân gốc, Khuyến nghị khắc phục, Ảnh hưởng.
+  - Sheet 3 chỉ ghi Nguyên nhân gốc.
+  - Không đụng các cột công thức trên Sheet 2, Sheet 3 và toàn bộ Sheet 1.
+  - Giữ dropdown, `_CVSS`, `ws.protection`, trạng thái khoá ô.
   - `fullCalcOnLoad = True` + tự tính lại chiều cao dòng.
 
 Sau khi lưu, script mở lại file để đối soát công thức/dropdown/protection; nếu
@@ -29,13 +29,11 @@ from openpyxl import load_workbook
 
 from _common import (CVSS_SHEET, DETAIL_COLS, DETAIL_SHEET, GROUP_COLS,
                      GROUPS_SHEET, GROUPS_SHEET_OLD, HDR_ROW, INFO_SHEET,
-                     MAX_CELL, autofit_row, clean, cves_in, dump_json,
-                     find_va_files, header_map, kbs_in, load_json,
-                     private_ips, resolve_product,
-                     setup_stdout, usns_in)
+                     MAX_CELL, autofit_row, clean, col_of, cves_in, dump_json,
+                     find_va_files, formula_cols_detail, formula_cols_groups,
+                     header_map, kbs_in, load_json, private_ips,
+                     resolve_product, setup_stdout, usns_in)
 
-FORMULA_COLS_S2 = ("T", "U", "V", "W", "X")
-FORMULA_COLS_S3 = ("AD", "AE", "AF", "AG", "AH", "AI")
 FORMULA_COLS_S1 = ("F", "G", "H", "I", "J", "K")
 
 
@@ -83,17 +81,23 @@ def snapshot(wb) -> dict:
     if GROUPS_SHEET in wb.sheetnames or GROUPS_SHEET_OLD in wb.sheetnames:
         name = GROUPS_SHEET if GROUPS_SHEET in wb.sheetnames else GROUPS_SHEET_OLD
         ws = wb[name]
-        snap["formulas"]["groups"] = count_formulas(ws, FORMULA_COLS_S2, ws.max_row)
+        snap["formulas"]["groups"] = count_formulas(ws, formula_cols_groups(ws), ws.max_row)
         snap["protect"]["groups"] = bool(ws.protection.sheet)
-        col_y = header_map(ws).get(GROUP_COLS["impact"], 25)
-        snap["locked"]["impact"] = ws.cell(HDR_ROW + 1, col_y).protection.locked
+        col_impact = col_of(header_map(ws), GROUP_COLS["impact"])
+        if col_impact:
+            snap["locked"]["impact"] = ws.cell(HDR_ROW + 1, col_impact).protection.locked
     if DETAIL_SHEET in wb.sheetnames:
         ws = wb[DETAIL_SHEET]
-        snap["formulas"]["detail"] = count_formulas(ws, FORMULA_COLS_S3, ws.max_row)
+        hdr3 = header_map(ws)
+        snap["formulas"]["detail"] = count_formulas(ws, formula_cols_detail(ws), ws.max_row)
         snap["dv"] = len(ws.data_validations.dataValidation)
         snap["protect"]["detail"] = bool(ws.protection.sheet)
-        snap["locked"]["detail_formula"] = ws.cell(HDR_ROW + 1, 30).protection.locked
-        snap["locked"]["detail_exposure"] = ws.cell(HDR_ROW + 1, 32).protection.locked
+        c_score = col_of(hdr3, "Điểm CVSS sau review", "Điểm CVSS (tính lại)")
+        c_exp = col_of(hdr3, "Khả năng khai thác thực tế", "Exposure (tính lại)")
+        if c_score:
+            snap["locked"]["detail_formula"] = ws.cell(HDR_ROW + 1, c_score).protection.locked
+        if c_exp:
+            snap["locked"]["detail_exposure"] = ws.cell(HDR_ROW + 1, c_exp).protection.locked
     if INFO_SHEET in wb.sheetnames:
         ws = wb[INFO_SHEET]
         snap["formulas"]["info"] = count_formulas(ws, FORMULA_COLS_S1, ws.max_row)
@@ -154,7 +158,7 @@ def write_file(path: Path, groups: dict[str, dict]) -> tuple[int, int, list[str]
                 value = clean(item.get(field))
                 if value:
                     ws.cell(row, col).value = value[:MAX_CELL]
-            autofit_row(ws, row, size=10, ncols=max(len(hdr), 25), cap=50)
+            autofit_row(ws, row, size=10, ncols=max(len(hdr), 1), cap=50)
             seen.add(code)
 
         detail_rows = 0
@@ -171,7 +175,7 @@ def write_file(path: Path, groups: dict[str, dict]) -> tuple[int, int, list[str]
                     title = clean(groups[code].get("title"))
                     if title:
                         ws3.cell(row, c3_title).value = title[:MAX_CELL]
-                        autofit_row(ws3, row, size=9, ncols=21, cap=50)
+                        autofit_row(ws3, row, size=9, ncols=max(len(hdr3), 1), cap=50)
                     detail_rows += 1
 
         wb.calculation.fullCalcOnLoad = True

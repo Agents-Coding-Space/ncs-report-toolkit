@@ -16,6 +16,7 @@ import unicodedata
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 
 # ---------------------------------------------------------------- schema Excel
 GROUPS_SHEET = "Tổng hợp theo nhóm"
@@ -49,6 +50,7 @@ GROUP_COLS = {
 }
 GROUP_COL_ALIASES = {
     "severity": ("Mức độ (Nessus)", "Mức độ"),
+    "report_level": ("Mức độ sau review", "Mức độ (báo cáo)"),
     "exposure": ("Khả năng khai thác thực tế", "Exposure (tổng hợp)"),
 }
 
@@ -158,6 +160,42 @@ def header_map(ws, row: int = HDR_ROW) -> dict[str, int]:
         if isinstance(name, str) and name.strip():
             out.setdefault(name.strip(), col)
     return out
+
+
+def col_of(hdr: dict[str, int], *names: str) -> int | None:
+    """Tìm chỉ số cột (1-based) đầu tiên khớp danh sách tên."""
+    for name in names:
+        if name in hdr:
+            return hdr[name]
+    return None
+
+
+def formula_cols_groups(ws) -> tuple[str, ...]:
+    """Chữ cái các cột công thức trên sheet 'Tổng hợp theo nhóm' (tương thích v12/v13.3)."""
+    hdr = header_map(ws)
+    candidates = (
+        ("Điểm CVSS sau review", "Điểm CVSS TB (tính lại)", "Điểm CVSS TB"),
+        ("Khả năng khai thác thực tế", "Exposure (tổng hợp)", "Exposure (tính lại)"),
+        ("Rủi ro thực tế sau review", "Rủi ro thực tế (tính lại)"),
+        ("Mức độ sau review", "Mức độ (tính lại)"),
+        ("Ưu tiên khắc phục", "Ưu tiên (tính lại)"),
+    )
+    cols = [get_column_letter(c) for group in candidates for c in (col_of(hdr, *group),) if c]
+    return tuple(cols) if cols else ("R", "S", "T", "U")
+
+
+def formula_cols_detail(ws) -> tuple[str, ...]:
+    """Chữ cái các cột công thức hiển thị trên sheet 'Chi tiết lỗ hổng' (tương thích v12/v13.3)."""
+    hdr = header_map(ws)
+    candidates = (
+        ("Điểm CVSS sau review", "Điểm CVSS (tính lại)"),
+        ("Mức CVSS sau review", "Mức CVSS (tính lại)"),
+        ("Rủi ro thực tế sau review", "Rủi ro thực tế (tính lại)"),
+        ("Mức độ sau review", "Mức độ (báo cáo) tính lại"),
+        ("Ưu tiên khắc phục", "Ưu tiên (tính lại)"),
+    )
+    cols = [get_column_letter(c) for group in candidates for c in (col_of(hdr, *group),) if c]
+    return tuple(cols) if cols else ("Z", "AA", "AC", "AD")
 
 
 def find_va_files(system_dir: str | Path) -> list[Path]:
