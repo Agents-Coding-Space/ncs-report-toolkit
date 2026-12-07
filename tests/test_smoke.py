@@ -17,6 +17,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -245,9 +247,33 @@ def main() -> int:
             dvs = ws.data_validations.dataValidation
             if len(dvs) != 3:
                 fails.append(f"Checklist cần 3 dropdown (E/H/O), có {len(dvs)}")
-            for want in ("Nghiêm trọng", "Đạt", "Automated"):
+            for want in ("Nghiêm trọng", "Đạt", "Chưa đánh giá", "Automated"):
                 if not any(want in (dv.formula1 or "") for dv in dvs):
                     fails.append(f"Checklist thiếu dropdown '{want}'")
+            cf_e = [r for cf in ws.conditional_formatting if str(cf.sqref).startswith("E7:")
+                    for r in cf.rules]
+            cf_h = [r for cf in ws.conditional_formatting if str(cf.sqref).startswith("H7:")
+                    for r in cf.rules]
+            if len(cf_e) < 4:
+                fails.append(f"Checklist thiếu Conditional Formatting cột E (mức độ rủi ro), có {len(cf_e)}")
+            h_formulas = " ".join(f for r in cf_h for f in (r.formula or []))
+            for status_lbl in ("Đạt", "Không đạt", "Lỗi thực thi",
+                               "Cần kiểm tra thủ công", "Không áp dụng", "Chưa đánh giá"):
+                if f'"{status_lbl}"' not in h_formulas:
+                    fails.append(f"Checklist thiếu CF cột H cho trạng thái '{status_lbl}'")
+            if "$C7<>\"\"" not in h_formulas:
+                fails.append("Checklist thiếu CF cột H nhắc ô trống ($C7<>\"\")")
+            with zipfile.ZipFile(ap) as zf:
+                styles_root = ET.fromstring(zf.read("xl/styles.xml"))
+            ns = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+            for idx_dxf, dxf in enumerate(styles_root.findall(".//x:dxfs/x:dxf", ns)):
+                pf = dxf.find(".//x:patternFill[@patternType='solid']", ns)
+                if pf is None:
+                    continue
+                bg = pf.find("x:bgColor", ns)
+                rgb = bg.get("rgb", "") if bg is not None else ""
+                if not rgb or rgb == "00000000":
+                    fails.append(f"{ap.parent.name}: xl/styles.xml dxf[{idx_dxf}] thiếu bgColor")
             if not ws.column_dimensions["P"].hidden:
                 fails.append("cột P (GroupIdx) phải ẩn")
             hdr17 = [ws.cell(6, c).value for c in range(1, 17)]

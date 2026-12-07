@@ -29,7 +29,7 @@ from openpyxl.utils import get_column_letter
 from .theme import (AUTOFILL, BORDER, F, NAVY, P, P_CF, RESULT_FILL, RESULT_RANK,
                     RESULT_VI, ROW_CAP, WHITE, YELLOW, AL, clip, is_missing, need,
                     sev_levels)
-from .xlsx_util import (add_dropdown, autoheight_all, header_row, page,
+from .xlsx_util import (add_dropdown, autoheight_all, cf_level, header_row, page,
                         set_widths, title_block, zebra)
 
 CHECK_HDR = ["STT", "Mã kiểm tra", "Nhóm", "Hạng mục kiểm tra", "Mức độ rủi ro",
@@ -61,7 +61,7 @@ RESULT_COL = 8             # cột H
 RISK_COL = 5               # cột E
 FORM_COL = 15              # cột O
 MANUAL_RESULT = "Cần kiểm tra thủ công"
-RESULTS = [RESULT_VI[k] for k in ("PASSED", "FAILED", "N/A", "WARNING", "ERROR")]
+RESULTS = [RESULT_VI[k] for k in ("PASSED", "FAILED", "N/A", "WARNING", "ERROR", "UNASSESSED")]
 RESULT_REV = {v: k for k, v in RESULT_VI.items()}
 SUM_W_IDX = {i: w for i, w in enumerate(SUM_W.values(), 1)}
 
@@ -333,6 +333,18 @@ def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
     add_dropdown(ws, f"H{CHECK_FIRST}:H{span}", RESULTS, title="Kết quả")
     add_dropdown(ws, f"O{CHECK_FIRST}:O{span}", ["Automated", "Manual"],
                  title="Hình thức")
+
+    # Conditional Formatting: cột E (mức độ rủi ro) và cột H (kết quả) tự đổi màu theo dropdown
+    cf_level(ws, f"E{CHECK_FIRST}:E{span}", size=9)
+    res_rng = f"H{CHECK_FIRST}:H{span}"
+    for key in ("PASSED", "FAILED", "ERROR", "WARNING", "N/A", "UNASSESSED"):
+        fill_c, font_c = RESULT_FILL[key]
+        ws.conditional_formatting.add(res_rng, CellIsRule(
+            operator="equal", formula=[f'"{RESULT_VI[key]}"'],
+            stopIfTrue=True, fill=P_CF(fill_c), font=F(9, True, font_c)))
+    ws.conditional_formatting.add(res_rng, FormulaRule(
+        formula=[f'AND($C{CHECK_FIRST}<>"",H{CHECK_FIRST}="")'],
+        stopIfTrue=True, fill=P_CF("FFFFEB9C")))
 
     ws.protection.sheet = False
     for row in range(CHECK_FIRST, span + 1):
