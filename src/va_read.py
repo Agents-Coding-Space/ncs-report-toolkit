@@ -29,6 +29,14 @@ def _header_map(ws, row: int = HDR_ROW) -> dict[str, int]:
     return out
 
 
+def _first(hdr: dict[str, int], *names: str) -> int | None:
+    """Tìm cột đầu tiên khớp theo danh sách tên (hỗ trợ cả cột mới v12 lẫn tên cũ)."""
+    for name in names:
+        if name in hdr:
+            return hdr[name]
+    return None
+
+
 def _num(val):
     if isinstance(val, (int, float)):
         return float(val)
@@ -36,7 +44,7 @@ def _num(val):
 
 
 def read(path: str | Path) -> dict:
-    """Trả {code: {title, solutions, impact, score, exposure, risk, report, priority}} + WARN."""
+    """Trả {code: {title, solutions, impact, score, exposure, risk, report, priority, cvss_vector}} + WARN."""
     path = Path(path)
     res: dict[str, dict] = {}
     warn: list[str] = []
@@ -56,16 +64,15 @@ def read(path: str | Path) -> dict:
     c_title = hdr.get("Nguyên nhân gốc")
     c_sol = hdr.get("Khuyến nghị khắc phục")
     c_impact = hdr.get("Ảnh hưởng")
-    c_score = hdr.get("Điểm CVSS TB (tính lại)") or hdr.get("Điểm CVSS TB")
-    c_exp = hdr.get("Exposure (tổng hợp)") or hdr.get("Exposure (tính lại)")
-    c_risk = hdr.get("Rủi ro thực tế (tính lại)")
-    c_rep = hdr.get("Mức độ (tính lại)")
-    c_prio = hdr.get("Ưu tiên (tính lại)")
+    c_score = _first(hdr, "Điểm CVSS sau review", "Điểm CVSS TB (tính lại)", "Điểm CVSS TB")
+    c_exp = _first(hdr, "Khả năng khai thác thực tế", "Exposure (tổng hợp)", "Exposure (tính lại)")
+    c_risk = _first(hdr, "Rủi ro thực tế sau review", "Rủi ro thực tế (tính lại)")
+    c_rep = _first(hdr, "Mức độ sau review", "Mức độ (tính lại)")
+    c_prio = _first(hdr, "Ưu tiên khắc phục", "Ưu tiên (tính lại)")
     if not c_code:
         wb_cached.close()
         return {"groups": {}, "warn": [f"{path.name}: thiếu cột 'Mã nhóm'"]}
 
-    need_detail = False
     last = HDR_ROW
     for r in range(HDR_ROW + 1, ws.max_row + 1):
         code = ws.cell(r, c_code).value
@@ -84,13 +91,12 @@ def read(path: str | Path) -> dict:
             "risk": str(ws.cell(r, c_risk).value or "").strip() if c_risk else "",
             "report": str(ws.cell(r, c_rep).value or "").strip() if c_rep else "",
             "priority": str(ws.cell(r, c_prio).value or "").strip() if c_prio else "",
+            "cvss_vector": "",
         }
-        if rec["score"] is None:
-            need_detail = True
         res[str(code).strip()] = rec
     wb_cached.close()
 
-    if need_detail:
+    if res:
         filled = _from_detail(path, res)
         if filled:
             warn.append(f"{filled} nhóm chưa có cached value (chưa mở Excel/Ctrl+S) — "
@@ -99,7 +105,7 @@ def read(path: str | Path) -> dict:
 
 
 def _from_detail(path: Path, res: dict) -> int:
-    """Tính lại từ sheet chi tiết khi công thức chưa có cached value."""
+    """Trích xuất `cvss_vector` từ 8 cột V..AC và tính lại khi thiếu cached value."""
     try:
         wb = load_workbook(str(path), data_only=False)
     except Exception:
@@ -110,7 +116,8 @@ def _from_detail(path: Path, res: dict) -> int:
     ws = wb[DETAIL_SHEET]
     hdr = _header_map(ws)
     c_code = hdr.get("Mã nhóm")
-    c_edit_exp = hdr.get("Exposure (tính lại)") or hdr.get("Exposure")
+    c_edit_exp = _first(hdr, "Khả năng khai thác thực tế", "Exposure (tính lại)",
+                        "Exposure", "Khả năng khai thác (gốc)")
     c_vec = hdr.get("Vector")
     vec_cols = {k: hdr.get(k) for k in COLS}
     if not c_code or any(v is None for v in vec_cols.values()):
@@ -128,11 +135,18 @@ def _from_detail(path: Path, res: dict) -> int:
         code = str(code).strip()
         vals = {k: str(ws.cell(r, col).value or "").strip() for k, col in vec_cols.items()}
         parts = {k: vals[k] for k in COLS}
-        vector = str(ws.cell(r, c_vec).value or "") if c_vec else ""
-        score = cvss.base_score(parts, cvss.version_of(vector))
+        raw_vec = str(ws.cell(r, c_vec).value or "").strip() if c_vec else ""
+        ver = cvss.version_of(raw_vec)
+        if cvss.valid(parts):
+            vec_str = cvss.build(parts, prefix=f"CVSS:{ver}")
+            score = cvss.base_score(parts, ver)
+        else:
+            vec_str = raw_vec if (raw_vec and raw_vec != "—") else ""
+            score = cvss.score_of(vec_str) if vec_str else None
         exp = str(ws.cell(r, c_edit_exp).value or "").strip() if c_edit_exp else ""
         rk, rep = risk.risk_of(score, exp)
         item = {"score": score, "exposure": exp, "risk": rk, "report": rep,
+                "vector": vec_str,
                 "priority": risk.PRIO.get(rep, "") if rep and not rep.startswith("⚠") else ""}
         cur = agg.get(code)
         if cur is None:
@@ -140,6 +154,10 @@ def _from_detail(path: Path, res: dict) -> int:
         else:
             if item["score"] is not None and (cur["score"] is None or item["score"] > cur["score"]):
                 cur["score"] = item["score"]
+                if item["vector"]:
+                    cur["vector"] = item["vector"]
+            elif not cur.get("vector") and item["vector"]:
+                cur["vector"] = item["vector"]
             if exp_order.get(item["exposure"], 9) < exp_order.get(cur["exposure"], 9):
                 cur["exposure"] = item["exposure"]
             if lvl_order.get(item["report"], 9) < lvl_order.get(cur["report"], 9):
@@ -154,6 +172,8 @@ def _from_detail(path: Path, res: dict) -> int:
         rec = res.get(code)
         if rec is None:
             continue
+        if item.get("vector"):
+            rec["cvss_vector"] = item["vector"]
         if rec["score"] is None:
             rec.update({k: item[k] for k in ("score", "exposure", "risk", "report", "priority")})
             n += 1

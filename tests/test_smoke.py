@@ -124,8 +124,11 @@ def main() -> int:
                     grp_last = r
                     codes.add(str(wsg.cell(r, 2).value))
             hdr = [wsg.cell(6, c).value for c in range(1, wsg.max_column + 1)]
-            if "Ảnh hưởng" not in hdr:
-                fails.append("sheet nhóm thiếu cột 'Ảnh hưởng'")
+            for need_h in ("Mức độ (Nessus)", "Mức độ (báo cáo)", "Điểm CVSS sau review",
+                           "Khả năng khai thác thực tế", "Rủi ro thực tế sau review",
+                           "Mức độ sau review", "Ưu tiên khắc phục", "Ảnh hưởng"):
+                if need_h not in hdr:
+                    fails.append(f"sheet nhóm thiếu cột mới '{need_h}'")
             if not wsg.protection.sheet:
                 fails.append("sheet nhóm chưa protect")
             if wsg.cell(7, 25).protection.locked:
@@ -160,6 +163,12 @@ def main() -> int:
 
         if "Chi tiết lỗ hổng" in wb.sheetnames:
             ws = wb["Chi tiết lỗ hổng"]
+            det_hdr = [ws.cell(6, c).value for c in range(1, ws.max_column + 1)]
+            for need_h in ("Khả năng khai thác (gốc)", "Điểm CVSS sau review",
+                           "Mức CVSS sau review", "Khả năng khai thác thực tế",
+                           "Rủi ro thực tế sau review", "Mức độ sau review", "Ưu tiên khắc phục"):
+                if need_h not in det_hdr:
+                    fails.append(f"sheet chi tiết thiếu cột mới '{need_h}'")
             if len(ws.data_validations.dataValidation) != 15:
                 fails.append(f"cần 15 dropdown, có {len(ws.data_validations.dataValidation)}")
             if len(ws.conditional_formatting) < 6:
@@ -423,16 +432,57 @@ def main() -> int:
         if not any("first.org/cvss" in t for t in texts):
             fails.append("DOCX PHỤ LỤC C mất đoạn tham khảo first.org/cvss của SAMPLE.docx")
 
-        # 7.5 Phụ lục bảng gộp (N1, N2...) + tblHeader duy nhất ở row 0 + cantSplit/keepNext
+        # 7.4a Bảng 4.1 Kết quả tổng quan mới (2 dòng × 4 cột 'Số lượng | Nghiêm trọng | Cao | Trung bình')
+        t21 = [t for t in doc.tables if "Phạm vi tổng hợp" in (t.rows[0].cells[0].text or "")]
+        t41 = [t for t in doc.tables
+               if len(t.rows) == 2 and len(t.columns) == 4
+               and (t.rows[1].cells[0].text or "").strip().lower().startswith("số lượng")]
+        if not t41:
+            fails.append("DOCX thiếu bảng 4.1 tổng quan VA dạng 2×4 ('Số lượng')")
+        elif t21:
+            got41 = [int(str(t41[0].rows[1].cells[i].text or "0").strip()) for i in (1, 2, 3)]
+            want21 = [int(str(t21[0].rows[2].cells[i].text or "0").strip()) for i in (1, 2, 3)]
+            if got41 != want21:
+                fails.append(f"DOCX Bảng 4.1 {got41} != Bảng 2.1 {want21}")
+
+        # 7.4b Bảng chi tiết VA §4.3: mẫu 5 dòng (CVSS Vector + Khả năng khai thác thực tế)
+        card_paras = [p.text.strip() for p in doc.paragraphs
+                      if not (p.style is not None and (p.style.name or "").lower().startswith("toc"))
+                      and re.match(r"^MC-0?1\.", p.text.strip())]
+        card_tbls = [t for t in doc.tables
+                     if len(t.rows) == 5 and "Mức độ" in (t.rows[0].cells[0].text or "")
+                     and "CVSS Vector" in (t.rows[3].cells[0].text or "")
+                     and "Khả năng khai thác thực tế" in (t.rows[4].cells[0].text or "")]
+        if not card_paras:
+            fails.append(f"DOCX §4.3 thiếu tiêu đề card 'MC-01. ...': {card_paras[:2]}")
+        if not card_tbls:
+            fails.append("DOCX §4.3 thiếu bảng chi tiết VA 5 dòng (có CVSS Vector + Khả năng khai thác thực tế)")
+        else:
+            ct = card_tbls[0]
+            labels = [(ct.rows[i].cells[0].text or "").strip() for i in range(5)]
+            if labels[0] != "Mức độ" or labels[1] != "Máy chủ bị ảnh hưởng" \
+                    or not labels[2].startswith("CVE") or labels[3] != "CVSS Vector" \
+                    or labels[4] != "Khả năng khai thác thực tế":
+                fails.append(f"DOCX §4.3 card sai nhãn 5 dòng: {labels}")
+            if not (ct.rows[3].cells[1].text or "").strip().startswith("CVSS:"):
+                fails.append(f"DOCX §4.3 thiếu chuỗi CVSS Vector: {ct.rows[3].cells[1].text!r}")
+            if "Cần điền Khả năng khai thác" not in (ct.rows[4].cells[1].text or "") \
+                    or not list(ct.rows[4].cells[1]._tc.iter(qn("w:highlight"))):
+                fails.append("DOCX §4.3 thiếu token tô vàng '[Cần điền Khả năng khai thác]' khi trống")
+
+        # 7.5 Phụ lục bảng gộp (đánh số nhóm 1, 2… và tiêu chí 1.1, 1.2…) + tblHeader ở row 0
         merged_apx = [t for t in doc.tables
-                      if "Cấu hình an toàn" in " ".join(c.text or "" for c in t.rows[0].cells)]
+                      if "Cấu hình an toàn" in " ".join(c.text or "" for c in t.rows[0].cells)
+                      and "Kết quả" in " ".join(c.text or "" for c in t.rows[0].cells)]
         if not merged_apx:
             fails.append("DOCX thiếu bảng chi tiết phụ lục ('Cấu hình an toàn')")
         else:
-            has_n1 = any((r.cells[0].text or "").strip() == "N1"
-                         for t in merged_apx for r in t.rows[1:])
-            if not has_n1:
-                fails.append("DOCX bảng phụ lục gộp thiếu dòng ngăn cách nhóm 'N1'")
+            has_grp1 = any((r.cells[0].text or "").strip() == "1"
+                           for t in merged_apx for r in t.rows[1:])
+            has_sub1 = any((r.cells[0].text or "").strip() == "1.1"
+                           for t in merged_apx for r in t.rows[1:])
+            if not has_grp1 or not has_sub1:
+                fails.append(f"DOCX bảng phụ lục thiếu đánh số 1 / 1.1 (grp1={has_grp1}, sub1={has_sub1})")
             for ti, t in enumerate(merged_apx, 1):
                 if t.rows[0]._tr.find(".//" + qn("w:tblHeader")) is None:
                     fails.append(f"DOCX bảng phụ lục #{ti} thiếu <w:tblHeader/> trên row 0")
@@ -442,25 +492,32 @@ def main() -> int:
                         fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} không được có <w:tblHeader/>")
                         break
                     c0 = (t.rows[ri].cells[0].text or "").strip()
-                    if re.fullmatch(r"N\d+", c0):
+                    if re.fullmatch(r"(?:N)?\d+", c0):
                         if tr.find(".//" + qn("w:cantSplit")) is None:
                             fails.append(f"DOCX bảng phụ lục #{ti} dòng nhóm {c0} thiếu <w:cantSplit/>")
                         if tr.find(".//" + qn("w:keepNext")) is None:
                             fails.append(f"DOCX bảng phụ lục #{ti} dòng nhóm {c0} thiếu <w:keepNext/>")
-                    elif c0.isdigit():
+                    elif re.fullmatch(r"\d+\.\d+", c0):
                         if tr.find(".//" + qn("w:cantSplit")) is None:
-                            fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} thiếu <w:cantSplit/>")
+                            fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} ({c0}) thiếu <w:cantSplit/>")
                         res_txt = (t.rows[ri].cells[2].text or "").strip()
                         if not res_txt:
                             fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} cột 'Kết quả' bị trống")
                         elif res_txt == "Chưa đánh giá" and not (t.rows[ri].cells[3].text or "").strip():
                             fails.append(f"DOCX bảng phụ lục #{ti} dòng {ri} 'Chưa đánh giá' thiếu IP ảnh hưởng")
+        host_heads = []
         for p in doc.paragraphs:
             if p.style is not None and (p.style.name or "").lower().startswith("toc"):
                 continue
             pt = (p.text or "").strip()
-            if re.match(r"^5\.3\.\d+\.\s*Máy chủ", pt) and p._p.find(".//" + qn("w:keepNext")) is None:
-                fails.append(f"DOCX '{pt[:40]}' thiếu <w:keepNext/>")
+            if re.match(r"^5\.[23]\.\d+\.\s*Máy chủ", pt):
+                host_heads.append(pt)
+                if p._p.find(".//" + qn("w:keepNext")) is None:
+                    fails.append(f"DOCX '{pt[:40]}' thiếu <w:keepNext/>")
+        if not any(h.startswith("5.2.1. Máy chủ") for h in host_heads) \
+                or not any(h.startswith("5.2.2. Máy chủ") for h in host_heads) \
+                or any(h.startswith("5.3.") for h in host_heads):
+            fails.append(f"DOCX Mục 5 phải đánh số 5.2.1, 5.2.2…: {host_heads}")
         in_b_outer = False
         for p in doc.paragraphs:
             if p.style is not None and (p.style.name or "").lower().startswith("toc"):
@@ -474,10 +531,13 @@ def main() -> int:
             if in_b_outer and pt.startswith("Áp dụng cho"):
                 fails.append("DOCX còn dòng 'Áp dụng cho:' lặp thừa ở đầu PHỤ LỤC B")
 
-        # 7.6 Đồng nhất Audit Pass/Fail giữa Bảng 2.1, Bảng 2.2 và Bảng 5.3
-        t21 = [t for t in doc.tables if "Phạm vi tổng hợp" in (t.rows[0].cells[0].text or "")]
+        # 7.6 Đồng nhất Audit Pass/Fail giữa Bảng 2.1, Bảng 2.2 và Bảng 5.2.x
         t22 = [t for t in doc.tables if "Thiết bị / Máy chủ" in " ".join(c.text or "" for c in t.rows[0].cells)]
-        t53 = [t for t in doc.tables if "Nhóm nội dung" in " ".join(c.text or "" for c in t.rows[0].cells)][1:]
+        has_group_stats = any("thống kê theo nhóm nội dung" in (p.text or "").lower()
+                              for p in doc.paragraphs
+                              if not (p.style is not None and (p.style.name or "").lower().startswith("toc")))
+        stat_tbls = [t for t in doc.tables if "Nhóm nội dung" in " ".join(c.text or "" for c in t.rows[0].cells)]
+        t53 = stat_tbls[1:] if has_group_stats else stat_tbls
         if t21 and t22:
             p21 = int(str(t21[0].rows[2].cells[4].text or "0").strip())
             f21 = int(str(t21[0].rows[2].cells[5].text or "0").strip())
@@ -485,6 +545,8 @@ def main() -> int:
             f22 = sum(int(str(r.cells[6].text or "0").strip()) for r in t22[0].rows[2:])
             if (p21, f21) != (p22, f22):
                 fails.append(f"DOCX Audit Bảng 2.1 ({p21}/{f21}) != tổng Bảng 2.2 ({p22}/{f22})")
+            if len(t53) != len(t22[0].rows[2:]):
+                fails.append(f"DOCX số bảng per-host Mục 5 ({len(t53)}) != số máy Bảng 2.2 ({len(t22[0].rows[2:])})")
             for idx_h, (r22, tbl53) in enumerate(zip(t22[0].rows[2:], t53), 1):
                 hp22 = int(str(r22.cells[5].text or "0").strip())
                 hf22 = int(str(r22.cells[6].text or "0").strip())
@@ -492,7 +554,7 @@ def main() -> int:
                 hp53 = int(str(tot_r.cells[2].text or "0").strip())
                 hf53 = int(str(tot_r.cells[3].text or "0").strip())
                 if (hp22, hf22) != (hp53, hf53):
-                    fails.append(f"DOCX Host #{idx_h} Bảng 2.2 ({hp22}/{hf22}) != Bảng 5.3 ({hp53}/{hf53})")
+                    fails.append(f"DOCX Host #{idx_h} Bảng 2.2 ({hp22}/{hf22}) != Bảng 5.2.{idx_h} ({hp53}/{hf53})")
 
     # 7.7 Regression: 2 nhóm cùng HĐH khác benchmark → A.1 & A.2 phân biệt tiêu đề + còn sectPr
     sys.path.insert(0, str(ROOT))
@@ -705,6 +767,76 @@ def main() -> int:
                     fails.append(f"{g['code']}: priority không đồng bộ từ Excel")
                 if rec.get("exposure") and g.get("exposure") != rec["exposure"]:
                     fails.append(f"{g['code']}: exposure không đồng bộ từ Excel")
+                if not str(rec.get("cvss_vector") or "").startswith("CVSS:"):
+                    fails.append(f"{g['code']}: va_read không trích xuất cvss_vector từ file mới")
+
+            # Tương thích ngược: va_read phải đọc được file _VA.xlsx có tên cột v11 cũ
+            legacy_va = out / "legacy_va.xlsx"
+            shutil.copy2(va_files[0], legacy_va)
+            lwb = openpyxl.load_workbook(legacy_va)
+            lws2 = lwb["Tổng hợp theo nhóm"]
+            old_grp = {
+                "Mức độ (Nessus)": "Mức độ",
+                "Điểm CVSS sau review": "Điểm CVSS TB (tính lại)",
+                "Khả năng khai thác thực tế": "Exposure (tổng hợp)",
+                "Rủi ro thực tế sau review": "Rủi ro thực tế (tính lại)",
+                "Mức độ sau review": "Mức độ (tính lại)",
+                "Ưu tiên khắc phục": "Ưu tiên (tính lại)",
+            }
+            for cell in lws2[6]:
+                if cell.value in old_grp:
+                    cell.value = old_grp[cell.value]
+            lws3 = lwb["Chi tiết lỗ hổng"]
+            old_det = {
+                "Khả năng khai thác (gốc)": "Exposure",
+                "Điểm CVSS sau review": "Điểm CVSS (tính lại)",
+                "Mức CVSS sau review": "Mức CVSS (tính lại)",
+                "Khả năng khai thác thực tế": "Exposure (tính lại)",
+                "Rủi ro thực tế sau review": "Rủi ro thực tế (tính lại)",
+                "Mức độ sau review": "Mức độ (báo cáo) tính lại",
+                "Ưu tiên khắc phục": "Ưu tiên (tính lại)",
+            }
+            for cell in lws3[6]:
+                if cell.value in old_det:
+                    cell.value = old_det[cell.value]
+            lwb.save(legacy_va)
+            lwb.close()
+            legacy_data = va_read.read(legacy_va)
+            if set(legacy_data.get("groups") or {}) != set(data["groups"]):
+                fails.append("va_read không đọc tương thích ngược tên cột cũ")
+            for k_chk, v_chk in (legacy_data.get("groups") or {}).items():
+                if not str(v_chk.get("cvss_vector") or "").startswith("CVSS:"):
+                    fails.append(f"va_read mất cvss_vector khi đọc file tên cột cũ ({k_chk})")
+
+            # Fallback SAMPLE.docx 3 dòng cũ: report.build vẫn chèn đủ 5 dòng không crash
+            legacy_tpl = out / "sample_3row.docx"
+            sdoc = Document(str(ROOT / "Assets" / "SAMPLE.docx"))
+            stbl = next(t for t in sdoc.tables
+                        if len(t.rows) >= 3 and "Mức độ" in (t.rows[0].cells[0].text or "")
+                        and "CVSS" in (t.rows[0].cells[2].text or ""))
+            while len(stbl.rows) > 3:
+                stbl._tbl.remove(stbl.rows[-1]._tr)
+            sdoc.save(str(legacy_tpl))
+            legacy_out = out / "legacy_3row_out.docx"
+            report.build({"project": PROJ, "date": "07/12/2026", "hosts": [h_cis],
+                          "groups": [{"code": "MC-01", "title": "Test Legacy",
+                                      "severity": "Cao", "report_level": "Cao",
+                                      "cvss_max": 7.5, "cvss_version": "3.1",
+                                      "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                                      "exposure": "Trung bình", "hosts": ["10.0.1.1"],
+                                      "host_names": ["win-cis"], "n_hosts": 1,
+                                      "cves": "—", "cwe": ["CWE-20"], "mskb": "—",
+                                      "os_list": "Windows", "ports": "443/tcp", "svcs": "HTTPS",
+                                      "solutions": "Patch", "n_solution": 0,
+                                      "breakdown": "1 Cao", "members": []}],
+                          "checklist": ck, "meta": {}},
+                         legacy_out, legacy_tpl)
+            ldoc = Document(str(legacy_out))
+            ltbl = next((t for t in ldoc.tables
+                         if len(t.rows) == 5 and "CVSS Vector" in (t.rows[3].cells[0].text or "")), None)
+            if ltbl is None or "CWE-20" not in (ltbl.rows[2].cells[1].text or "") \
+                    or "Trung bình" not in (ltbl.rows[4].cells[1].text or ""):
+                fails.append("report.build không nâng cấp được mẫu SAMPLE.docx 3 dòng cũ lên 5 dòng")
 
     # 9. Unit test: mở rộng nhận diện Config + ưu tiên Patch + khử trùng QA WARN theo plugin_id
     cases_cfg = [
@@ -836,6 +968,14 @@ def main() -> int:
             title_col = next(c.column for c in va_ws[6] if c.value == "Nguyên nhân gốc")
             title = "Nguyên nhân gốc đã rà soát trong chế độ master-only"
             va_ws.cell(7, title_col, title)
+            # Sửa metric AV/AC và Khả năng khai thác thực tế trên sheet Chi tiết cho MC-01
+            va_det = va_wb["Chi tiết lỗ hổng"]
+            dhdr = {c.value: c.column for c in va_det[6] if c.value}
+            for r_det in range(7, va_det.max_row + 1):
+                if va_det.cell(r_det, dhdr["Mã nhóm"]).value == "MC-01":
+                    va_det.cell(r_det, dhdr["AV"], "L")
+                    va_det.cell(r_det, dhdr["AC"], "H")
+                    va_det.cell(r_det, dhdr["Khả năng khai thác thực tế"], "Thấp")
             va_wb.save(va_file)
             va_wb.close()
 
@@ -870,6 +1010,23 @@ def main() -> int:
                 expected_totals = tuple((passed + 1, failed - 1) for passed, failed in before)
                 if after != expected_totals:
                     fails.append(f"Master/DOCX không cập nhật Audit: {before} → {after}, cần {expected_totals}")
+                # Kiểm tra CVSS Vector và Khả năng khai thác thực tế sau review đã lên DOCX
+                rdoc2 = Document(str(docx))
+                ct2 = next((t for t in rdoc2.tables
+                            if len(t.rows) == 5 and "CVSS Vector" in (t.rows[3].cells[0].text or "")
+                            and "Khả năng khai thác thực tế" in (t.rows[4].cells[0].text or "")), None)
+                if ct2 is None:
+                    fails.append("DOCX rerun thiếu bảng 5 dòng §4.3")
+                else:
+                    v_txt = (ct2.rows[3].cells[1].text or "").strip()
+                    e_txt = (ct2.rows[4].cells[1].text or "").strip()
+                    if "AV:L/AC:H" not in v_txt:
+                        fails.append(f"DOCX CVSS Vector không cập nhật sau khi sửa AV/AC: {v_txt!r}")
+                    if e_txt != "Thấp" or list(ct2.rows[4].cells[1]._tc.iter(qn("w:highlight"))):
+                        fails.append(f"DOCX Khả năng khai thác thực tế sau sửa sai: {e_txt!r}")
+                    color_el = ct2.rows[4].cells[1]._tc.find(".//" + qn("w:color"))
+                    if color_el is None or (color_el.get(qn("w:val")) or "").upper() != "375623":
+                        fails.append("DOCX Khả năng khai thác 'Thấp' phải tô màu chữ 375623")
         wb.close()
 
     shutil.rmtree(out, ignore_errors=True)

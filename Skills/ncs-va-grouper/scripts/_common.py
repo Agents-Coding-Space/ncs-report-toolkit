@@ -29,7 +29,7 @@ MAX_CELL = 32000
 
 GROUP_COLS = {
     "code": "Mã nhóm",
-    "severity": "Mức độ",
+    "severity": "Mức độ (Nessus)",
     "report_level": "Mức độ (báo cáo)",
     "title": "Nguyên nhân gốc",
     "n_hosts": "Số host ảnh hưởng",
@@ -45,7 +45,11 @@ GROUP_COLS = {
     "ports": "Cổng / Dịch vụ ảnh hưởng",
     "solutions": "Khuyến nghị khắc phục",
     "impact": "Ảnh hưởng",
-    "exposure": "Exposure (tổng hợp)",
+    "exposure": "Khả năng khai thác thực tế",
+}
+GROUP_COL_ALIASES = {
+    "severity": ("Mức độ (Nessus)", "Mức độ"),
+    "exposure": ("Khả năng khai thác thực tế", "Exposure (tổng hợp)"),
 }
 
 DETAIL_COLS = {
@@ -212,7 +216,12 @@ def _groups_of(wb, path: str | Path) -> tuple[list[dict], str]:
         for key, label in GROUP_COLS.items():
             if key in ("code", "row"):
                 continue
-            out[key] = clean(rec.get(label))
+            val = ""
+            for cand in GROUP_COL_ALIASES.get(key, (label,)):
+                val = clean(rec.get(cand))
+                if val:
+                    break
+            out[key] = val
         rows.append(out)
     return rows, ""
 

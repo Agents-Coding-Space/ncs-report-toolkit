@@ -32,15 +32,15 @@ INFO_HDR = ["STT", "Tên máy", "Địa chỉ IP", "Hệ điều hành", "Trạn
 INFO_W = {"A": 5, "B": 32, "C": 16, "D": 46, "E": 20, "F": 18,
           "G": 11, "H": 9, "I": 11, "J": 8, "K": 15, "L": 44}
 
-GROUP_HDR = ["STT", "Mã nhóm", "Mức độ", "Mức độ (báo cáo)", "Nguyên nhân gốc",
+GROUP_HDR = ["STT", "Mã nhóm", "Mức độ (Nessus)", "Mức độ (báo cáo)", "Nguyên nhân gốc",
              "Số host ảnh hưởng", "Host ảnh hưởng (IP)", "Số lỗ hổng",
              "Số điểm phát hiện", "CVSS cao nhất", "CVE", "KB / Advisory",
              "Hệ điều hành / Thiết bị", "Tên lỗ hổng tiêu biểu",
              "Cổng / Dịch vụ ảnh hưởng", "Khuyến nghị khắc phục",
              "Plugin tiêu biểu", "Scan nguồn", "Ngày quét",
-             "Điểm CVSS TB (tính lại)", "Exposure (tổng hợp)",
-             "Rủi ro thực tế (tính lại)", "Mức độ (tính lại)",
-             "Ưu tiên (tính lại)", "Ảnh hưởng"]
+             "Điểm CVSS sau review", "Khả năng khai thác thực tế",
+             "Rủi ro thực tế sau review", "Mức độ sau review",
+             "Ưu tiên khắc phục", "Ảnh hưởng"]
 GROUP_W = {"A": 5, "B": 10, "C": 12, "D": 13, "E": 34, "F": 9, "G": 30, "H": 8,
            "I": 10, "J": 8, "K": 34, "L": 22, "M": 30, "N": 34, "O": 22, "P": 56,
            "Q": 34, "R": 20, "S": 12, "T": 11, "U": 15, "V": 13, "W": 13,
@@ -48,12 +48,12 @@ GROUP_W = {"A": 5, "B": 10, "C": 12, "D": 13, "E": 34, "F": 9, "G": 30, "H": 8,
 
 DETAIL_HDR = ["STT", "Mã nhóm", "Nguyên nhân gốc", "Loại xử lý", "Hostname", "IP",
               "Plugin ID", "Tên plugin", "Family", "Cổng/Dịch vụ", "Mức CVSS",
-              "CVSS", "Vector", "Exposure", "Rủi ro thực tế", "Mức độ (báo cáo)",
-              "Ưu tiên", "CVE", "KB", "Khuyến nghị", "Ghi chú",
+              "CVSS", "Vector", "Khả năng khai thác (gốc)", "Rủi ro thực tế",
+              "Mức độ (báo cáo)", "Ưu tiên", "CVE", "KB", "Khuyến nghị", "Ghi chú",
               "AV", "AC", "PR", "UI", "S", "C", "I", "A",
-              "Điểm CVSS (tính lại)", "Mức CVSS (tính lại)", "Exposure (tính lại)",
-              "Rủi ro thực tế (tính lại)", "Mức độ (báo cáo) tính lại",
-              "Ưu tiên (tính lại)"]
+              "Điểm CVSS sau review", "Mức CVSS sau review",
+              "Khả năng khai thác thực tế", "Rủi ro thực tế sau review",
+              "Mức độ sau review", "Ưu tiên khắc phục"]
 DETAIL_W = {"A": 5, "B": 9, "C": 30, "D": 16, "E": 22, "F": 15, "G": 9, "H": 46,
             "I": 22, "J": 18, "K": 12, "L": 7, "M": 34, "N": 11, "O": 13, "P": 14,
             "Q": 7, "R": 30, "S": 20, "T": 50, "U": 26,
@@ -361,8 +361,8 @@ def _sheet_detail(ws, project, date, rows, groups) -> int:
 
     title_block(ws, "AI", "CHI TIẾT LỖ HỔNG THEO TỪNG MÁY CHỦ (VA)", project, date,
                 f"1 dòng = 1 cặp (máy chủ, plugin). Các cột D, K, N, O, P, Q là dropdown "
-                f"(loại xử lý / mức độ / exposure / ưu tiên); 8 cột V..AC là metric CVSS "
-                f"v{cvss.VERSION} (dropdown); cột AF là Exposure (dropdown) — đổi giá trị, "
+                f"(loại xử lý / mức độ / khả năng khai thác / ưu tiên); 8 cột V..AC là metric CVSS "
+                f"v{cvss.VERSION} (dropdown); cột AF là Khả năng khai thác thực tế (dropdown) — đổi giá trị, "
                 f"các cột AD..AI tự tính lại bằng công thức Excel, không cần chạy script.")
     header_row(ws, 6, DETAIL_HDR, widths=widths)
     for i, h in enumerate(HELPER_HDR, HELPER_FIRST):
@@ -447,15 +447,15 @@ def _add_dropdowns(ws, last_row: int) -> None:
                      title=f"Metric {key}")
 
     src = f"{cvss_excel.SHEET}!$D${cvss_excel.EXP_FIRST}:$D${cvss_excel.EXP_LAST}"
-    add_dropdown(ws, f"AF7:AF{last_row}", source=src, title="Exposure")
-    add_dropdown(ws, f"N7:N{last_row}", source=src, title="Exposure")
+    add_dropdown(ws, f"AF7:AF{last_row}", source=src, title="Khả năng khai thác thực tế")
+    add_dropdown(ws, f"N7:N{last_row}", source=src, title="Khả năng khai thác (gốc)")
 
     sev = _sev_values()
     add_dropdown(ws, f"D7:D{last_row}", list(grouping.ACTIONS), title="Loại xử lý")
     add_dropdown(ws, f"K7:K{last_row}", sev, title="Mức CVSS")
     add_dropdown(ws, f"O7:O{last_row}", sev, title="Rủi ro thực tế")
     add_dropdown(ws, f"P7:P{last_row}", sev, title="Mức độ (báo cáo)")
-    add_dropdown(ws, f"Q7:Q{last_row}", _prio_values(), title="Ưu tiên")
+    add_dropdown(ws, f"Q7:Q{last_row}", _prio_values(), title="Ưu tiên khắc phục")
 
 
 # ---------------------------------------------------------------- sheet phụ (tuỳ chọn)

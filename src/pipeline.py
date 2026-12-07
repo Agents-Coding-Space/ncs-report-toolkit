@@ -11,8 +11,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (build_audit, build_master, build_va, checklist as ck_mod,
-               config, grouping, master_input, nessus, naming, report, risk,
-               va_read)
+               config, cvss, grouping, master_input, nessus, naming, report,
+               risk, va_read)
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CHECKLIST = ROOT / "Assets" / "Checklist_Danh_gia_Goc.xlsx"
@@ -738,8 +738,13 @@ def apply_va_edits(ctx: dict, va_paths: list[Path] | Path) -> list[str]:
                 merged[code] = dict(e, _tags=[host_tag] if host_tag else [])
                 continue
             if e.get("score") is not None:
-                cur["score"] = (e["score"] if cur.get("score") is None
-                                else max(cur["score"], e["score"]))
+                prev_score = cur.get("score")
+                if prev_score is None or e["score"] > prev_score:
+                    cur["score"] = e["score"]
+                    if e.get("cvss_vector"):
+                        cur["cvss_vector"] = e["cvss_vector"]
+            if e.get("cvss_vector") and not cur.get("cvss_vector"):
+                cur["cvss_vector"] = e["cvss_vector"]
             cur["exposure"] = _worst_exposure(cur.get("exposure", ""), e.get("exposure", ""))
             cur["report"] = _worst_level(cur.get("report", ""), e.get("report", ""))
             cur["risk"] = _worst_level(cur.get("risk", ""), e.get("risk", ""))
@@ -767,6 +772,11 @@ def apply_va_edits(ctx: dict, va_paths: list[Path] | Path) -> list[str]:
             g["solutions"] = e["solutions"]
         if e.get("score") is not None:
             g["cvss_max"] = e["score"]
+        if e.get("cvss_vector"):
+            g["cvss_vector"] = e["cvss_vector"]
+            ver = cvss.version_of(e["cvss_vector"])
+            if ver:
+                g["cvss_version"] = ver
         if e.get("exposure"):
             g["exposure"] = e["exposure"]
         if e.get("risk"):

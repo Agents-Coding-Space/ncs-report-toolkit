@@ -483,8 +483,13 @@ def _make_group(key: str, members: list[dict]) -> dict:
     best = max(members, key=lambda m: (m.get("cvss3") or m.get("cvss2") or -1))
     cvss_max = best.get("cvss3") or best.get("cvss2") or None
     # phiên bản CVSS thực tế của vector sinh ra điểm cao nhất (3.0 / 3.1)
-    cvss_version = cvss.version_of(
-        best.get("cvss3_vector") or best.get("cvss3_temporal_vector") or "") or ""
+    cvss_vector = (best.get("cvss3_vector") or best.get("cvss2_vector")
+                   or best.get("cvss3_temporal_vector") or "").strip()
+    cvss_version = cvss.version_of(cvss_vector) or ""
+    exp_order = {"Cao": 0, "Trung bình": 1, "Thấp": 2}
+    exps = [(m.get("exposure") or "").strip() for m in members
+            if (m.get("exposure") or "").strip() in exp_order]
+    exp_worst = min(exps, key=lambda e: exp_order[e]) if exps else ""
     cves, n_cve = _top_cves(members)
     mskb, n_kb = _uniq_join([k for m in members for k in (m.get("mskb") or [])], 8)
     sols, n_sol = _uniq_join([m.get("solution") for m in members], 4)
@@ -518,6 +523,8 @@ def _make_group(key: str, members: list[dict]) -> dict:
         "raw_severity": sev_max,               # alias để đối soát
         "cvss_max": cvss_max,
         "cvss_version": cvss_version,   # để nhãn card MC-xx ghi đúng v3.0 / v3.1
+        "cvss_vector": cvss_vector,
+        "exposure": exp_worst,
         "report_level": rep_max,               # mức đã review (cột D + DOCX)
         "n_crit": counts[SEV_CRIT], "n_high": counts[SEV_HIGH],
         "n_med": counts[SEV_MED], "n_low": counts[SEV_LOW],

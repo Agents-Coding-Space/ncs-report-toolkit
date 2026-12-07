@@ -233,6 +233,12 @@ SEV_STYLE = {"Nghiêm trọng": ("C00000", "FFFFFF", True),
              "Thấp": ("70AD47", "FFFFFF", True),
              "Thông tin": (None, None, None)}
 
+_EXP_COLOR = {
+    "Cao": "C00000",
+    "Trung bình": "806000",
+    "Thấp": "375623",
+}
+
 def _prio_style() -> dict:
     """SAMPLE.docx: P1..P4 tô nền, chữ mặc định — màu đọc từ ncs_config.json."""
     return {k: (v, None, None) for k, v in PRIO_FILL.items()}
@@ -597,7 +603,7 @@ def build(ctx: dict, out_docx: Path, template: Path) -> dict:
     _fill_metadata(doc, meta, project, date, hosts, _cvss_label(groups))
     _fill_scope(doc, hosts)
     _fill_summary(doc, hosts, stats, tot)
-    _fill_va_overview(doc, hosts, stats)
+    _fill_va_overview(doc, hosts, stats, tot)
     _fill_va_list(doc, groups)
     _fill_finding_cards(doc, groups)
     _fill_audit_overview(doc, hosts, stats)
@@ -805,7 +811,27 @@ def _cvss_label(groups) -> str:
     return "CVSS " + " / ".join(f"v{v}" for v in vers)
 
 
-def _fill_va_overview(doc, hosts, stats):
+def _fill_va_overview(doc, hosts, stats, tot=None):
+    if tot is None:
+        tot = Counter()
+        for s in (stats or {}).values():
+            for k in ("crit", "high", "med", "low", "info"):
+                tot[k] += s.get(k, 0)
+
+    for _, kind, t in _iter_body(doc):
+        if kind != "tbl" or len(t.rows) < 2 or len(t.columns) != 4:
+            continue
+        hdr = _table_header(t).lower()
+        r1_first = (t.rows[1].cells[0].text or "").strip().lower()
+        if all(w in hdr for w in ("nghiêm trọng", "cao", "trung bình")) and r1_first.startswith("số lượng"):
+            row = t.rows[1]
+            vals = [tot.get("crit", 0), tot.get("high", 0), tot.get("med", 0)]
+            for idx, v in enumerate(vals, 1):
+                set_cell(row.cells[idx], v, bold=(idx == 1 and bool(v)),
+                         align=WD_ALIGN_PARAGRAPH.CENTER)
+            _text_color(row.cells[1], "C00000" if tot.get("crit") else None)
+            return
+
     tbls = find_tables(doc, "Hostname", "Địa chỉ IP", "Nghiêm trọng")
     if not tbls:
         return
@@ -854,7 +880,7 @@ def _fill_va_list(doc, groups):
 
 # ---------------------------------------------------------------- 6. finding cards
 def _fill_finding_cards(doc, groups):
-    """Nhân bản cụm MC-01: Mini-title + bảng 3x4 + Mô tả + Ảnh hưởng + Khuyến nghị."""
+    """Nhân bản cụm MC-01: Mini-title + bảng 5x4 + Mô tả + Ảnh hưởng + Khuyến nghị."""
     if not groups:
         return
     body = doc.element.body
@@ -863,15 +889,15 @@ def _fill_finding_cards(doc, groups):
     for i, ch in enumerate(children):
         if ch.tag.split("}")[-1] != "p":
             continue
-        txt = _p_text(ch)
-        if txt.strip().startswith("MC-01."):
+        txt = _p_text(ch).strip()
+        if txt.startswith("MC-01.") or txt.startswith("4.3.1."):
             start = i
             break
     if start is None:
         return
 
     # cụm mẫu: 9 phần tử
-    # (Mini-title, tbl, p trống, 'Mô tả', desc, 'Ảnh hương', impact, 'Khuyến nghị', rec)
+    # (Mini-title, tbl, p trống, 'Mô tả', desc, 'Ảnh hưởng', impact, 'Khuyến nghị', rec)
     proto = children[start:start + 9]
     # xoá toàn bộ phần còn lại của §4.3 (từ phần tử thứ 8 tới trước Heading "5.")
     end = None
@@ -906,19 +932,47 @@ def _fill_one_card(doc, els, g):
     _keep_with_next(p_title)
 
     tbl = Table(els[1], doc)
+    added = len(tbl.rows) < 5
+    if len(tbl.rows) >= 3:
+        while len(tbl.rows) < 5:
+            add_row(tbl, template_idx=2)
     rows = tbl.rows
-    if len(rows) >= 3:
+    if len(rows) >= 5:
         lvl = _level(g)
         set_cell(rows[0].cells[1], lvl, bold=True)
         style_cell(rows[0].cells[1], SEV_STYLE, lvl)
         ver = g.get("cvss_version")
         if ver and "cvss" in (rows[0].cells[2].text or "").lower():
             set_cell(rows[0].cells[2], f"CVSS v{ver}")
-        set_cell(rows[0].cells[3], f"{g['cvss_max']:.1f}" if g["cvss_max"] else "—", bold=True)
+        set_cell(rows[0].cells[3], f"{g['cvss_max']:.1f}" if g.get("cvss_max") else "—", bold=True)
+
         set_cell(rows[1].cells[1], ", ".join(g["hosts"][:4]))
         set_cell(rows[1].cells[3], _prio_label(lvl), bold=True)
         _text_color(rows[1].cells[3], _prio_font(lvl))
-        set_cell(rows[2].cells[1], g["cves"][:300])
+
+        cves = (g.get("cves") or "").strip()
+        if not cves or cves == "—":
+            cves = ", ".join((g.get("cwe") or [])[:8]) or "—"
+        set_cell(rows[2].cells[1], cves[:300])
+
+        set_cell(rows[3].cells[0], "CVSS Vector")
+        if added:
+            shade_cell(rows[3].cells[0], "F2F2F2")
+        vec = (g.get("cvss_vector") or "").strip() or "—"
+        set_cell(rows[3].cells[1], vec)
+        _text_color(rows[3].cells[1], None)
+
+        set_cell(rows[4].cells[0], "Khả năng khai thác thực tế")
+        if added:
+            shade_cell(rows[4].cells[0], "F2F2F2")
+        exp = (g.get("exposure") or "").strip()
+        shade_cell(rows[4].cells[1], None)
+        if exp:
+            set_cell(rows[4].cells[1], exp, bold=True)
+            _text_color(rows[4].cells[1], _EXP_COLOR.get(exp))
+        else:
+            set_cell(rows[4].cells[1], _need("Khả năng khai thác"), highlight=True)
+            _text_color(rows[4].cells[1], None)
 
     # Mô tả
     desc = (g.get("description") or g.get("synopsis") or "").strip()
@@ -1108,12 +1162,26 @@ def _ordered_groups(agg, hosts, checklist):
 
 
 def _fill_group_stats(doc, hosts, checklist):
-    agg = _group_stats(hosts, checklist)
-    tbls = find_tables(doc, "Nhóm nội dung", "PASSED", "FAILED")
-    if not tbls:
+    t = None
+    in_stats = False
+    for _, kind, obj in _iter_body(doc):
+        if kind == "p":
+            if _is_toc(obj):
+                continue
+            txt = (obj.text or "").strip().lower()
+            if "thống kê theo nhóm nội dung" in txt:
+                in_stats = True
+                continue
+            if in_stats and re.match(r"^5\.[23]\.\d+\.\s*máy chủ", txt):
+                break
+        elif kind == "tbl" and in_stats:
+            hdr = _table_header(obj).lower()
+            if all(n in hdr for n in ("nhóm nội dung", "passed", "failed")):
+                t = obj
+                break
+    if t is None:
         return
-    # bảng đầu tiên = §5.2; các bảng sau = §5.3 per-host (xử lý riêng)
-    t = tbls[0]
+    agg = _group_stats(hosts, checklist)
     items = _ordered_groups(agg, hosts, checklist)
     rows = ensure_rows(t, len(items) + 1, keep=1, template_idx=1)
     tp = tf = 0
@@ -1145,17 +1213,24 @@ def _fill_group_stats(doc, hosts, checklist):
 
 # ---------------------------------------------------------------- 9. per-host 5.3
 def _fill_per_host_blocks(doc, hosts, checklist, stats):
-    """§5.3: 3 khối mẫu. Dùng đúng số host, xoá/thêm khối."""
+    """§5.2 / §5.3: 3 khối mẫu. Dùng đúng số host, xoá/thêm khối."""
     if not hosts:
         return
     body = doc.element.body
     children = list(body)
-    # tìm paragraph "5.3.1. Máy chủ"
-    idxs = [i for i, ch in enumerate(children)
-            if ch.tag.split("}")[-1] == "p" and "5.3.1. Máy chủ" in _p_text(ch)]
-    if not idxs:
+    # tìm paragraph "5.2.1. Máy chủ" hoặc "5.3.1. Máy chủ"
+    first = None
+    prefix = "5.2"
+    for i, ch in enumerate(children):
+        if ch.tag.split("}")[-1] != "p":
+            continue
+        m = re.match(r"^(5\.[23])\.\d+\.\s*Máy chủ", _p_text(ch).strip())
+        if m:
+            first = i
+            prefix = m.group(1)
+            break
+    if first is None:
         return
-    first = idxs[0]
     # khối = [p tiêu đề, p ghi chú, tbl, p trống]
     proto = children[first:first + 4]
     # xoá các khối mẫu còn lại + mọi thứ tới Heading "6."
@@ -1175,11 +1250,11 @@ def _fill_per_host_blocks(doc, hosts, checklist, stats):
     # bản đồ host → nhãn phụ lục (A.1, A.2, …, B.1, C.1 …)
     appendix_of = _appendix_of(hosts)
 
-    _fill_one_host_block(doc, proto, hosts[0], checklist, group_names, 1, appendix_of)
+    _fill_one_host_block(doc, proto, hosts[0], checklist, group_names, 1, appendix_of, prefix=prefix)
     cursor = proto[-1]
     for n, h in enumerate(hosts[1:], 2):
         new_els = clone_block(proto, after=cursor)
-        _fill_one_host_block(doc, new_els, h, checklist, group_names, n, appendix_of)
+        _fill_one_host_block(doc, new_els, h, checklist, group_names, n, appendix_of, prefix=prefix)
         cursor = new_els[-1]
 
 
@@ -1228,9 +1303,9 @@ def _set_appendix_note(p: Paragraph, apx_label: str) -> None:
     p._p.append(hl)
 
 
-def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_of):
+def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_of, prefix: str = "5.2"):
     p = Paragraph(els[0], doc)
-    _set_para_text(p, f"5.3.{seq}. Máy chủ ")
+    _set_para_text(p, f"{prefix}.{seq}. Máy chủ ")
     # Không set size: để cả dòng kế thừa style Normal, tránh lệch cỡ chữ với phần tiêu đề
     p.add_run(f"{host.label} – {host.ip}")
     _keep_with_next(p)
@@ -1640,7 +1715,7 @@ def _is_merged_appendix_table(tbl: Table) -> tuple[bool, int, int]:
         tr = tbl.rows[r_idx]._tr
         tcs = tr.findall(qn("w:tc"))
         first_txt = _p_text(tcs[0]).strip() if tcs else ""
-        if grp_idx < 0 and (len(tcs) == 2 or re.fullmatch(r"N\d+", first_txt)):
+        if grp_idx < 0 and (len(tcs) == 2 or re.fullmatch(r"(?:N)?\d+", first_txt)):
             grp_idx = r_idx
             continue
         if grp_idx >= 0 and len(tcs) >= 5 and "tự bổ sung" not in first_txt.lower():
@@ -1713,14 +1788,14 @@ def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
         for gi, grp_name in enumerate(ordered, 1):
             merged_tbl._tbl.append(copy.deepcopy(proto_grp))
             grow = merged_tbl.rows[-1]
-            set_cell(grow.cells[0], f"N{gi}", align=WD_ALIGN_PARAGRAPH.CENTER)
+            set_cell(grow.cells[0], str(gi), bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
             if len(grow.cells) > 1:
                 set_cell(grow.cells[1], grp_name, bold=True)
             for i, crit in enumerate(buckets.get(grp_name, []), 1):
                 overall, fail_ips = _crit_overall(crit, fam_hosts)
                 merged_tbl._tbl.append(copy.deepcopy(proto_item))
                 irow = merged_tbl.rows[-1]
-                vals = [i, crit.title, RESULT_VI.get(overall, overall),
+                vals = [f"{gi}.{i}", crit.title, RESULT_VI.get(overall, overall),
                         "\n".join(fail_ips) if fail_ips else "",
                         (crit.recommend or "") if overall in ("FAILED", "ERROR") else ""]
                 for c, v in enumerate(vals):
