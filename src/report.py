@@ -245,6 +245,7 @@ def _prio_style() -> dict:
 
 RESULT_STYLE = {"PASSED": ("E2EFDA", "375623", True),
                 "FAILED": ("FBE2D5", "C00000", True),
+                "CAUTION": ("FFE699", "833C00", True),
                 "WARNING": ("FFF2CC", "9C6500", True),
                 "ERROR": ("F8CBAD", "833C00", True),
                 "N/A": ("F2F2F2", "595959", True),
@@ -1724,29 +1725,29 @@ def _is_merged_appendix_table(tbl: Table) -> tuple[bool, int, int]:
     return (grp_idx >= 1 and item_idx >= 1, grp_idx, item_idx)
 
 
-_APPENDIX_RANK = {"ERROR": 5, "FAILED": 4, "WARNING": 3, "UNASSESSED": 2, "PASSED": 1, "N/A": 0}
+_APPENDIX_RANK = {"ERROR": 6, "FAILED": 5, "CAUTION": 4, "WARNING": 3, "UNASSESSED": 2, "PASSED": 1, "N/A": 0}
 _AFFECTED_LABEL = {
     "FAILED": "Không đạt",
     "ERROR": "Lỗi thực thi",
+    "CAUTION": "Cảnh báo",
     "WARNING": "Thủ công",
     "UNASSESSED": "Chưa đánh giá",
 }
+
+
+def _host_crit_status(crit, host, wanted: set[str], fallback: str) -> str:
+    its = [a for a in host.audits if a.code in wanted]
+    if not its:
+        return fallback
+    st = max(its, key=lambda a: _APPENDIX_RANK.get(a.result, -1)).result
+    return st if st in _APPENDIX_RANK else fallback
 
 
 def _crit_overall(crit, fam_hosts) -> tuple[str, list[str]]:
     """Tổng hợp kết quả 1 tiêu chí trên cả nhóm máy (không để trống + đủ IP chưa đạt)."""
     wanted = {crit.code} | set(crit.cis_ids)
     fallback = "WARNING" if crit.is_manual else "UNASSESSED"
-    per_host: list[tuple[str, str]] = []
-    for h in fam_hosts:
-        its = [a for a in h.audits if a.code in wanted]
-        if its:
-            st = max(its, key=lambda a: _APPENDIX_RANK.get(a.result, -1)).result
-            if st not in _APPENDIX_RANK:
-                st = fallback
-        else:
-            st = fallback
-        per_host.append((h.ip, st))
+    per_host = [(h.ip, _host_crit_status(crit, h, wanted, fallback)) for h in fam_hosts]
 
     if per_host:
         overall = max((st for _, st in per_host), key=lambda s: _APPENDIX_RANK.get(s, -1))
@@ -1760,6 +1761,37 @@ def _crit_overall(crit, fam_hosts) -> tuple[str, list[str]]:
     if len(distinct) == 1:
         return overall, [ip for ip, _ in affected]
     return overall, [f"{ip} ({_AFFECTED_LABEL[st]})" for ip, st in affected]
+
+
+def _crit_recommend(crit, fam_hosts, overall: str = "") -> str:
+    """Gộp khuyến nghị 1 tiêu chí: chỉ giữ 1 đoạn nếu giống nhau, ngược lại gắn tiền tố IP."""
+    wanted = {crit.code} | set(crit.cis_ids)
+    fallback = "WARNING" if crit.is_manual else "UNASSESSED"
+    base_raw = (crit.recommend or "").strip()
+    base_rec = "" if base_raw == "—" else base_raw
+
+    grouped: dict[str, list[str]] = {}
+    for h in fam_hosts:
+        st = _host_crit_status(crit, h, wanted, fallback)
+        rec_map = getattr(h, "audit_recommends", None) or {}
+        custom = (rec_map.get(crit.code) or "").strip()
+        if custom == "—":
+            custom = ""
+        has_custom = bool(custom and custom != base_rec)
+        if st not in ("FAILED", "ERROR", "CAUTION") and not has_custom:
+            continue
+        txt = custom or base_rec
+        if not txt:
+            continue
+        ips = grouped.setdefault(txt, [])
+        if h.ip and h.ip not in ips:
+            ips.append(h.ip)
+
+    if not grouped:
+        return ""
+    if len(grouped) == 1:
+        return next(iter(grouped))
+    return "\n".join(f"• {', '.join(ips)}: {txt}" for txt, ips in grouped.items())
 
 
 def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
@@ -1797,7 +1829,7 @@ def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
                 irow = merged_tbl.rows[-1]
                 vals = [f"{gi}.{i}", crit.title, RESULT_VI.get(overall, overall),
                         "\n".join(fail_ips) if fail_ips else "",
-                        (crit.recommend or "") if overall in ("FAILED", "ERROR") else ""]
+                        _crit_recommend(crit, fam_hosts, overall)]
                 for c, v in enumerate(vals):
                     if c < len(irow.cells):
                         set_cell(irow.cells[c], v,
@@ -1812,7 +1844,7 @@ def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
                 overall, fail_ips = _crit_overall(crit, fam_hosts)
                 vals = [i, crit.title, RESULT_VI.get(overall, overall),
                         "\n".join(fail_ips) if fail_ips else "",
-                        (crit.recommend or "") if overall in ("FAILED", "ERROR") else ""]
+                        _crit_recommend(crit, fam_hosts, overall)]
                 for c, v in enumerate(vals):
                     if c < len(row.cells):
                         set_cell(row.cells[c], v,

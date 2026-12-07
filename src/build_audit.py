@@ -61,7 +61,7 @@ RESULT_COL = 8             # cột H
 RISK_COL = 5               # cột E
 FORM_COL = 15              # cột O
 MANUAL_RESULT = "Cần kiểm tra thủ công"
-RESULTS = [RESULT_VI[k] for k in ("PASSED", "FAILED", "N/A", "WARNING", "ERROR", "UNASSESSED")]
+RESULTS = [RESULT_VI[k] for k in ("PASSED", "FAILED", "CAUTION", "N/A", "WARNING", "ERROR", "UNASSESSED")]
 RESULT_REV = {v: k for k, v in RESULT_VI.items()}
 SUM_W_IDX = {i: w for i, w in enumerate(SUM_W.values(), 1)}
 
@@ -204,6 +204,8 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row):
             f'+COUNTIFS({grp},"<>",{res},"Lỗi thực thi")',
             f'=COUNTIFS({grp},"<>",{res},"Không áp dụng")',
             f'=COUNTIFS({grp},"<>",{res},"Cần kiểm tra thủ công")'
+            f'+COUNTIFS({grp},"<>",{res},"Cảnh báo")'
+            f'+COUNTIFS({grp},"<>",{res},"Chưa đánh giá")'
             f'+COUNTIFS({grp},"<>",{res},"")',
         ]
         fills = ("FFC6EFCE", "FFFFC7CE", "FFF2F2F2", YELLOW)
@@ -325,7 +327,7 @@ def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
     # Conditional Formatting: cột E (mức độ rủi ro) và cột H (kết quả) tự đổi màu theo dropdown
     cf_level(ws, f"E{CHECK_FIRST}:E{span}", size=9)
     res_rng = f"H{CHECK_FIRST}:H{span}"
-    for key in ("PASSED", "FAILED", "ERROR", "WARNING", "N/A", "UNASSESSED"):
+    for key in ("PASSED", "FAILED", "CAUTION", "ERROR", "WARNING", "N/A", "UNASSESSED"):
         fill_c, font_c = RESULT_FILL[key]
         ws.conditional_formatting.add(res_rng, CellIsRule(
             operator="equal", formula=[f'"{RESULT_VI[key]}"'],

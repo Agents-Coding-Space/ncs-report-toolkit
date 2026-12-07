@@ -82,6 +82,7 @@
     "result": {
       "FAILED": "Không đạt",
       "PASSED": "Đạt",
+      "CAUTION": "Cảnh báo",
       "WARNING": "Cần kiểm tra thủ công",
       "ERROR": "Lỗi thực thi",
       "N/A": "Không áp dụng",
@@ -114,6 +115,10 @@
       "FAILED": [
         "FFFFC7CE",
         "FF9C0006"
+      ],
+      "CAUTION": [
+        "FFFFE699",
+        "FF833C00"
       ],
       "WARNING": [
         "FFFFEB9C",

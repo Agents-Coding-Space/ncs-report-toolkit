@@ -47,7 +47,7 @@ DEFAULTS: dict = {
         "priority": {"Nghiêm trọng": "P1 – Khẩn cấp", "Cao": "P2 – Cao",
                      "Trung bình": "P3 – Trung bình", "Thấp": "P4 – Thấp",
                      "Thông tin": "Theo dõi"},
-        "result": {"FAILED": "Không đạt", "PASSED": "Đạt",
+        "result": {"FAILED": "Không đạt", "PASSED": "Đạt", "CAUTION": "Cảnh báo",
                    "WARNING": "Cần kiểm tra thủ công", "ERROR": "Lỗi thực thi",
                    "N/A": "Không áp dụng", "UNASSESSED": "Chưa đánh giá"},
         "roadmap_status": "☐ Chưa làm",
@@ -63,6 +63,7 @@ DEFAULTS: dict = {
         "priority_font": {"P1": "C00000", "P2": "E26A0A", "P3": "BF8F00", "P4": "548235"},
         "roadmap_status_font": "7F7F7F",
         "result_fill": {"FAILED": ["FFFFC7CE", "FF9C0006"],
+                        "CAUTION": ["FFFFE699", "FF833C00"],
                         "WARNING": ["FFFFEB9C", "FF9C6500"],
                         "ERROR": ["FFF8CBAD", "FF833C00"],
                         "PASSED": ["FFC6EFCE", "FF006100"],
@@ -174,6 +175,7 @@ def apply() -> None:
     theme.PRIO_LABEL.update(lab["priority"])
     theme.RESULT_VI.clear()
     theme.RESULT_VI.update(lab["result"])
+    theme.RESULT_VI.setdefault("CAUTION", "Cảnh báo")
     theme.RESULT_VI.setdefault("UNASSESSED", "Chưa đánh giá")
     theme.ROADMAP_STATUS = lab.get("roadmap_status") or "\u2610 Ch\u01b0a l\u00e0m"
     imp = CFG.get("impact") or {}
@@ -193,6 +195,7 @@ def apply() -> None:
     theme.ROADMAP_STATUS_FONT = st.get("roadmap_status_font") or "7F7F7F"
     theme.RESULT_FILL.clear()
     theme.RESULT_FILL.update({k: tuple(v) for k, v in st["result_fill"].items()})
+    theme.RESULT_FILL.setdefault("CAUTION", ("FFFFE699", "FF833C00"))
     theme.RESULT_FILL.setdefault("UNASSESSED", ("FFF2F2F2", "FF595959"))
     theme.MAX_CELL = int(st["max_cell"])
 

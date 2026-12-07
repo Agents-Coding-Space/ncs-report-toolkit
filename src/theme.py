@@ -40,11 +40,12 @@ SEV_FONT = {SEV_CRIT: WHITE, SEV_HIGH: WHITE,
             SEV_MED: BLACK, SEV_LOW: WHITE, SEV_INFO: WHITE}
 
 # ---------------------------------------------------------------- kết quả audit
-RESULT_RANK = {"FAILED": 4, "ERROR": 3, "WARNING": 2, "PASSED": 1, "N/A": 0}
-RESULT_VI = {"FAILED": "Không đạt", "PASSED": "Đạt",
+RESULT_RANK = {"FAILED": 5, "ERROR": 4, "CAUTION": 3, "WARNING": 2, "PASSED": 1, "N/A": 0}
+RESULT_VI = {"FAILED": "Không đạt", "PASSED": "Đạt", "CAUTION": "Cảnh báo",
              "WARNING": "Cần kiểm tra thủ công", "ERROR": "Lỗi thực thi",
              "N/A": "Không áp dụng", "UNASSESSED": "Chưa đánh giá"}
 RESULT_FILL = {"FAILED": ("FFFFC7CE", "FF9C0006"),
+               "CAUTION": ("FFFFE699", "FF833C00"),
                "WARNING": ("FFFFEB9C", "FF9C6500"),
                "ERROR": ("FFF8CBAD", "FF833C00"),
                "PASSED": ("FFC6EFCE", "FF006100"),

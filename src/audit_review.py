@@ -26,13 +26,13 @@ from .xlsx_util import (add_dropdown, autoheight_all, cf_level, fit_height,
 REVIEW_STATUSES = [
     RESULT_VI["PASSED"],
     RESULT_VI["FAILED"],
+    RESULT_VI["CAUTION"],
     RESULT_VI["N/A"],
     RESULT_VI["WARNING"],
     RESULT_VI["ERROR"],
     RESULT_VI["UNASSESSED"],
 ]
-_REV_TO_KEY = {v.casefold(): k for k, v in RESULT_VI.items()}
-_TARGET_STATES_DEFAULT = {"WARNING", "ERROR", "UNASSESSED", ""}
+_TARGET_STATES_DEFAULT = {"CAUTION", "WARNING", "ERROR", "UNASSESSED", ""}
 _IPV4_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
 
 SUM_HDR = ["STT", "Hostname", "IP", "Nhóm HĐH", "Cần kiểm tra thủ công",
@@ -44,18 +44,20 @@ SUM_W = {"A": 6, "B": 24, "C": 16, "D": 12, "E": 16, "F": 14,
 GRP_HDR = ["STT", "Họ HĐH", "Mã kiểm tra", "Nhóm", "Hạng mục kiểm tra",
            "Mức độ rủi ro", "Trạng thái hiện tại", "Số máy",
            "Danh sách máy (Hostname / IP)", "Tiêu chí đạt (khuyến nghị)",
-           "Cách thức đánh giá", "Đánh giá sau review", "Bằng chứng", "Ghi chú"]
+           "Cách thức đánh giá", "Đánh giá sau review", "Bằng chứng",
+           "Ghi chú", "Khuyến nghị khắc phục"]
 GRP_W = {"A": 5, "B": 10, "C": 14, "D": 24, "E": 38, "F": 12, "G": 20, "H": 9,
-         "I": 28, "J": 36, "K": 36, "L": 22, "M": 36, "N": 28}
-GRP_TEXT_COLS = {3, 4, 5, 9, 10, 11, 13, 14}
+         "I": 28, "J": 36, "K": 36, "L": 22, "M": 36, "N": 28, "O": 44}
+GRP_TEXT_COLS = {3, 4, 5, 9, 10, 11, 13, 14, 15}
 
 DET_HDR = ["STT", "Hostname", "IP", "Họ HĐH", "Mã kiểm tra", "Nhóm",
            "Hạng mục kiểm tra", "Mức độ rủi ro", "Trạng thái hiện tại",
            "Bằng chứng gốc", "Tiêu chí đạt (khuyến nghị)", "Cách thức đánh giá",
-           "Đánh giá sau review", "Bằng chứng bổ sung", "Ghi chú"]
+           "Đánh giá sau review", "Bằng chứng bổ sung", "Ghi chú",
+           "Khuyến nghị khắc phục"]
 DET_W = {"A": 5, "B": 22, "C": 15, "D": 10, "E": 14, "F": 24, "G": 38, "H": 12,
-         "I": 20, "J": 42, "K": 36, "L": 36, "M": 22, "N": 36, "O": 28}
-DET_TEXT_COLS = {2, 5, 6, 7, 10, 11, 12, 14, 15}
+         "I": 20, "J": 42, "K": 36, "L": 36, "M": 22, "N": 36, "O": 28, "P": 44}
+DET_TEXT_COLS = {2, 5, 6, 7, 10, 11, 12, 14, 15, 16}
 
 
 def _is_audit_file(p: Path) -> bool:
@@ -82,12 +84,15 @@ def _status_key(label: str) -> str:
     if not txt:
         return ""
     low = txt.casefold()
-    if low in _REV_TO_KEY:
-        return _REV_TO_KEY[low]
+    for k, v in RESULT_VI.items():
+        if v.casefold() == low:
+            return k
     return {
         "pass": "PASSED", "passed": "PASSED",
         "fail": "FAILED", "failed": "FAILED",
-        "warning": "WARNING", "error": "ERROR",
+        "cảnh báo": "CAUTION", "caution": "CAUTION", "warning": "CAUTION",
+        "cần kiểm tra thủ công": "WARNING",
+        "error": "ERROR",
         "n/a": "N/A", "na": "N/A", "unassessed": "UNASSESSED",
     }.get(low, "")
 
@@ -97,7 +102,7 @@ def _status_display(key: str) -> str:
 
 
 def _add_result_cf(ws, rng: str, size: float = 9) -> None:
-    for key in ("PASSED", "FAILED", "ERROR", "WARNING", "N/A", "UNASSESSED"):
+    for key in ("PASSED", "FAILED", "CAUTION", "ERROR", "WARNING", "N/A", "UNASSESSED"):
         fill_c, font_c = RESULT_FILL[key]
         ws.conditional_formatting.add(rng, CellIsRule(
             operator="equal", formula=[f'"{RESULT_VI[key]}"'],
@@ -300,6 +305,7 @@ def _write_summary_sheet(ws, project: str, hosts_meta: list[tuple[str, str, str]
             f'=COUNTIFS({s_ip},{c_ip},{s_st},"{RESULT_VI["WARNING"]}")',
             f'=COUNTIFS({s_ip},{c_ip},{s_st},"{RESULT_VI["ERROR"]}")',
             f'=COUNTIFS({s_ip},{c_ip},{s_st},"{RESULT_VI["UNASSESSED"]}")'
+            f'+COUNTIFS({s_ip},{c_ip},{s_st},"{RESULT_VI["CAUTION"]}")'
             f'+COUNTIFS({s_ip},{c_ip},{s_st},"")',
             f'=COUNTIFS({s_ip},{c_ip},{s_cd},"<>")',
             f'=COUNTIFS({s_ip},{c_ip},{s_rv},"<>")',
@@ -319,12 +325,12 @@ def _write_summary_sheet(ws, project: str, hosts_meta: list[tuple[str, str, str]
 def _write_grouped_sheet(ws, project: str, groups: list[dict]) -> int:
     set_widths(ws, GRP_W)
     widths = {i: GRP_W[k] for i, k in enumerate(GRP_W, 1)}
-    title_block(ws, "N", "REVIEW NHANH THEO TIÊU CHÍ (GỘP CÁC MÁY CÙNG HỌ HĐH)", project, "",
-                "Điền cột L ('Đánh giá sau review') để áp hàng loạt cho mọi máy thuộc dòng đó. "
+    title_block(ws, "O", "REVIEW NHANH THEO TIÊU CHÍ (GỘP CÁC MÁY CÙNG HỌ HĐH)", project, "",
+                "Điền cột L ('Đánh giá sau review') hoặc M..O (Bằng chứng, Ghi chú, Khuyến nghị). "
                 "Muốn sửa riêng 1 máy, điền ở sheet 'Chi tiết từng máy' (ưu tiên ghi đè).")
     header_row(ws, 6, GRP_HDR, height=44, widths=widths)
 
-    rank = {"ERROR": 4, "FAILED": 3, "WARNING": 2, "UNASSESSED": 1}
+    rank = {"ERROR": 5, "FAILED": 4, "CAUTION": 3, "WARNING": 2, "UNASSESSED": 1}
     r = 7
     for idx, g in enumerate(groups, 1):
         worst_key = max(g["status_keys"], key=lambda k: rank.get(k, 0))
@@ -332,7 +338,7 @@ def _write_grouped_sheet(ws, project: str, groups: list[dict]) -> int:
         vals = [
             idx, g["os_family"], g["code"], g["group"] or "—", g["title"],
             g["risk"] or "—", _status_display(worst_key), len(g["hosts"]),
-            host_txt, g["criteria"] or "—", g["method"] or "—", "", "", "",
+            host_txt, g["criteria"] or "—", g["method"] or "—", "", "", "", "",
         ]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, clip(v))
@@ -340,7 +346,7 @@ def _write_grouped_sheet(ws, project: str, groups: list[dict]) -> int:
             cell.border = BORDER
             cell.alignment = AL("left", "top") if c in GRP_TEXT_COLS else AL("center", "center")
         zebra(ws, r, len(GRP_HDR))
-        for col in (12, 13, 14):
+        for col in (12, 13, 14, 15):
             ws.cell(r, col).fill = P(YELLOW)
         autoheight_all(ws, r, widths, len(GRP_HDR), cap=ROW_CAP, size=9)
         r += 1
@@ -353,15 +359,15 @@ def _write_grouped_sheet(ws, project: str, groups: list[dict]) -> int:
     _add_result_cf(ws, f"L7:L{span}", size=9)
     ws.conditional_formatting.add(f"L7:L{span}", FormulaRule(
         formula=['AND($C7<>"",L7="")'], stopIfTrue=True, fill=P_CF("FFFFEB9C")))
-    page(ws, "N", last, 6, "A7")
+    page(ws, "O", last, 6, "A7")
     return last
 
 
 def _write_detail_sheet(ws, project: str, rows: list[dict]) -> int:
     set_widths(ws, DET_W)
     widths = {i: DET_W[k] for i, k in enumerate(DET_W, 1)}
-    title_block(ws, "O", "CHI TIẾT TIÊU CHÍ AUDIT CẦN REVIEW THEO TỪNG MÁY", project, "",
-                "Điền cột M ('Đánh giá sau review'), N ('Bằng chứng bổ sung'), O ('Ghi chú'). "
+    title_block(ws, "P", "CHI TIẾT TIÊU CHÍ AUDIT CẦN REVIEW THEO TỪNG MÁY", project, "",
+                "Điền cột M ('Đánh giá sau review'), N ('Bằng chứng bổ sung'), O ('Ghi chú'), P ('Khuyến nghị khắc phục'). "
                 "Kết quả ở đây được ưu tiên ghi đè kết quả từ sheet 'Gộp theo tiêu chí' khi --apply.")
     header_row(ws, 6, DET_HDR, height=44, widths=widths)
 
@@ -371,7 +377,7 @@ def _write_detail_sheet(ws, project: str, rows: list[dict]) -> int:
             idx, rec["hostname"], rec["ip"], rec["os_family"], rec["code"],
             rec["group"] or "—", rec["title"], rec["risk"] or "—",
             rec["status"], clip(rec["evidence"]) if rec["evidence"] else "",
-            rec["criteria"] or "—", rec["method"] or "—", "", "", "",
+            rec["criteria"] or "—", rec["method"] or "—", "", "", "", "",
         ]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, clip(v))
@@ -379,7 +385,7 @@ def _write_detail_sheet(ws, project: str, rows: list[dict]) -> int:
             cell.border = BORDER
             cell.alignment = AL("left", "top") if c in DET_TEXT_COLS else AL("center", "center")
         zebra(ws, r, len(DET_HDR))
-        for col in (13, 14, 15):
+        for col in (13, 14, 15, 16):
             ws.cell(r, col).fill = P(YELLOW)
         autoheight_all(ws, r, widths, len(DET_HDR), cap=ROW_CAP, size=9)
         r += 1
@@ -392,7 +398,7 @@ def _write_detail_sheet(ws, project: str, rows: list[dict]) -> int:
     _add_result_cf(ws, f"M7:M{span}", size=9)
     ws.conditional_formatting.add(f"M7:M{span}", FormulaRule(
         formula=['AND($E7<>"",M7="")'], stopIfTrue=True, fill=P_CF("FFFFEB9C")))
-    page(ws, "O", last, 6, "A7")
+    page(ws, "P", last, 6, "A7")
     return last
 
 
@@ -416,18 +422,29 @@ def apply_review(review_path: str | Path, sys_dir: str | Path | None = None) -> 
             hdr_row = next(ws.iter_rows(min_row=6, max_row=6, values_only=True), ())
             hdr = {str(v).strip(): i for i, v in enumerate(hdr_row) if v and str(v).strip()}
             ic, ih, ir = hdr.get("Mã kiểm tra"), hdr.get("Danh sách máy (Hostname / IP)"), hdr.get("Đánh giá sau review")
-            ie, inote = hdr.get("Bằng chứng"), hdr.get("Ghi chú")
+            ie, inote, irec = hdr.get("Bằng chứng"), hdr.get("Ghi chú"), hdr.get("Khuyến nghị khắc phục")
             if ic is not None and ih is not None and ir is not None:
                 for row in ws.iter_rows(min_row=7, values_only=True):
                     code = str(row[ic] or "").strip() if ic < len(row) else ""
                     verdict = str(row[ir] or "").strip() if ir < len(row) else ""
-                    if not code or not verdict or not _status_key(verdict):
+                    rec_txt = str(row[irec] or "").strip() if (irec is not None and irec < len(row) and row[irec]) else ""
+                    skey = _status_key(verdict)
+                    if not code or (not skey and not rec_txt):
                         continue
                     ips = _IPV4_RE.findall(str(row[ih] or "") if ih < len(row) else "")
                     ev = str(row[ie] or "").strip() if (ie is not None and ie < len(row) and row[ie]) else ""
                     nt = str(row[inote] or "").strip() if (inote is not None and inote < len(row) and row[inote]) else ""
                     for ip in ips:
-                        updates[(ip, code)] = {"result": verdict, "evidence": ev, "note": nt}
+                        prev = updates.get((ip, code)) or {}
+                        if skey:
+                            prev["result"] = verdict
+                        if ev:
+                            prev["evidence"] = ev
+                        if nt:
+                            prev["note"] = nt
+                        if rec_txt:
+                            prev["recommend"] = rec_txt
+                        updates[(ip, code)] = prev
                         grouped_hits += 1
 
         if "Chi tiết từng máy" in wb_rev.sheetnames:
@@ -436,17 +453,28 @@ def apply_review(review_path: str | Path, sys_dir: str | Path | None = None) -> 
             hdr = {str(v).strip(): i for i, v in enumerate(hdr_row) if v and str(v).strip()}
             iip, ic, ir = hdr.get("IP"), hdr.get("Mã kiểm tra"), hdr.get("Đánh giá sau review")
             ie = hdr.get("Bằng chứng bổ sung") or hdr.get("Bằng chứng")
-            inote = hdr.get("Ghi chú")
+            inote, irec = hdr.get("Ghi chú"), hdr.get("Khuyến nghị khắc phục")
             if iip is not None and ic is not None and ir is not None:
                 for row in ws.iter_rows(min_row=7, values_only=True):
                     ip = str(row[iip] or "").strip() if iip < len(row) else ""
                     code = str(row[ic] or "").strip() if ic < len(row) else ""
                     verdict = str(row[ir] or "").strip() if ir < len(row) else ""
-                    if not ip or not code or not verdict or not _status_key(verdict):
+                    rec_txt = str(row[irec] or "").strip() if (irec is not None and irec < len(row) and row[irec]) else ""
+                    skey = _status_key(verdict)
+                    if not ip or not code or (not skey and not rec_txt):
                         continue
                     ev = str(row[ie] or "").strip() if (ie is not None and ie < len(row) and row[ie]) else ""
                     nt = str(row[inote] or "").strip() if (inote is not None and inote < len(row) and row[inote]) else ""
-                    updates[(ip, code)] = {"result": verdict, "evidence": ev, "note": nt}
+                    prev = updates.get((ip, code)) or {}
+                    if skey:
+                        prev["result"] = verdict
+                    if ev:
+                        prev["evidence"] = ev
+                    if nt:
+                        prev["note"] = nt
+                    if rec_txt:
+                        prev["recommend"] = rec_txt
+                    updates[(ip, code)] = prev
                     detail_hits += 1
     finally:
         wb_rev.close()
@@ -469,6 +497,7 @@ def apply_review(review_path: str | Path, sys_dir: str | Path | None = None) -> 
             c_res = hdr.get("Kết quả") or build_audit.RESULT_COL
             c_ev = hdr.get("Bằng chứng")
             c_note = hdr.get("Ghi chú")
+            c_rec = hdr.get("Khuyến nghị khắc phục")
             if not c_code:
                 continue
             touched = 0
@@ -477,20 +506,23 @@ def apply_review(review_path: str | Path, sys_dir: str | Path | None = None) -> 
                 upd = host_updates.get(code)
                 if not upd:
                     continue
-                skey = _status_key(upd["result"])
-                label = RESULT_VI.get(skey, upd["result"])
-                rc = ws.cell(r, c_res, label)
-                fill_c, font_c = RESULT_FILL.get(skey, ("FFFFFFFF", "FF000000"))
-                rc.fill = P(fill_c)
-                rc.font = F(9, True, font_c)
-                if c_ev and upd["evidence"]:
+                if upd.get("result"):
+                    skey = _status_key(upd["result"])
+                    label = RESULT_VI.get(skey, upd["result"])
+                    rc = ws.cell(r, c_res, label)
+                    fill_c, font_c = RESULT_FILL.get(skey, ("FFFFFFFF", "FF000000"))
+                    rc.fill = P(fill_c)
+                    rc.font = F(9, True, font_c)
+                if c_ev and upd.get("evidence"):
                     old_ev = str(ws.cell(r, c_ev).value or "").strip()
                     if not old_ev:
                         ws.cell(r, c_ev, upd["evidence"])
                     elif upd["evidence"] not in old_ev:
                         ws.cell(r, c_ev, f"{old_ev}\n\n[Review bổ sung]\n{upd['evidence']}")
-                if c_note and upd["note"]:
+                if c_note and upd.get("note"):
                     ws.cell(r, c_note, upd["note"])
+                if c_rec and upd.get("recommend"):
+                    ws.cell(r, c_rec, upd["recommend"])
                 touched += 1
             if touched:
                 wb.calculation.fullCalcOnLoad = True

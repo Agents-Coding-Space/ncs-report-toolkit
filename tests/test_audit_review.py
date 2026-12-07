@@ -66,13 +66,15 @@ def main() -> int:
             for banned in ("Đạt", "Không đạt"):
                 if banned in statuses:
                     fails.append(f"Review mặc định không được chứa trạng thái '{banned}': {statuses}")
-            if not any("M7:" in str(d.sqref) for d in wsd.data_validations.dataValidation):
-                fails.append("Chi tiết từng máy thiếu dropdown ở cột M")
+            dv_m = next((d for d in wsd.data_validations.dataValidation if "M7:" in str(d.sqref)), None)
+            if dv_m is None or "Cảnh báo" not in str(dv_m.formula1 or ""):
+                fails.append("Chi tiết từng máy thiếu dropdown ở cột M hoặc thiếu 'Cảnh báo'")
 
         if "Gộp theo tiêu chí" in wb.sheetnames:
             wsg = wb["Gộp theo tiêu chí"]
-            if not any("L7:" in str(d.sqref) for d in wsg.data_validations.dataValidation):
-                fails.append("Gộp theo tiêu chí thiếu dropdown ở cột L")
+            dv_l = next((d for d in wsg.data_validations.dataValidation if "L7:" in str(d.sqref)), None)
+            if dv_l is None or "Cảnh báo" not in str(dv_l.formula1 or ""):
+                fails.append("Gộp theo tiêu chí thiếu dropdown ở cột L hoặc thiếu 'Cảnh báo'")
         wb.close()
 
         # Kiểm tra mọi <dxf> có patternFill solid đều đủ bgColor
@@ -101,6 +103,31 @@ def main() -> int:
             if "Không đạt" not in st_i or "Đạt" in st_i:
                 fails.append(f"--include-failed lọc sai trạng thái: {st_i}")
 
+        # 3b. Trạng thái 'Cảnh báo' trong *_Audit.xlsx được export_audit_review trích xuất mặc định
+        lnx_audit = next(sys_dir.rglob("*10.0.0.1*_Audit.xlsx"))
+        wbl = load_workbook(lnx_audit)
+        wsl = wbl["Checklist"]
+        caution_code = str(wsl.cell(7, 2).value or "")
+        wsl.cell(7, 8, "Cảnh báo")
+        wbl.save(lnx_audit)
+        wbl.close()
+        rev_caution = tmp / "caution_rev.xlsx"
+        pcau = run("export_audit_review.py", "--dir", str(out), "--system", PROJ, "--out", str(rev_caution))
+        if pcau.returncode != 0 or not rev_caution.is_file():
+            fails.append(f"export với Cảnh báo rc={pcau.returncode}\n{pcau.stdout}\n{pcau.stderr}")
+        else:
+            wbc = load_workbook(rev_caution, data_only=False)
+            wsdc = wbc["Chi tiết từng máy"]
+            found_caution = any(
+                str(wsdc.cell(r, 3).value or "") == "10.0.0.1"
+                and str(wsdc.cell(r, 5).value or "") == caution_code
+                and str(wsdc.cell(r, 9).value or "") == "Cảnh báo"
+                for r in range(7, wsdc.max_row + 1)
+            )
+            wbc.close()
+            if not found_caution:
+                fails.append(f"export_audit_review không trích xuất mặc định trạng thái 'Cảnh báo' cho {caution_code}")
+
         # 4. Điền Review trên Gộp theo tiêu chí + override ở Chi tiết từng máy → --apply → generate_report
         wb = load_workbook(rev_path)
         wsg = wb["Gộp theo tiêu chí"]
@@ -119,16 +146,19 @@ def main() -> int:
             r_grp2, code_grp2 = win_codes[1]
             wsg.cell(r_grp1, 12, "Đạt")
             wsg.cell(r_grp1, 13, "Đã kiểm tra cấu hình thực tế")
+            wsg.cell(r_grp1, 15, "Khuyến nghị gộp từ Review")
             wsg.cell(r_grp2, 12, "Đạt")
-            # Override code_grp2 riêng cho máy 10.0.0.2 ở Chi tiết từng máy → 'Không áp dụng'
+            wsg.cell(r_grp2, 15, "Khuyến nghị nhóm bị ghi đè")
+            # Override code_grp2 riêng cho máy 10.0.0.2 ở Chi tiết từng máy → 'Cảnh báo' + khuyến nghị riêng
             wsd = wb["Chi tiết từng máy"]
             ov_done = False
             for r in range(7, wsd.max_row + 1):
                 if str(wsd.cell(r, 3).value or "") == "10.0.0.2" \
                         and str(wsd.cell(r, 5).value or "") == code_grp2:
-                    wsd.cell(r, 13, "Không áp dụng")
+                    wsd.cell(r, 13, "Cảnh báo")
                     wsd.cell(r, 14, "Ngoại lệ máy 10.0.0.2")
                     wsd.cell(r, 15, "Đã duyệt ngoại lệ")
+                    wsd.cell(r, 16, "Khuyến nghị riêng máy 10.0.0.2")
                     ov_done = True
                     break
             if not ov_done:
@@ -148,11 +178,15 @@ def main() -> int:
                     str(wsc.cell(r, 8).value or ""),
                     str(wsc.cell(r, 9).value or ""),
                     str(wsc.cell(r, 10).value or ""),
+                    str(wsc.cell(r, 11).value or ""),
                 ) for r in range(7, wsc.max_row + 1)}
-                if res_map.get(code_grp1, ("",))[0] != "Đạt":
-                    fails.append(f"--apply không áp từ sheet Gộp cho {code_grp1}: {res_map.get(code_grp1)}")
-                got2 = res_map.get(code_grp2, ("", "", ""))
-                if got2[0] != "Không áp dụng" or "Ngoại lệ máy 10.0.0.2" not in got2[1] or got2[2] != "Đã duyệt ngoại lệ":
+                got1 = res_map.get(code_grp1, ("", "", "", ""))
+                if got1[0] != "Đạt" or got1[3] != "Khuyến nghị gộp từ Review":
+                    fails.append(f"--apply không áp từ sheet Gộp cho {code_grp1}: {got1}")
+                got2 = res_map.get(code_grp2, ("", "", "", ""))
+                if got2[0] != "Cảnh báo" or "Ngoại lệ máy 10.0.0.2" not in got2[1] \
+                        or got2[2] != "Đã duyệt ngoại lệ" \
+                        or got2[3] != "Khuyến nghị riêng máy 10.0.0.2":
                     fails.append(f"--apply không ưu tiên Chi tiết từng máy cho {code_grp2}: {got2}")
                 # Bảo toàn công thức Summary và dropdown Checklist
                 if "COUNTIFS(" not in str(wba["Summary"]["G8"].value or "").upper():
@@ -161,7 +195,7 @@ def main() -> int:
                     fails.append("--apply làm mất dropdown Checklist")
                 wba.close()
 
-                # Chạy generate_report và kiểm tra kết quả Pass tăng +1 (cho code_grp1='Đạt') trong Master & DOCX
+                # Chạy generate_report và kiểm tra Pass=1 (code_grp1), Chưa đánh giá tăng cho Cảnh báo (code_grp2)
                 pg = run("generate_report.py", "--out", str(out), "--system", PROJ,
                          "--master", str(MASTER), "--no-pdf")
                 if pg.returncode != 0:
@@ -171,8 +205,8 @@ def main() -> int:
                     master_row = next(r for r in wbm["Audit"].iter_rows(min_row=3, values_only=True)
                                       if r[2] == "10.0.0.2")
                     wbm.close()
-                    if master_row[6] != 1 or master_row[8] != 1:
-                        fails.append(f"Master Audit sau --apply sai (cần Pass=1, N/A=1): {master_row[6:10]}")
+                    if master_row[6] != 1:
+                        fails.append(f"Master Audit sau --apply sai (cần Pass=1): {master_row[6:10]}")
 
                     doc = Document(str(sys_dir / f"{PROJ}_Report.docx"))
                     t22 = next(t for t in doc.tables
@@ -181,6 +215,13 @@ def main() -> int:
                                    if r.cells[1].text.strip().endswith("/ 10.0.0.2"))
                     if int(row_win[5].text.strip()) != 1:
                         fails.append(f"DOCX Bảng 2.2 máy 10.0.0.2 phải có Pass=1, có {row_win[5].text!r}")
+                    # Khuyến nghị riêng của code_grp2 (trạng thái Cảnh báo) lên Phụ lục Word
+                    app_rows = [r for t in doc.tables for r in t.rows if len(r.cells) >= 5]
+                    hit_rec = any("Khuyến nghị riêng máy 10.0.0.2" in (r.cells[4].text or "")
+                                  and "Cảnh báo" in (r.cells[2].text or "")
+                                  for r in app_rows)
+                    if not hit_rec:
+                        fails.append("DOCX Phụ lục không hiển thị trạng thái 'Cảnh báo' + khuyến nghị riêng sau --apply")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

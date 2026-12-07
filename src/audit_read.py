@@ -101,11 +101,19 @@ def apply_to_audits(host, rows: list[dict]) -> int:
     for a in host.audits:
         by_code.setdefault(a.code, []).append(a)
 
+    recs_map = getattr(host, "audit_recommends", None)
+    if recs_map is None:
+        recs_map = {}
+        host.audit_recommends = recs_map
+
     n = 0
     for rec in rows:
         code = rec.get("code") or ""
         if not code:
             continue
+        rec_txt = (rec.get("recommend") or "").strip()
+        if rec_txt and rec_txt != "—":
+            recs_map[code] = rec_txt
         new_res = _to_result(rec.get("result"))
         items = by_code.get(code)
         if items:
@@ -132,8 +140,10 @@ def apply_to_audits(host, rows: list[dict]) -> int:
 _RESULT_MAP = {
     "đạt": "PASSED", "pass": "PASSED", "passed": "PASSED",
     "không đạt": "FAILED", "fail": "FAILED", "failed": "FAILED",
+    "cảnh báo": "CAUTION", "caution": "CAUTION", "warning": "CAUTION",
     "không áp dụng": "N/A", "n/a": "N/A", "na": "N/A",
-    "cần kiểm tra thủ công": "WARNING", "warning": "WARNING",
+    "cần kiểm tra thủ công": "WARNING",
+    "chưa đánh giá": "UNASSESSED", "unassessed": "UNASSESSED",
     "lỗi thực thi": "ERROR", "error": "ERROR",
 }
 

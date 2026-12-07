@@ -1136,6 +1136,65 @@ def main() -> int:
                         fails.append("DOCX Khả năng khai thác 'Thấp' phải tô màu chữ 375623")
         wb.close()
 
+        # 10. Khuyến nghị riêng theo máy & trạng thái Cảnh báo (CAUTION)
+        from src import audit_read as ar_mod, checklist as ck_mod
+        from src.nessus import Audit as NesAudit, Host as NesHost
+        if ar_mod._to_result("Cảnh báo") != "CAUTION" or ar_mod._to_result("Warning") != "CAUTION" \
+                or ar_mod._to_result("Cần kiểm tra thủ công") != "WARNING":
+            fails.append("audit_read._to_result() ánh xạ sai Cảnh báo / Warning / Thủ công")
+
+        wb_au = openpyxl.load_workbook(audit_file, data_only=False)
+        try:
+            ws_au = wb_au["Checklist"]
+            dv_h = next((dv for dv in ws_au.data_validations.dataValidation if "H7" in str(dv.sqref)), None)
+            if dv_h is None or "Cảnh báo" not in str(dv_h.formula1 or ""):
+                fails.append("Audit Checklist cột H thiếu dropdown 'Cảnh báo'")
+        finally:
+            wb_au.close()
+
+        # Test gộp khuyến nghị khác/giống nhau + CAUTION trên bảng Phụ lục Word
+        au_ck = ck_mod.load(ROOT / "Assets" / "Checklist_Danh_gia_Goc.xlsx")
+        win_crits = au_ck.criteria("WIN")
+        if len(win_crits) >= 2:
+            c1, c2 = win_crits[0], win_crits[1]
+            ha = NesHost(ip="10.1.144.167", hostname="WIN-A", os="Windows Server 2022",
+                         os_family="WIN", audits=[
+                             NesAudit(code=c1.code, check_name=c1.title, result="FAILED"),
+                             NesAudit(code=c2.code, check_name=c2.title, result="PASSED"),
+                         ],
+                         audit_recommends={c1.code: "Bật chức năng A", c2.code: "Cùng bật chính sách X"})
+            hb = NesHost(ip="10.1.144.168", hostname="WIN-B", os="Windows Server 2022",
+                         os_family="WIN", audits=[
+                             NesAudit(code=c1.code, check_name=c1.title, result="CAUTION"),
+                             NesAudit(code=c2.code, check_name=c2.title, result="CAUTION"),
+                         ],
+                         audit_recommends={c1.code: "Bật chức năng B", c2.code: "Cùng bật chính sách X"})
+            same_rec = report._crit_recommend(c2, [ha, hb], "CAUTION")
+            if same_rec != "Cùng bật chính sách X":
+                fails.append(f"_crit_recommend khi giống nhau phải gọn 1 đoạn, có: {same_rec!r}")
+            multi_docx = out / "multi_rec.docx"
+            report.build({"project": PROJ, "date": "07/12/2026", "hosts": [ha, hb],
+                          "groups": [], "checklist": au_ck, "meta": {}},
+                         multi_docx, ROOT / "Assets" / "SAMPLE.docx")
+            mdoc = Document(str(multi_docx))
+            app_rows = [r for t in mdoc.tables for r in t.rows if len(r.cells) >= 5]
+            row_c1 = next((r for r in app_rows if r.cells[1].text.strip() == c1.title), None)
+            row_c2 = next((r for r in app_rows if r.cells[1].text.strip() == c2.title), None)
+            if row_c1 is None:
+                fails.append(f"DOCX Phụ lục không thấy tiêu chí {c1.code}")
+            else:
+                ips_txt = row_c1.cells[3].text
+                rec_txt = row_c1.cells[4].text
+                if "10.1.144.167 (Không đạt)" not in ips_txt or "10.1.144.168 (Cảnh báo)" not in ips_txt:
+                    fails.append(f"DOCX Phụ lục sai cột IP hỗn hợp FAILED/CAUTION: {ips_txt!r}")
+                if "• 10.1.144.167: Bật chức năng A" not in rec_txt \
+                        or "• 10.1.144.168: Bật chức năng B" not in rec_txt:
+                    fails.append(f"DOCX Phụ lục không tách khuyến nghị theo IP: {rec_txt!r}")
+            if row_c2 is None or row_c2.cells[2].text.strip() != "Cảnh báo" \
+                    or "10.1.144.168" not in row_c2.cells[3].text \
+                    or row_c2.cells[4].text.strip() != "Cùng bật chính sách X":
+                fails.append("DOCX Phụ lục sai hiển thị CAUTION / khuyến nghị gộp 1 đoạn")
+
     shutil.rmtree(out, ignore_errors=True)
 
     if fails:

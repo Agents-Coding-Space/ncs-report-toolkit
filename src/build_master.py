@@ -466,7 +466,8 @@ def _build_audit_sheet(ws, hosts, checklist, benchmark=""):
         vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—",
                 bench or need("Tiêu chuẩn đánh giá"),
                 res.get("PASSED", 0), res.get("FAILED", 0) + res.get("ERROR", 0),
-                res.get("N/A", 0), res.get("WARNING", 0) + res.get("", 0)]
+                res.get("N/A", 0),
+                res.get("CAUTION", 0) + res.get("WARNING", 0) + res.get("UNASSESSED", 0) + res.get("", 0)]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, v)
             cell.font = F(11)

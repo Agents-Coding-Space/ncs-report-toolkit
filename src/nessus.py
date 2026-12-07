@@ -163,6 +163,7 @@ class Host:
     scan_name: str = ""
     vulns: list[Vuln] = field(default_factory=list)
     audits: list[Audit] = field(default_factory=list)
+    audit_recommends: dict[str, str] = field(default_factory=dict)
     # --- gắn từ `2. Danh mục tài sản` ---
     asset_id: str = ""
     role: str = ""

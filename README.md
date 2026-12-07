@@ -61,17 +61,22 @@ ncs-report-toolkit/
 │       ├── Master*.xlsx             # [Tuỳ chọn] Ưu tiên cao hơn Master dùng chung
 │       └── Checklist*.xlsx          # [Tuỳ chọn] Ưu tiên *_Mapped.xlsx -> không có lấy gốc
 │
-└── outputs/                         # Kết quả đầu ra (tự sinh, tự tăng _v2, _v3 khi chạy lại)
-    └── <TenDuAn>/
-        ├── manifest.json            # Metadata kết nối giữa Bước 1 và Bước 2
-        ├── xlsx/
-        │   ├── <Hostname>-<IP>/
-        │   │   ├── <Hostname>-<IP>_VA.xlsx
-        │   │   └── <Hostname>-<IP>_Audit.xlsx
-        │   └── <TenDuAn>_Master.xlsx
-        ├── <TenDuAn>_Master.xlsx    # Bản Master đã đồng bộ sau Bước 2
-        ├── <TenDuAn>_Report.docx
-        └── <TenDuAn>_Report.pdf
+├── outputs/                         # Kết quả đầu ra (tự sinh, tự tăng _v2, _v3 khi chạy lại)
+│   └── <TenDuAn>/
+│       ├── manifest.json            # Metadata kết nối giữa Bước 1 và Bước 2
+│       ├── xlsx/
+│       │   ├── <Hostname>-<IP>/
+│       │   │   ├── <Hostname>-<IP>_VA.xlsx
+│       │   │   └── <Hostname>-<IP>_Audit.xlsx
+│       │   └── <TenDuAn>_Master.xlsx
+│       ├── <TenDuAn>_Audit_Review.xlsx  # [Tuỳ chọn] File review nhanh từ export_audit_review.py
+│       ├── <TenDuAn>_Master.xlsx    # Bản Master đã đồng bộ sau Bước 2
+│       ├── <TenDuAn>_Report.docx
+│       └── <TenDuAn>_Report.pdf
+│
+└── Masked/                          # [Tạo khi dùng sanitize.py] Bản ẩn danh sạch để đưa AI
+    ├── <TenDuAn>/                   # Dữ liệu đã mask (an toàn cho Agent CLI / Web AI)
+    └── .maps/                       # Bảng đối chiếu bí mật (bị chặn khỏi Git & Agent CLI)
 ```
 
 > **Thứ tự ưu tiên file đầu vào:** Tham số CLI (`--master` / `--checklist`) > Cùng thư mục dự án (`inputs/<TenDuAn>/`) > Thư mục `inputs/` dùng chung > Mặc định trong `Assets/`.
@@ -96,15 +101,15 @@ ncs-report-toolkit/
 | --- | --- | --- |
 | `<TenDuAn>_Master.xlsx` | `1. Thông tin khách hàng` | Điền các ô còn trống (tô đỏ nhạt): Khách hàng, Hợp đồng, Nhân sự, **Kết luận**… |
 | `<TenDuAn>_Master.xlsx` | `2. Danh mục tài sản` | Bổ sung `Vai trò`, `Môi trường`, `Vùng mạng/VLAN`, `Owner` (có sẵn dropdown); `Ghi chú` để trống mặc định để tự ghi. |
-| `<Host>_VA.xlsx` | `Tổng hợp theo nhóm` | Kiểm tra `Mức độ (Nessus)` (`C`), `Mức độ (báo cáo)` (`D`), xem `Mức độ sau review` / `Ưu tiên khắc phục`, điền **`Ảnh hưởng` (`Y`)**. |
-| `<Host>_VA.xlsx` | `Chi tiết lỗ hổng` | Điều chỉnh 8 metric CVSS (`V–AC`) và **`Khả năng khai thác thực tế` (`AF`)** nếu cần — `Điểm CVSS sau review`, `Mức độ sau review`, `Ưu tiên khắc phục` tự tính lại; `Ghi chú` (`U`) chỉ nhắc khi thiếu CVSS / vùng mạng. |
-| `<Host>_Audit.xlsx` | `Checklist` | Cập nhật cột **`Kết quả` (H)** (`Đạt` / `Không đạt` / `N/A` / `Cần kiểm tra thủ công` / `Chưa đánh giá`) — nền tự đổi màu theo dropdown; `Ghi chú` (`J`) để trống mặc định trừ lỗi thực thi. |
+| `<Host>_VA.xlsx` | `Tổng hợp theo nhóm` | Kiểm tra `Mức độ (Nessus)` (`C`), `Mức độ sau review` (`T`), `Ưu tiên khắc phục` (`U`), điền **`Ảnh hưởng` (`V`)**. |
+| `<Host>_VA.xlsx` | `Chi tiết lỗ hổng` | Điều chỉnh 8 metric CVSS (`R–Y`) và **`Khả năng khai thác thực tế` (`AB`)** *(tra cứu trên sheet `_CVSS` hiển thị, khoá chỉ đọc)* — `Điểm CVSS sau review` (`Z`), `Mức độ sau review` (`AC`), `Ưu tiên khắc phục` (`AD`) tự tính lại; `Ghi chú` (`Q`) chỉ nhắc khi thiếu CVSS / vùng mạng. |
+| `<Host>_Audit.xlsx` | `Checklist` | Cập nhật cột **`Kết quả` (H)** (`Đạt` / `Không đạt` / `Cảnh báo` / `N/A` / `Cần kiểm tra thủ công` / `Lỗi thực thi` / `Chưa đánh giá`) — nền tự đổi màu theo dropdown; sửa riêng `Khuyến nghị khắc phục` (`K`) cho từng máy nếu cần; `Ghi chú` (`J`) để trống mặc định trừ lỗi thực thi. |
 
 Sau khi chỉnh xong, nhấn **`Ctrl+S`** lưu file rồi chạy `python generate_report.py`. *(Nếu quên mở Excel bấm `Ctrl+S`, Bước 2 vẫn tự tính lại điểm CVSS, CVSS Vector và mức độ bằng Python.)*
 
 ### Review nhanh các mục Audit thủ công (`export_audit_review.py`)
 
-Trích lọc toàn bộ tiêu chí cần rà soát (`Cần kiểm tra thủ công`, `Lỗi thực thi`, `Chưa đánh giá`, ô trống; thêm `--include-failed` để gồm cả `Không đạt`) ra 1 file `<TenDuAn>_Audit_Review.xlsx` (3 sheet: `Tổng hợp`, `Gộp theo tiêu chí`, `Chi tiết từng máy`), sau khi điền xong thì nhập ngược về từng `*_Audit.xlsx`:
+Trích lọc toàn bộ tiêu chí cần rà soát (`Cảnh báo`, `Cần kiểm tra thủ công`, `Lỗi thực thi`, `Chưa đánh giá`, ô trống; thêm `--include-failed` để gồm cả `Không đạt`) ra 1 file `<TenDuAn>_Audit_Review.xlsx` (3 sheet: `Tổng hợp`, `Gộp theo tiêu chí`, `Chi tiết từng máy`), sau khi điền xong thì nhập ngược về từng `*_Audit.xlsx`:
 
 ```bash
 python export_audit_review.py --system DEMO
@@ -119,6 +124,9 @@ Khi `--apply`, kết quả ở `Chi tiết từng máy` được ưu tiên ghi �
 Công cụ ẩn danh 2 chiều chạy hoàn toàn offline cho `.nessus`, `.xlsx`, `.docx`, `.txt`, `.json`, `.xml`, `.audit` (bảo toàn công thức Excel, format Word, tên file và danh sách trắng `CVE`/`KB`/`CVSS`/số phiên bản):
 
 ```bash
+# 0. Chạy chế độ menu tương tác (tự dò dự án trong inputs/ / outputs/ / Masked/, hỗ trợ chọn nhiều: 1 / 1,3 / 1-4 / all)
+python sanitize.py
+
 # 1. Ẩn danh bản sạch vào Masked/<ten>/ + bảng map vào Masked/.maps/
 python sanitize.py mask inputs/<DuAn> --keywords "TenCongTy,TenDuAn,SoHD"
 # hoặc chọn nhanh theo tên dự án (ưu tiên outputs/<DuAn> rồi inputs/<DuAn>):
