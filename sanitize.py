@@ -207,60 +207,111 @@ def _clean_input(prompt: str) -> str:
     return input(prompt).strip().strip('"').strip("'")
 
 
-def _pick_mask_target(root: Path = ROOT) -> str | None:
-    items = _discover_mask_targets(root)
-    if items:
-        print("\nNguồn dự án hiện có:")
-        for idx, (source, name, _) in enumerate(items, 1):
-            print(f"  {idx}. [{source}] {' ' if source == 'inputs' else ''}{name}")
-        print("  0. Nhập đường dẫn file/thư mục khác")
-        sel = input("\nChọn số (Enter để thoát): ").strip()
-        if not sel:
-            return None
-        if sel == "0":
-            return _clean_input("Đường dẫn file/thư mục cần mask: ") or None
-        if sel.isdigit() and 1 <= int(sel) <= len(items):
-            chosen = items[int(sel) - 1][2]
-            print(f"  → Chọn: {chosen}")
-            return str(chosen)
-        p = Path(sel.strip('"').strip("'"))
-        if p.exists():
-            return str(p)
-        print(f"[ERR] Lựa chọn không hợp lệ: {sel}")
+def _parse_selection(raw: str, total: int) -> list[int] | None:
+    """Phân tích chuỗi chọn nhiều mục ('1', '1,3,5', '1-4', '1-3,6', 'all'/'a').
+
+    Trả danh sách số thứ tự 1-based đã khử trùng, giữ nguyên thứ tự chọn;
+    trả None nếu rỗng, sai cú pháp hoặc vượt phạm vi [1, total].
+    """
+    txt = (raw or "").strip().lower()
+    if not txt or total <= 0:
         return None
-    return _clean_input("Đường dẫn file/thư mục cần mask: ") or None
+    if txt in ("all", "a"):
+        return list(range(1, total + 1))
 
-
-def _pick_sanitized_target(root: Path = ROOT) -> tuple[str, str | None] | None:
-    items = _discover_sanitized(root)
-    if items:
-        print("\nBản đã mask trong Masked/:")
-        for idx, (name, _, map_path) in enumerate(items, 1):
-            hint = f"map: {map_path.name}" if map_path else "chưa có map mặc định"
-            print(f"  {idx}. {name} ({hint})")
-        print("  0. Nhập đường dẫn khác")
-        sel = input("\nChọn số (Enter để thoát): ").strip()
-        if not sel:
-            return None
-        if sel == "0":
-            target = _clean_input("Đường dẫn file/thư mục đã mask: ")
-            if not target:
+    picked: list[int] = []
+    for part in txt.replace(" ", "").split(","):
+        if not part:
+            continue
+        if "-" in part:
+            a, _, b = part.partition("-")
+            if not (a.isdigit() and b.isdigit()):
                 return None
-            tp = Path(target)
-            stem = tp.name if tp.is_dir() else tp.stem
-            cand = root / "Masked" / ".maps" / f"{stem}_secret_map.json"
-            return target, (str(cand) if cand.is_file() else None)
-        if sel.isdigit() and 1 <= int(sel) <= len(items):
-            _, target_path, map_path = items[int(sel) - 1]
-            print(f"  → Chọn: {target_path}")
-            return str(target_path), (str(map_path) if map_path else None)
+            lo, hi = sorted((int(a), int(b)))
+            picked.extend(range(lo, hi + 1))
+        elif part.isdigit():
+            picked.append(int(part))
+        else:
+            return None
+
+    if not picked or any(p < 1 or p > total for p in picked):
+        return None
+
+    out: list[int] = []
+    seen: set[int] = set()
+    for p in picked:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def _select_from_menu(labels: list[str], title: str,
+                      manual_prompt: str) -> tuple[list[int], str | None]:
+    """Hiển thị danh sách đánh số, trả (chỉ số 1-based, đường dẫn nhập tay nếu có)."""
+    if not labels:
+        custom = _clean_input(manual_prompt)
+        return [], (custom or None)
+
+    print(f"\n{title}")
+    for idx, text in enumerate(labels, 1):
+        print(f"  {idx:>2}. {text}")
+    print("   0. Nhập đường dẫn khác")
+
+    while True:
+        sel = input("\nChọn (vd 1 / 1,3 / 1-4 / all · 0 để nhập đường dẫn khác · Enter để thoát): ").strip()
+        if not sel:
+            return [], None
+        if sel == "0":
+            custom = _clean_input(manual_prompt)
+            return [], (custom or None)
+        indices = _parse_selection(sel, len(labels))
+        if indices is not None:
+            return indices, None
         p = Path(sel.strip('"').strip("'"))
         if p.exists():
-            return str(p), None
-        print(f"[ERR] Lựa chọn không hợp lệ: {sel}")
-        return None
-    target = _clean_input("Đường dẫn file/thư mục đã mask: ")
-    return (target, None) if target else None
+            return [], str(p)
+        print(f"  [!] Nhập lại: số 1..{len(labels)}, dấu phẩy (1,3), khoảng (1-4), all hoặc 0.")
+
+
+def _pick_mask_targets(root: Path = ROOT) -> list[str]:
+    items = _discover_mask_targets(root)
+    labels = [f"[{source}] {' ' if source == 'inputs' else ''}{name}" for source, name, _ in items]
+    indices, custom = _select_from_menu(
+        labels, "Nguồn dự án hiện có:", "Đường dẫn file/thư mục cần mask: ",
+    )
+    if custom:
+        return [custom]
+    chosen = [str(items[i - 1][2]) for i in indices]
+    for c in chosen:
+        print(f"  → Chọn: {c}")
+    return chosen
+
+
+def _default_map_for(target: str | Path, root: Path = ROOT) -> str | None:
+    tp = Path(target)
+    stem = tp.name if tp.is_dir() else tp.stem
+    cand = root / "Masked" / ".maps" / f"{stem}_secret_map.json"
+    return str(cand) if cand.is_file() else None
+
+
+def _pick_sanitized_targets(root: Path = ROOT) -> list[tuple[str, str | None]]:
+    items = _discover_sanitized(root)
+    labels = [
+        f"{name} ({f'map: {mp.name}' if mp else 'chưa có map mặc định'})"
+        for name, _, mp in items
+    ]
+    indices, custom = _select_from_menu(
+        labels, "Bản đã mask trong Masked/:", "Đường dẫn file/thư mục đã mask: ",
+    )
+    if custom:
+        return [(custom, _default_map_for(custom, root))]
+    picked: list[tuple[str, str | None]] = []
+    for i in indices:
+        _, target_path, map_path = items[i - 1]
+        print(f"  → Chọn: {target_path}")
+        picked.append((str(target_path), (str(map_path) if map_path else None)))
+    return picked
 
 
 def _interactive_menu() -> int:
@@ -272,43 +323,99 @@ def _interactive_menu() -> int:
     if not choice:
         return 0
     if choice == "1":
-        target = _pick_mask_target(ROOT)
-        if not target:
+        targets = _pick_mask_targets(ROOT)
+        if not targets:
             return 0
-        auto_master = _discover_master(Path(target), ROOT)
-        hint = f"tự dò: {auto_master}" if auto_master else "không thấy — bỏ qua"
-        master_in = _clean_input(f"File Master.xlsx bổ sung [Enter = {hint}]: ")
-        master = master_in or (str(auto_master) if auto_master else None)
-        out = _clean_input("Thư mục/file xuất [Enter = mặc định Masked/]: ") or None
-        map_file = _clean_input("File secret_map.json [Enter = mặc định Masked/.maps/]: ") or None
-        keywords = input("Từ khoá nhạy cảm cách nhau bởi dấu phẩy [Enter = bỏ qua]: ").strip()
-        return _run_mask(target, out, map_file, master, keywords)
+        if len(targets) == 1:
+            target = targets[0]
+            auto_master = _discover_master(Path(target), ROOT)
+            hint = f"tự dò: {auto_master}" if auto_master else "không thấy — bỏ qua"
+            master_in = _clean_input(f"File Master.xlsx bổ sung [Enter = {hint}]: ")
+            master = master_in or (str(auto_master) if auto_master else None)
+            out = _clean_input("Thư mục/file xuất [Enter = mặc định Masked/]: ") or None
+            map_file = _clean_input("File secret_map.json [Enter = mặc định Masked/.maps/]: ") or None
+            keywords = input("Từ khoá nhạy cảm cách nhau bởi dấu phẩy [Enter = bỏ qua]: ").strip()
+            return _run_mask(target, out, map_file, master, keywords)
+
+        keywords = input("\nTừ khoá nhạy cảm dùng chung cách nhau bởi dấu phẩy [Enter = bỏ qua]: ").strip()
+        ok = 0
+        for idx, target in enumerate(targets, 1):
+            print(f"\n[{idx}/{len(targets)}] Mask: {target}")
+            auto_master = _discover_master(Path(target), ROOT)
+            if auto_master:
+                print(f"[INFO] Tự dò Master: {auto_master}")
+            try:
+                rc = _run_mask(target, None, None,
+                               str(auto_master) if auto_master else None, keywords)
+                if rc == 0:
+                    ok += 1
+            except Exception as exc:
+                print(f"[ERR] {target}: {exc}")
+        print(f"\n[TỔNG KẾT] Mask: {ok}/{len(targets)} thành công.")
+        return 0 if ok == len(targets) else 1
+
     if choice == "2":
-        picked = _pick_sanitized_target(ROOT)
+        picked = _pick_sanitized_targets(ROOT)
         if not picked:
             return 0
-        target, auto_map = picked
-        if auto_map:
-            print(f"[INFO] Dùng map mặc định: {auto_map}")
-            map_file = auto_map
-        else:
-            map_file = _clean_input("Đường dẫn secret_map.json: ")
-        if not map_file:
-            print("[ERR] Cần đường dẫn file secret_map.json.")
-            return 2
-        out = _clean_input("Thư mục/file khôi phục [Enter = mặc định]: ") or None
-        return _run_restore(target, map_file, out)
+        if len(picked) == 1:
+            target, auto_map = picked[0]
+            if auto_map:
+                print(f"[INFO] Dùng map mặc định: {auto_map}")
+                map_file = auto_map
+            else:
+                map_file = _clean_input("Đường dẫn secret_map.json: ")
+            if not map_file:
+                print("[ERR] Cần đường dẫn file secret_map.json.")
+                return 2
+            out = _clean_input("Thư mục/file khôi phục [Enter = mặc định]: ") or None
+            return _run_restore(target, map_file, out)
+
+        ok = 0
+        for idx, (target, auto_map) in enumerate(picked, 1):
+            print(f"\n[{idx}/{len(picked)}] Restore: {target}")
+            map_file = auto_map or _clean_input(
+                f"Đường dẫn secret_map.json cho {Path(target).name} [Enter = bỏ qua]: "
+            )
+            if not map_file:
+                print(f"[SKIP] {target}: thiếu secret_map.json.")
+                continue
+            if auto_map:
+                print(f"[INFO] Dùng map mặc định: {auto_map}")
+            try:
+                if _run_restore(target, map_file, None) == 0:
+                    ok += 1
+            except Exception as exc:
+                print(f"[ERR] {target}: {exc}")
+        print(f"\n[TỔNG KẾT] Restore: {ok}/{len(picked)} thành công.")
+        return 0 if ok == len(picked) else 1
+
     if choice == "3":
-        picked = _pick_sanitized_target(ROOT)
+        picked = _pick_sanitized_targets(ROOT)
         if not picked:
             return 0
-        target, auto_map = picked
-        if auto_map:
-            print(f"[INFO] Dùng map mặc định: {auto_map}")
-            map_file = auto_map
-        else:
-            map_file = _clean_input("Đường dẫn secret_map.json [Enter = quét IP/MAC/email]: ") or None
-        return _run_check(target, map_file)
+        if len(picked) == 1:
+            target, auto_map = picked[0]
+            if auto_map:
+                print(f"[INFO] Dùng map mặc định: {auto_map}")
+                map_file = auto_map
+            else:
+                map_file = _clean_input("Đường dẫn secret_map.json [Enter = quét IP/MAC/email]: ") or None
+            return _run_check(target, map_file)
+
+        ok = 0
+        for idx, (target, auto_map) in enumerate(picked, 1):
+            print(f"\n[{idx}/{len(picked)}] Check: {target}")
+            if auto_map:
+                print(f"[INFO] Dùng map mặc định: {auto_map}")
+            try:
+                if _run_check(target, auto_map) == 0:
+                    ok += 1
+            except Exception as exc:
+                print(f"[ERR] {target}: {exc}")
+        print(f"\n[TỔNG KẾT] Check: {ok}/{len(picked)} sạch 100%.")
+        return 0 if ok == len(picked) else 1
+
     print(f"[ERR] Lựa chọn không hợp lệ: {choice}")
     return 2
 

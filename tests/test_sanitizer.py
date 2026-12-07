@@ -414,6 +414,24 @@ def main() -> int:
                         fails.append(f"mask output+manifest vẫn sót '{secret}' trong {nt!r}")
                 if "WIN-AUTH-01" not in nt:
                     fails.append("mask nhầm whitelist WIN-AUTH-01")
+
+        # 7. Bộ phân tích chuỗi chọn nhiều mục trong menu
+        sel_cases = [
+            ("1", 5, [1]),
+            ("1,3", 5, [1, 3]),
+            ("1-4", 5, [1, 2, 3, 4]),
+            ("1-2,5", 5, [1, 2, 5]),
+            ("3,1-3,5,1", 5, [3, 1, 2, 5]),
+            ("all", 5, [1, 2, 3, 4, 5]),
+            ("0", 5, None),
+            ("1-9", 5, None),
+            ("abc", 5, None),
+            ("", 5, None),
+        ]
+        for raw, total, expect in sel_cases:
+            got = sanitize_cli._parse_selection(raw, total)
+            if got != expect:
+                fails.append(f"_parse_selection({raw!r}, {total})={got!r}, cần {expect!r}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
