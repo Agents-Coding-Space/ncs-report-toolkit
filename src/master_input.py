@@ -166,7 +166,8 @@ def read_assets(master_path: str | Path) -> list[dict]:
         finally:
             with_headers.close()
 
-        columns = {**ASSET_COL, "asset_id": ASSET_ID_COL}
+        defaults = {**ASSET_COL, "asset_id": ASSET_ID_COL}
+        columns: dict[str, int] = {}
         for key, aliases in ASSET_HEADERS.items():
             for label in aliases:
                 col = positions.get(_asset_header(label))
@@ -174,11 +175,18 @@ def read_assets(master_path: str | Path) -> list[dict]:
                     columns[key] = col
                     break
 
+        # Không đọc nhầm dữ liệu của cột đã được nhận diện theo tiêu đề.
+        claimed = set(columns.values())
+        for key, col in defaults.items():
+            if col not in claimed:
+                columns.setdefault(key, col)
+
         out: list[dict] = []
         for idx, row in enumerate(ws.iter_rows(min_row=ASSET_FIRST,
                                               max_col=max(columns.values()),
                                               values_only=True), start=ASSET_FIRST):
-            rec = {key: _clean(row[col - 1]) for key, col in columns.items()}
+            rec = {key: _clean(row[columns[key] - 1]) if key in columns else ""
+                   for key in defaults}
             if rec["ip"] and rec["stt"].casefold() not in ("vd", "ví dụ", "vi du"):
                 out.append({"row": idx, **rec})
         return out

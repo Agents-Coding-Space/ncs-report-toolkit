@@ -557,6 +557,19 @@ def main() -> int:
     if len(assets) != 1 or any(assets[0].get(key) != val for key, val in expected.items()):
         fails.append(f"Bộ đọc Master sai khi đổi vị trí hoặc đổi nhãn cột: {assets}")
 
+    # Nhãn Ghi chú ở vị trí cũ của Asset_ID, nhưng không có cột Asset_ID.
+    wb = openpyxl.load_workbook(reordered_master)
+    ws = wb[master_input.ASSET_SHEET]
+    ws.delete_cols(17)
+    ws.cell(5, 16, "Ghi chú")
+    ws.cell(7, 16, "Không phải mã tài sản")
+    wb.save(reordered_master)
+    wb.close()
+    shifted = master_input.read_assets(reordered_master)
+    expected.update(asset_id="", note="Không phải mã tài sản")
+    if len(shifted) != 1 or any(shifted[0].get(key) != val for key, val in expected.items()):
+        fails.append(f"Fallback ghi đè cột Master đã có tiêu đề: {shifted}")
+
     ck = ck_mod.load(default_ck)
     h_cis = nessus.Host(ip="10.0.1.1", hostname="win-cis", os_family="WIN",
                         os="Microsoft Windows Server 2022 Standard Build 20348",
