@@ -850,5 +850,6 @@ def write_report(ctx: dict, out_dir: Path, opts: Options, no_pdf: bool = False) 
             outputs["pdf"] = pdf
             print(f"      {pdf}")
         else:
-            print("      [WARN] không xuất được PDF (thiếu Word COM?)")
+            reason = getattr(report, "LAST_PDF_ERROR", "") or "không rõ nguyên nhân"
+            print(f"      [WARN] không xuất được PDF: {reason}")
     return outputs

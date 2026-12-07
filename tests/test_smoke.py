@@ -1195,6 +1195,90 @@ def main() -> int:
                     or row_c2.cells[4].text.strip() != "Cùng bật chính sách X":
                 fails.append("DOCX Phụ lục sai hiển thị CAUTION / khuyến nghị gộp 1 đoạn")
 
+        # 11. export_pdf & write_report không nuốt lỗi mù + ExportAsFixedFormat
+        import contextlib
+        import io
+        import types
+        from unittest import mock
+
+        with mock.patch.object(report.shutil, "which", return_value=None):
+            fake_err_mod = types.ModuleType("win32com.client")
+
+            def _raise_com(_prog):
+                raise RuntimeError("Simulated Word COM lock")
+
+            fake_err_mod.DispatchEx = _raise_com
+            fake_err_mod.Dispatch = _raise_com
+            fake_pkg = types.ModuleType("win32com")
+            fake_pkg.client = fake_err_mod
+            with mock.patch.dict(sys.modules, {"win32com": fake_pkg, "win32com.client": fake_err_mod}):
+                res_err = report.export_pdf(docx)
+                if res_err != "" or "Simulated Word COM lock" not in (report.LAST_PDF_ERROR or ""):
+                    fails.append(f"export_pdf nuốt lỗi Word COM: res={res_err!r}, err={report.LAST_PDF_ERROR!r}")
+                buf = io.StringIO()
+                with mock.patch.object(report, "build", return_value={"path": str(docx)}), \
+                        contextlib.redirect_stdout(buf):
+                    pipeline.write_report(
+                        {"project": PROJ}, d,
+                        pipeline.Options(template=ROOT / "Assets" / "SAMPLE.docx"),
+                        no_pdf=False,
+                    )
+                if "Simulated Word COM lock" not in buf.getvalue():
+                    fails.append(f"write_report không in lý do lỗi PDF: {buf.getvalue()!r}")
+
+            with mock.patch.dict(sys.modules, {"win32com": None, "win32com.client": None}):
+                res_imp = report.export_pdf(docx)
+                if res_imp != "" or "pip install pywin32" not in (report.LAST_PDF_ERROR or ""):
+                    fails.append(f"export_pdf không báo thiếu pywin32: {report.LAST_PDF_ERROR!r}")
+
+            calls: dict[str, object] = {}
+
+            class _FakeDoc:
+                TablesOfContents = []
+
+                class Fields:
+                    @staticmethod
+                    def Update():
+                        calls["fields"] = True
+
+                @staticmethod
+                def Save():
+                    calls["save"] = True
+
+                @staticmethod
+                def ExportAsFixedFormat(OutputFileName, ExportFormat):
+                    calls["export"] = (OutputFileName, ExportFormat)
+
+                @staticmethod
+                def Close(SaveChanges=0):
+                    calls["close"] = SaveChanges
+
+            class _FakeWord:
+                Visible = True
+                DisplayAlerts = 1
+
+                class Documents:
+                    @staticmethod
+                    def Open(path, ReadOnly=False, AddToRecentFiles=False):
+                        calls["open"] = (path, ReadOnly, AddToRecentFiles)
+                        return _FakeDoc()
+
+                @staticmethod
+                def Quit():
+                    calls["quit"] = True
+
+            fake_ok = types.ModuleType("win32com.client")
+            fake_ok.DispatchEx = lambda _p: _FakeWord()
+            fake_ok_pkg = types.ModuleType("win32com")
+            fake_ok_pkg.client = fake_ok
+            with mock.patch.dict(sys.modules, {"win32com": fake_ok_pkg, "win32com.client": fake_ok}):
+                res_ok = report.export_pdf(docx)
+                exp_pdf = str(docx.resolve().with_suffix(".pdf"))
+                if res_ok != exp_pdf or report.LAST_PDF_ERROR != "":
+                    fails.append(f"export_pdf thành công sai kết quả: {res_ok!r}, err={report.LAST_PDF_ERROR!r}")
+                if calls.get("export") != (exp_pdf, 17) or calls.get("close") != 0 or not calls.get("quit"):
+                    fails.append(f"export_pdf không dùng ExportAsFixedFormat/Close(0)/Quit đúng chuẩn: {calls!r}")
+
     shutil.rmtree(out, ignore_errors=True)
 
     if fails:

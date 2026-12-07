@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import copy
 import re
+import shutil
+import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -2025,20 +2027,40 @@ def _rewrite_appendix_heading(doc, blk, label, os_text, fam_hosts):
 
 
 # ---------------------------------------------------------------- PDF
-def export_pdf(docx_path: Path, pdf_path: Path | None = None) -> str:
-    """Xuất PDF qua Word COM; trả về đường dẫn PDF hoặc '' nếu không có Word."""
-    docx_path = Path(docx_path).resolve()
-    pdf_path = Path(pdf_path).resolve() if pdf_path else docx_path.with_suffix(".pdf")
+LAST_PDF_ERROR = ""
+
+
+def _export_pdf_word(docx_path: Path, pdf_path: Path) -> tuple[str, str]:
     try:
         import win32com.client as win32
-    except ImportError:
-        return ""
-    word = None
+    except ImportError as exc:
+        return "", f"thiếu pywin32 (pip install pywin32): {exc}"
     try:
-        word = win32.DispatchEx("Word.Application")
+        import pythoncom
+    except ImportError:
+        pythoncom = None
+
+    com_init = False
+    word = None
+    doc = None
+    try:
+        if pythoncom is not None:
+            try:
+                pythoncom.CoInitialize()
+                com_init = True
+            except Exception:
+                pass
+        try:
+            word = win32.DispatchEx("Word.Application")
+        except Exception as exc:
+            err_txt = str(exc)
+            if isinstance(exc, AttributeError) or "CLSIDToClassMap" in err_txt or "gen_py" in err_txt:
+                word = win32.Dispatch("Word.Application")
+            else:
+                raise
         word.Visible = False
         word.DisplayAlerts = 0
-        doc = word.Documents.Open(str(docx_path), ReadOnly=False)
+        doc = word.Documents.Open(str(docx_path), ReadOnly=False, AddToRecentFiles=False)
         try:
             for toc in doc.TablesOfContents:
                 toc.Update()
@@ -2048,18 +2070,89 @@ def export_pdf(docx_path: Path, pdf_path: Path | None = None) -> str:
             doc.Fields.Update()
         except Exception:
             pass
-        doc.SaveAs(str(pdf_path), FileFormat=17)
-        doc.Close(SaveChanges=-1)
-        _cleanup_word_temp(docx_path.parent)
-        return str(pdf_path)
-    except Exception:
-        return ""
+        try:
+            doc.Save()
+        except Exception:
+            pass
+        pdf_path.parent.mkdir(parents=True, exist_ok=True)
+        doc.ExportAsFixedFormat(OutputFileName=str(pdf_path), ExportFormat=17)
+        return str(pdf_path), ""
+    except Exception as exc:
+        return "", (f"Word COM ({type(exc).__name__}: {exc}) — "
+                    f"kiểm tra file PDF đang mở hoặc tiến trình WINWORD.EXE treo ngầm")
     finally:
+        if doc is not None:
+            try:
+                doc.Close(SaveChanges=0)
+            except Exception:
+                pass
         if word is not None:
             try:
                 word.Quit()
             except Exception:
                 pass
+        if com_init and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+        _cleanup_word_temp(docx_path.parent)
+
+
+def _export_pdf_libreoffice(docx_path: Path, pdf_path: Path) -> tuple[str, str]:
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        return "", "không có LibreOffice (soffice)"
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run(
+            [soffice, "--headless", "--convert-to", "pdf",
+             "--outdir", str(pdf_path.parent), str(docx_path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+    except Exception as exc:
+        return "", f"LibreOffice ({type(exc).__name__}: {exc})"
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout or "").strip()
+        return "", f"LibreOffice (rc={proc.returncode}): {msg}"
+    generated = pdf_path.parent / f"{docx_path.stem}.pdf"
+    if generated.is_file() and generated.resolve() != pdf_path.resolve():
+        shutil.move(str(generated), str(pdf_path))
+    if not pdf_path.is_file():
+        return "", "LibreOffice không tạo ra file PDF"
+    return str(pdf_path), ""
+
+
+def export_pdf_with_reason(docx_path: Path, pdf_path: Path | None = None) -> tuple[str, str]:
+    """Xuất PDF qua Word COM (fallback LibreOffice); trả (đường_dẫn_pdf, lý_do_lỗi)."""
+    global LAST_PDF_ERROR
+    docx_p = Path(docx_path).resolve()
+    pdf_p = Path(pdf_path).resolve() if pdf_path else docx_p.with_suffix(".pdf")
+
+    out, word_err = _export_pdf_word(docx_p, pdf_p)
+    if out:
+        LAST_PDF_ERROR = ""
+        return out, ""
+
+    out_lo, lo_err = _export_pdf_libreoffice(docx_p, pdf_p)
+    if out_lo:
+        LAST_PDF_ERROR = ""
+        return out_lo, ""
+
+    if word_err.startswith("thiếu pywin32") and lo_err.startswith("không có LibreOffice"):
+        reason = f"{word_err}; và {lo_err}"
+    elif lo_err.startswith("không có LibreOffice"):
+        reason = word_err
+    else:
+        reason = f"{word_err}; fallback LibreOffice: {lo_err}"
+    LAST_PDF_ERROR = reason
+    return "", reason
+
+
+def export_pdf(docx_path: Path, pdf_path: Path | None = None) -> str:
+    """Xuất PDF qua Word COM (fallback LibreOffice); trả đường dẫn PDF hoặc ''."""
+    out, _ = export_pdf_with_reason(docx_path, pdf_path)
+    return out
 
 
 def _cleanup_word_temp(folder: Path) -> None:
