@@ -64,8 +64,8 @@ def scan_files(files: list[Path], rep: Report) -> tuple[dict[str, dict], dict[st
             for sheet in (GROUPS_SHEET, DETAIL_SHEET, INFO_SHEET, CVSS_SHEET):
                 if sheet not in wb.sheetnames:
                     rep.fail("2", f"{path.name}: thiếu sheet '{sheet}'")
-            if CVSS_SHEET in wb.sheetnames and wb[CVSS_SHEET].sheet_state != "veryHidden":
-                rep.fail("2", f"{path.name}: _CVSS phải veryHidden")
+            if CVSS_SHEET in wb.sheetnames and wb[CVSS_SHEET].sheet_state not in ("visible", "veryHidden"):
+                rep.fail("2", f"{path.name}: _CVSS sheet_state không hợp lệ ({wb[CVSS_SHEET].sheet_state})")
             if not getattr(wb.calculation, "fullCalcOnLoad", False):
                 rep.fail("2", f"{path.name}: thiếu fullCalcOnLoad")
 

@@ -3,7 +3,7 @@
 Sheet 1  Thông tin chung            — trạng thái quét từng máy
 Sheet 2  Tổng hợp theo nhóm         — 1 dòng / nhóm (MC-xx); cột cuối = Ảnh hưởng (nhập tay)
 Sheet 3  Chi tiết lỗ hổng           — 1 dòng / (host, plugin) + 15 dropdown + công thức
-Sheet 4  _CVSS (veryHidden)         — bảng tra hệ số / ngưỡng / ma trận / ưu tiên
+Sheet 4  _CVSS (hiển thị, khoá) — bảng tra hệ số / ma trận / hướng dẫn Vector CVSS v3.1
 
 Tuỳ chọn (config `va.extra_sheets = true`): thêm "Dữ liệu gốc Nessus" + "Đối soát dữ liệu".
 
@@ -174,7 +174,6 @@ def build(ctx: dict, out_path: Path) -> dict:
 
     ws4 = wb.create_sheet(cvss_excel.SHEET)
     cvss_excel.write_sheet(ws4)
-    ws4.sheet_state = "veryHidden"
 
     if extra:
         _sheet_raw(wb.create_sheet("Dữ liệu gốc Nessus"), project, date, hosts, note)

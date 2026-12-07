@@ -114,8 +114,22 @@ def main() -> int:
         for s in need:
             if s not in wb.sheetnames:
                 fails.append(f"{vp.parent.name}: VA thiếu sheet '{s}'")
-        if "_CVSS" in wb.sheetnames and wb["_CVSS"].sheet_state != "veryHidden":
-            fails.append("_CVSS phải veryHidden")
+        if "_CVSS" in wb.sheetnames:
+            wsc = wb["_CVSS"]
+            if wsc.sheet_state != "visible":
+                fails.append(f"_CVSS phải visible, có {wsc.sheet_state!r}")
+            if not wsc.protection.sheet:
+                fails.append("_CVSS phải bật protection.sheet=True để chống sửa nhầm")
+            if (wsc["A4"].value, wsc["B4"].value, wsc["D4"].value, wsc["E4"].value,
+                    wsc["D10"].value, wsc["G16"].value, wsc["L16"].value, wsc["M17"].value) != (
+                    "AV:N", 0.85, 9.0, "Nghiêm trọng", "Cao",
+                    "Mức CVSS \\ Exposure", "Mức độ", "P1"):
+                fails.append("_CVSS bị lệch tọa độ bảng tra cứu cũ A1:M21")
+            guide_txt = " ".join(str(wsc.cell(r, c).value or "")
+                                 for r in range(24, wsc.max_row + 1) for c in (1, 3, 6, 8))
+            for grp_tok in ("AV", "AC", "PR", "UI", "S", "C / I / A"):
+                if grp_tok not in guide_txt:
+                    fails.append(f"_CVSS thiếu bảng hướng dẫn nhóm '{grp_tok}'")
 
         grp_last = 6
         codes = set()

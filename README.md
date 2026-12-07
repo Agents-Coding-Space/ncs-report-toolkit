@@ -102,6 +102,18 @@ ncs-report-toolkit/
 
 Sau khi chỉnh xong, nhấn **`Ctrl+S`** lưu file rồi chạy `python generate_report.py`. *(Nếu quên mở Excel bấm `Ctrl+S`, Bước 2 vẫn tự tính lại điểm CVSS, CVSS Vector và mức độ bằng Python.)*
 
+### Review nhanh các mục Audit thủ công (`export_audit_review.py`)
+
+Trích lọc toàn bộ tiêu chí cần rà soát (`Cần kiểm tra thủ công`, `Lỗi thực thi`, `Chưa đánh giá`, ô trống; thêm `--include-failed` để gồm cả `Không đạt`) ra 1 file `<TenDuAn>_Audit_Review.xlsx` (3 sheet: `Tổng hợp`, `Gộp theo tiêu chí`, `Chi tiết từng máy`), sau khi điền xong thì nhập ngược về từng `*_Audit.xlsx`:
+
+```bash
+python export_audit_review.py --system DEMO
+python export_audit_review.py --system DEMO --include-failed
+python export_audit_review.py --apply outputs/DEMO/DEMO_Audit_Review.xlsx
+```
+
+Khi `--apply`, kết quả ở `Chi tiết từng máy` được ưu tiên ghi đè `Gộp theo tiêu chí` (cho phép chỉnh ngoại lệ từng máy); xong chạy `python generate_report.py --system DEMO` để cập nhật Master và Word.
+
 ## Ẩn danh dữ liệu trước khi đưa AI (`sanitize.py`)
 
 Công cụ ẩn danh 2 chiều chạy hoàn toàn offline cho `.nessus`, `.xlsx`, `.docx`, `.txt`, `.json`, `.xml`, `.audit` (bảo toàn công thức Excel, format Word, tên file và danh sách trắng `CVE`/`KB`/`CVSS`/số phiên bản):
@@ -150,9 +162,10 @@ python Skills/ncs-va-grouper/scripts/validate_va_enrichment.py --system-dir outp
 - **Chống bịa dữ liệu (Anti-hardcode)**: Mọi trường thông tin còn thiếu sẽ để trống hoặc hiện `[Cần điền ...]` **tô nền vàng** trong Word để người review thấy ngay.
 - **Không đổi tên cột tiêu đề** trong `Checklist*.xlsx`, `_VA.xlsx`, `_Audit.xlsx` (script định vị cột theo tên tiêu đề; có thể đổi thứ tự cột nhưng đổi tên sẽ không đọc được).
 - **Sheet `2. Danh mục tài sản` trong `Master.xlsx`**: nhận diện theo tên tiêu đề dòng 5 và fallback về vị trí cột mặc định `A..P` nếu tiêu đề bị đổi nhẹ.
-- **Kiểm thử tự động**: Chạy đủ 4 bộ test sau mỗi lần sửa code:
+- **Kiểm thử tự động**: Chạy đủ 5 bộ test sau mỗi lần sửa code:
 
 ```bash
+python tests/test_audit_review.py
 python tests/test_sanitizer.py
 python tests/test_smoke.py
 python tests/test_cis.py

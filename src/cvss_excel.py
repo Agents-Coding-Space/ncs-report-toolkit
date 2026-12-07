@@ -13,7 +13,7 @@ KHÔNG dùng hằng số cứng → hệ thống lớn không bị bỏ sót dò
 """
 from __future__ import annotations
 
-from . import cvss, risk, theme
+from . import cvss, risk, theme, xlsx_util
 
 SHEET = "_CVSS"
 
@@ -57,16 +57,83 @@ GRP = "'Tổng hợp theo nhóm'"
 HDR_ROW = 6
 
 
+def _style_box(ws, top: int, bottom: int, left: int, right: int,
+               hdr_rows: tuple[int, ...] = ()) -> None:
+    """Định dạng bảng tra cứu cũ (header navy, viền mỏng, giữ nguyên tọa độ)."""
+    for r in range(top, bottom + 1):
+        for c in range(left, right + 1):
+            cell = ws.cell(r, c)
+            cell.border = theme.BORDER
+            if r in hdr_rows:
+                cell.font = theme.F(10, True, theme.WHITE)
+                cell.fill = theme.P(theme.NAVY)
+                cell.alignment = theme.AL("center", "center")
+            else:
+                cell.font = theme.F(10)
+                cell.alignment = theme.AL("center", "center")
+
+
+def _paint_sev(cell, sev: str) -> None:
+    if sev in theme.SEV_FILL:
+        cell.fill = theme.P(theme.SEV_FILL[sev])
+        cell.font = theme.F(10, True, theme.SEV_FONT[sev])
+
+
+_GUIDE_ROWS = (
+    ("AV", "Attack Vector\n(Đường tấn công)", "N (Network)",
+     "Khai thác qua mạng (dịch vụ đang mở cổng ra mạng)."),
+    ("AV", "Attack Vector\n(Đường tấn công)", "A (Adjacent)",
+     "Chỉ khai thác được trong cùng mạng nội bộ/VLAN (ví dụ: ARP, Bluetooth, multicast)."),
+    ("AV", "Attack Vector\n(Đường tấn công)", "L (Local)",
+     "Phải đăng nhập trực tiếp vào máy chủ (SSH/console) mới khai thác được."),
+    ("AV", "Attack Vector\n(Đường tấn công)", "P (Physical)",
+     "Phải chạm tay vật lý vào phần cứng."),
+    ("AC", "Attack Complexity\n(Độ phức tạp khai thác)", "L (Low)",
+     "Khai thác trực diện, ổn định, không cần điều kiện đặc biệt."),
+    ("AC", "Attack Complexity\n(Độ phức tạp khai thác)", "H (High)",
+     "Cần điều kiện ngặt nghèo (race condition, cấu hình đặc thù, tấn công MITM trước…)."),
+    ("PR", "Privileges Required\n(Quyền tối thiểu cần có)", "N (None)",
+     "Không cần tài khoản/mật khẩu (khai thác trước xác thực)."),
+    ("PR", "Privileges Required\n(Quyền tối thiểu cần có)", "L (Low)",
+     "Cần tài khoản người dùng thường (user bình thường/guest)."),
+    ("PR", "Privileges Required\n(Quyền tối thiểu cần có)", "H (High)",
+     "Phải có sẵn quyền quản trị (root / Administrator / sa)."),
+    ("UI", "User Interaction\n(Tương tác người dùng)", "N (None)",
+     "Tự động khai thác không cần nạn nhân làm gì."),
+    ("UI", "User Interaction\n(Tương tác người dùng)", "R (Required)",
+     "Cần người dùng bấm link, mở file độc hại…"),
+    ("S", "Scope\n(Phạm vi ảnh hưởng)", "U (Unchanged)",
+     "Chỉ ảnh hưởng trong phạm vi phần mềm/dịch vụ bị lỗi."),
+    ("S", "Scope\n(Phạm vi ảnh hưởng)", "C (Changed)",
+     "Lỗi ở dịch vụ này nhưng chiếm/ảnh hưởng sang thành phần khác (ví dụ: thoát khỏi container, lỗi hypervisor, XSS chiếm quyền trên trình duyệt nạn nhân)."),
+    ("C / I / A", "Confidentiality / Integrity / Availability\n(Bảo mật / Toàn vẹn / Sẵn sàng)", "H (High)",
+     "Mất hoàn toàn (đọc hết DB, sửa/xóa toàn bộ file, sập hoàn toàn dịch vụ)."),
+    ("C / I / A", "Confidentiality / Integrity / Availability\n(Bảo mật / Toàn vẹn / Sẵn sàng)", "L (Low)",
+     "Mất một phần không kiểm soát được."),
+    ("C / I / A", "Confidentiality / Integrity / Availability\n(Bảo mật / Toàn vẹn / Sẵn sàng)", "N (None)",
+     "Không ảnh hưởng."),
+)
+
+
 def write_sheet(ws) -> None:
-    """Ghi toàn bộ bảng tra. Mọi nhãn lấy từ config → đổi JSON là đổi cả file."""
-    ws["A1"] = f"BẢNG TRA CVSS v{cvss.VERSION} — KHÔNG SỬA (script tự sinh)"
-    ws["A1"].font = theme.F(11, True, theme.NAVY)
+    """Ghi bảng tra CVSS v3.1 (A1:M21 cố định) + hướng dẫn Vector tiếng Việt (từ dòng 24)."""
+    widths = {"A": 12, "B": 10, "C": 4, "D": 15, "E": 15, "F": 4,
+              "G": 20, "H": 14, "I": 14, "J": 14, "K": 4, "L": 15, "M": 16}
+    xlsx_util.set_widths(ws, widths)
+
+    ws.merge_cells("A1:M1")
+    ws["A1"] = f"BẢNG TRA & HƯỚNG DẪN ĐÁNH GIÁ CVSS v{cvss.VERSION} (CHỈ ĐỌC — KHÔNG SỬA)"
+    ws["A1"].font = theme.F(12, True, theme.WHITE)
+    ws["A1"].fill = theme.P(theme.NAVY)
+    ws["A1"].alignment = theme.AL("center", "center")
+    ws.row_dimensions[1].height = 28
 
     ws[f"{KEY_COL}3"] = "Khóa metric"
     ws[f"{VAL_COL}3"] = "Hệ số"
     for i, (k, v) in enumerate(WEIGHTS):
         ws[f"{KEY_COL}{KEY_FIRST + i}"] = k
         ws[f"{VAL_COL}{KEY_FIRST + i}"] = v
+    _style_box(ws, 3, KEY_LAST, 1, 2, hdr_rows=(3,))
 
     ws[f"{TH_COL}3"] = "Ngưỡng điểm"
     ws[f"{GRADE_COL}3"] = "Mức độ"
@@ -78,10 +145,14 @@ def write_sheet(ws) -> None:
     for i, (score, label) in enumerate(rows):
         ws[f"{TH_COL}{TH_FIRST + i}"] = score
         ws[f"{GRADE_COL}{TH_FIRST + i}"] = label
+    _style_box(ws, 3, TH_LAST, 4, 5, hdr_rows=(3,))
+    for i, (_, label) in enumerate(rows):
+        _paint_sev(ws.cell(TH_FIRST + i, 5), label)
 
     ws[f"{TH_COL}{EXP_HDR_ROW}"] = "Exposure"
     for i, exp in enumerate(EXPOSURES):
         ws[f"{TH_COL}{EXP_FIRST + i}"] = exp
+    _style_box(ws, EXP_HDR_ROW, EXP_LAST, 4, 4, hdr_rows=(EXP_HDR_ROW,))
 
     ws[MTX_CORNER] = "Mức CVSS \\ Exposure"
     for j, exp in enumerate(EXPOSURES):
@@ -91,12 +162,72 @@ def write_sheet(ws) -> None:
         row = risk.RISK_MATRIX.get(grade, {})
         for j, exp in enumerate(EXPOSURES):
             ws.cell(MTX_FIRST + i, 8 + j, row.get(exp, grade))
+    _style_box(ws, MTX_FIRST - 1, MTX_LAST, 7, 10, hdr_rows=(MTX_FIRST - 1,))
+    for i, grade in enumerate(MTX_GRADES):
+        _paint_sev(ws.cell(MTX_FIRST + i, 7), grade)
+        for j in range(len(EXPOSURES)):
+            val = str(ws.cell(MTX_FIRST + i, 8 + j).value or "")
+            _paint_sev(ws.cell(MTX_FIRST + i, 8 + j), val)
 
     ws[PRIO_HDR] = "Mức độ"
     ws["M16"] = "Ưu tiên"
     for i, grade in enumerate(MTX_GRADES):
         ws.cell(PRIO_FIRST + i, 12, grade)
         ws.cell(PRIO_FIRST + i, 13, risk.PRIO.get(grade, ""))
+    _style_box(ws, PRIO_FIRST - 1, PRIO_LAST, 12, 13, hdr_rows=(PRIO_FIRST - 1,))
+    for i, grade in enumerate(MTX_GRADES):
+        _paint_sev(ws.cell(PRIO_FIRST + i, 12), grade)
+
+    # --- Bảng hướng dẫn đánh giá Vector CVSS v3.1 (dòng 24 trở đi) -----------
+    ws.merge_cells("A24:M24")
+    ws["A24"] = f"HƯỚNG DẪN ĐÁNH GIÁ LẠI VECTOR CVSS v{cvss.VERSION} THEO MÔI TRƯỜNG THỰC TẾ"
+    ws["A24"].font = theme.F(11, True, theme.NAVY)
+    ws["A24"].fill = theme.P(theme.BANNER)
+    ws["A24"].alignment = theme.AL("left", "center")
+    ws.row_dimensions[24].height = 24
+
+    ws.merge_cells("A25:M25")
+    ws["A25"] = ("Nếu giữ nguyên điểm của máy quét (như Nessus) thì giữ nguyên các giá trị ở cột V–AC; "
+                 "chỉ sửa khi thực tế triển khai làm thay đổi điều kiện tấn công.")
+    ws["A25"].font = theme.F(9, False, theme.GRAY_TXT, italic=True)
+    ws["A25"].alignment = theme.AL("left", "center")
+    ws.row_dimensions[25].height = 20
+
+    spans = ((1, 2, "Nhóm chỉ số"), (3, 5, "Chỉ số"), (6, 7, "Giá trị"),
+             (8, 13, "Ý nghĩa & Cách chọn theo môi trường thực tế"))
+    for c1, c2, title in spans:
+        ws.merge_cells(start_row=26, start_column=c1, end_row=26, end_column=c2)
+        for col in range(c1, c2 + 1):
+            cell = ws.cell(26, col)
+            cell.border = theme.BORDER
+            cell.fill = theme.P(theme.NAVY)
+        head = ws.cell(26, c1, title)
+        head.font = theme.F(10, True, theme.WHITE)
+        head.alignment = theme.AL("center", "center")
+    ws.row_dimensions[26].height = 26
+
+    for idx, (grp, metric, val, desc) in enumerate(_GUIDE_ROWS):
+        r = 27 + idx
+        vals_row = ((1, 2, grp, True, "center"),
+                    (3, 5, metric, False, "left"),
+                    (6, 7, val, True, "center"),
+                    (8, 13, desc, False, "left"))
+        for c1, c2, text, is_bold, halign in vals_row:
+            ws.merge_cells(start_row=r, start_column=c1, end_row=r, end_column=c2)
+            for col in range(c1, c2 + 1):
+                cell = ws.cell(r, col)
+                cell.border = theme.BORDER
+                if idx % 2 == 1:
+                    cell.fill = theme.P(theme.BAND)
+            c_main = ws.cell(r, c1, text)
+            c_main.font = theme.F(9, is_bold)
+            c_main.alignment = theme.AL(halign, "center")
+        xlsx_util.fit_height(ws, r, widths, size=9, min_h=20.0, pad=6.0)
+
+    ws.sheet_state = "visible"
+    ws.views.sheetView[0].showGridLines = True
+    ws.freeze_panes = "A2"
+    ws.protection.sheet = True
 
 
 # ---------------------------------------------------------------- công thức
