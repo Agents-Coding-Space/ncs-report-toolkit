@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from docx import Document
@@ -517,6 +519,10 @@ def main() -> int:
             got_m = san_mod.find_secret_map(q, root=dot_root)
             if got_m != dot_map:
                 fails.append(f"find_secret_map({q!r}) sai: {got_m!r}, cần {dot_map!r}")
+
+        fails.extend(test_ipv6_mask_restore_unmask_check(tmp, san_mod))
+        fails.extend(test_nessus_extended_seed_and_discover(tmp, san_mod))
+        fails.extend(test_large_nessus_performance(tmp, san_mod))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -527,6 +533,181 @@ def main() -> int:
         return 1
     print("PASS — mask → check (0 leak) → restore 4 định dạng + whitelist + công thức Excel + phát hiện rò rỉ OK")
     return 0
+
+
+def test_ipv6_mask_restore_unmask_check(tmp: Path, san_mod) -> list[str]:
+    fails: list[str] = []
+    v6_in = tmp / "ipv6_in"
+    v6_in.mkdir(parents=True)
+    orig = (
+        "Host link-local: fe80::1a2b:3c4d:5e6f:7890 at 12:34:56\n"
+        "Host ULA: fd12:3456:789a::10 loopback ::1\n"
+        "NIC MAC: AA:BB:CC:DD:EE:FF\n"
+    )
+    (v6_in / "ipv6.txt").write_text(orig, encoding="utf-8")
+
+    masked_dir = tmp / "ipv6_masked"
+    mpath = tmp / "ipv6_map.json"
+    san_mod.mask_path(v6_in, out_dir=masked_dir, map_path=mpath)
+
+    masked_txt = (masked_dir / "ipv6.txt").read_text(encoding="utf-8")
+    for leak in ("fe80::1a2b:3c4d:5e6f:7890", "fd12:3456:789a::10", "AA:BB:CC:DD:EE:FF"):
+        if leak in masked_txt:
+            fails.append(f"IPv6/MAC chưa được mask: {leak}")
+    if "2001:db8::" not in masked_txt:
+        fails.append(f"Không thấy dải RFC 3849 2001:db8:: trong bản mask: {masked_txt!r}")
+    for keep in ("::1", "12:34:56"):
+        if keep not in masked_txt:
+            fails.append(f"Bị mask nhầm giá trị loại trừ {keep}: {masked_txt!r}")
+
+    leaks_clean = san_mod.check_path(masked_dir, mpath)
+    if leaks_clean:
+        fails.append(f"check_path bản mask IPv6 phải rỗng, lại thấy: {leaks_clean}")
+
+    hits_nomap = san_mod.detect_masked_tokens(masked_dir, map_path=None, extensions={".txt"})
+    if len([h for h in hits_nomap if h["fake"].lower().startswith("2001:db8::")]) < 2:
+        fails.append(f"detect_masked_tokens(map=None) không nhận diện đủ IPv6 giả: {hits_nomap}")
+
+    um_copy = tmp / "ipv6_unmask_copy"
+    um_copy.mkdir(parents=True)
+    (um_copy / "note.txt").write_text(masked_txt, encoding="utf-8")
+    um_res = san_mod.unmask_in_place(um_copy, mpath, extensions={".txt"})
+    unmasked_txt = (um_copy / "note.txt").read_text(encoding="utf-8")
+    if um_res["replacements"] < 3 or unmasked_txt != orig:
+        fails.append(f"unmask_in_place IPv6 sai: res={um_res}, text={unmasked_txt!r}")
+
+    restored_dir = tmp / "ipv6_restored"
+    san_mod.restore_path(masked_dir, mpath, out_dir=restored_dir)
+    restored_txt = (restored_dir / "ipv6.txt").read_text(encoding="utf-8")
+    if restored_txt != orig:
+        fails.append(f"restore_path IPv6 không khớp bản gốc: {restored_txt!r}")
+
+    raw_leak_file = tmp / "ipv6_raw_leak.txt"
+    raw_leak_file.write_text("Leaked ULA fd12:3456:789a::99 and LL fe80::cafe:babe\n", encoding="utf-8")
+    raw_leaks = san_mod.check_path(raw_leak_file, map_path=None)
+    v6_kinds = [x for x in raw_leaks if x["kind"] == "ipv6"]
+    if len(v6_kinds) != 2:
+        fails.append(f"check_path(map=None) phải bắt 2 IPv6 rò rỉ, được: {raw_leaks}")
+    return fails
+
+
+def test_nessus_extended_seed_and_discover(tmp: Path, san_mod) -> list[str]:
+    fails: list[str] = []
+    ext_in = tmp / "nessus_ext_in"
+    ext_in.mkdir(parents=True)
+    orig_xml = (
+        '<?xml version="1.0" ?>\n'
+        '<NessusClientData_v2>\n'
+        '<Report name="ExtScan">\n'
+        '<ReportHost name="10.20.30.40">\n'
+        '<HostProperties>\n'
+        '<tag name="host-ip">10.20.30.40</tag>\n'
+        '<tag name="host-rdns">srv-rdns01.corp.intra</tag>\n'
+        '<tag name="system-netbios-name">SYS-NB-01</tag>\n'
+        '<tag name="host-ipv6">fd00:10:20::40</tag>\n'
+        '<tag name="operating-system">Microsoft Windows Server 2022 Standard</tag>\n'
+        '</HostProperties>\n'
+        '<ReportItem port="443" svc_name="www" protocol="tcp" severity="2" pluginID="10001" pluginName="TLS Cert">\n'
+        '<plugin_output>\n'
+        'UNC Share: \\\\CORP-FS01\\Shared\\Reports\n'
+        'URLs: https://portal.abc.intra/login and wiki.team.office\n'
+        'Subject: CN=portal.abc.intra, O=Cong Ty TNHH Mau Test, C=VN\n'
+        'Issuer: O=DigiCert Inc, CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1\n'
+        '</plugin_output>\n'
+        '</ReportItem>\n'
+        '</ReportHost>\n'
+        '</Report>\n'
+        '</NessusClientData_v2>\n'
+    )
+    (ext_in / "ext.nessus").write_text(orig_xml, encoding="utf-8")
+
+    masked_dir = tmp / "nessus_ext_masked"
+    mpath = tmp / "nessus_ext_map.json"
+    san_mod.mask_path(ext_in, out_dir=masked_dir, map_path=mpath)
+
+    masked_file = masked_dir / "ext.nessus"
+    try:
+        ET.parse(str(masked_file))
+    except ET.ParseError as exc:
+        fails.append(f".nessus mở rộng sau mask lỗi XML: {exc}")
+
+    masked_txt = masked_file.read_text(encoding="utf-8")
+    for secret in (
+        "10.20.30.40", "srv-rdns01.corp.intra", "SYS-NB-01", "fd00:10:20::40",
+        "CORP-FS01", "portal.abc.intra", "wiki.team.office", "Cong Ty TNHH Mau Test",
+    ):
+        if secret in masked_txt:
+            fails.append(f"Lộ thông tin trong ext.nessus đã mask: {secret}")
+    for keep in ("DigiCert Inc", "Microsoft Windows Server 2022 Standard"):
+        if keep not in masked_txt:
+            fails.append(f"Bị mask nhầm dữ liệu công khai/OS chuẩn: {keep}")
+
+    leaks = san_mod.check_path(masked_dir, mpath)
+    if leaks:
+        fails.append(f"check_path(ext.nessus) còn rò rỉ: {leaks}")
+
+    restored_dir = tmp / "nessus_ext_restored"
+    san_mod.restore_path(masked_dir, mpath, out_dir=restored_dir)
+    if (restored_dir / "ext.nessus").read_text(encoding="utf-8") != orig_xml:
+        fails.append("restore_path(ext.nessus) không khớp 100% XML gốc")
+    return fails
+
+
+def test_large_nessus_performance(tmp: Path, san_mod) -> list[str]:
+    fails: list[str] = []
+    perf_in = tmp / "perf_in"
+    perf_in.mkdir(parents=True)
+    header = (
+        '<?xml version="1.0" ?>\n<NessusClientData_v2>\n<Report name="PerfScan">\n'
+        '<ReportHost name="10.88.1.10"><HostProperties>'
+        '<tag name="host-ip">10.88.1.10</tag>'
+        '<tag name="host-fqdn">app01.bank.intra</tag>'
+        '<tag name="host-ipv6">fd00:88::10</tag>'
+        '</HostProperties>\n'
+    )
+    item_tpl = (
+        '<ReportItem port="443" svc_name="www" protocol="tcp" severity="2" '
+        'pluginID="{pid}" pluginName="Sample Finding {pid}">'
+        '<cve>CVE-2024-12345</cve>'
+        '<cvss3_vector>CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</cvss3_vector>'
+        '<cpe>cpe:/a:microsoft:iis:10.0</cpe>'
+        '<description>Host 10.88.1.10 (app01.bank.intra, fd00:88::10) exposes service 10.88.1.11.</description>'
+        '<plugin_output>Observed endpoint 10.88.1.10 and peer 10.88.1.12 with CVE-2024-12345.</plugin_output>'
+        '</ReportItem>\n'
+    )
+    footer = '</ReportHost>\n</Report>\n</NessusClientData_v2>\n'
+    nessus_p = perf_in / "large.nessus"
+    with nessus_p.open("w", encoding="utf-8") as fh:
+        fh.write(header)
+        for i in range(7500):
+            fh.write(item_tpl.format(pid=20000 + i))
+        fh.write(footer)
+
+    size_mb = nessus_p.stat().st_size / (1024 * 1024)
+    if size_mb < 2.0:
+        fails.append(f"File test hiệu năng quá nhỏ: {size_mb:.2f} MB")
+
+    masked_dir = tmp / "perf_masked"
+    mpath = tmp / "perf_map.json"
+    t0 = time.perf_counter()
+    san_mod.mask_path(perf_in, out_dir=masked_dir, map_path=mpath)
+    t1 = time.perf_counter()
+    leaks = san_mod.check_path(masked_dir, mpath)
+    t2 = time.perf_counter()
+    mask_s = t1 - t0
+    check_s = t2 - t1
+    total_s = t2 - t0
+    print(f"  [PERF] {size_mb:.2f} MB .nessus (7500 ReportItem): mask={mask_s:.2f}s check={check_s:.2f}s total={total_s:.2f}s")
+
+    if total_s >= 5.0:
+        fails.append(f"Hiệu năng xử lý .nessus {size_mb:.2f} MB quá chậm: {total_s:.2f}s (>= 5.0s)")
+    if leaks:
+        fails.append(f"check_path file lớn còn {len(leaks)} rò rỉ: {leaks[:3]}")
+    try:
+        ET.parse(str(masked_dir / "large.nessus"))
+    except ET.ParseError as exc:
+        fails.append(f"large.nessus sau mask lỗi XML: {exc}")
+    return fails
 
 
 if __name__ == "__main__":

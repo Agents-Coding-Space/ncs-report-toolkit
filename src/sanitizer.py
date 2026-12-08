@@ -10,6 +10,9 @@ AI bên ngoài / Agent CLI:
 """
 from __future__ import annotations
 
+import bisect
+import functools
+import ipaddress
 import json
 import os
 import re
@@ -36,18 +39,46 @@ PUBLIC_DOMAINS = frozenset({
     "purl.org", "xmlsoap.org", "localhost",
 })
 
-_DOMAIN_TLDS = r"(?:gov\.vn|edu\.vn|org\.vn|com\.vn|net\.vn|vn|local|corp|internal|lan)"
+_DOMAIN_TLDS = (
+    r"(?:gov\.vn|edu\.vn|org\.vn|com\.vn|net\.vn|vn|local|corp|internal|lan|"
+    r"intra|intranet|priv|localdomain|ad|office)"
+)
 
-_IP_RE = re.compile(r"(?<![\d.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?![\d.])")
+_IP_RE = re.compile(r"(?<![\d.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?![\d.])", re.ASCII)
+_IPV6_RE = re.compile(
+    r"(?<![0-9A-Fa-f:])((?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4})(?![0-9A-Fa-f:])",
+    re.ASCII,
+)
+_IPV6_DOC_NET = ipaddress.IPv6Network("2001:db8::/32")
 _MAC_RE = re.compile(
-    r"(?<![0-9A-Fa-f:])((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})(?![0-9A-Fa-f:])"
+    r"(?<![0-9A-Fa-f:])((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})(?![0-9A-Fa-f:])",
+    re.ASCII,
 )
 _EMAIL_RE = re.compile(
-    r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})(?![A-Za-z0-9.\-])"
+    r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})(?![A-Za-z0-9.\-])",
+    re.ASCII,
 )
 _DOMAIN_RE = re.compile(
     rf"(?<![A-Za-z0-9.\-@])([A-Za-z0-9](?:[A-Za-z0-9\-]{{0,62}}\.)+{_DOMAIN_TLDS})(?![A-Za-z0-9\-])",
-    re.I,
+    re.I | re.ASCII,
+)
+_UNC_RE = re.compile(r'(?<![\\A-Za-z0-9])\\\\([A-Za-z0-9._\-]{2,63})\\[^\s\\/:*?"<>|]+', re.ASCII)
+_UNC_IGNORED_HOSTS = frozenset({
+    "localhost", "server", "host", "hostname", "computername",
+    "target", "fileserver", "dc", "domain", "example",
+})
+_X509_O_RE = re.compile(r'(?<![A-Za-z])O=([^,/\r\n;<>"]+)', re.ASCII)
+_X509_PLACEHOLDERS = frozenset({
+    "none", "n/a", "unknown", "default", "organization", "company", "example", "sample",
+})
+_PUBLIC_CA_ORGS = (
+    "digicert", "let's encrypt", "internet security research group", "sectigo",
+    "comodo", "globalsign", "entrust", "godaddy", "geotrust", "thawte",
+    "verisign", "symantec", "microsoft", "google trust services", "amazon",
+    "cloudflare", "zerossl", "rapidssl", "usertrust", "starfield", "baltimore",
+    "quovadis", "identrust", "buypass", "certum", "actalis", "swisssign",
+    "accv", "tenable", "nessus", "openssl", "canonical", "ubuntu", "red hat",
+    "debian", "oracle",
 )
 
 # Ngữ cảnh ngay trước một chuỗi x.y.z.w cho thấy đó là số phiên bản chứ không phải IPv4
@@ -67,40 +98,45 @@ _VER_CTX_RE = re.compile(
 )
 
 _WHITELIST_SPAN_RE = re.compile(
-    r"\bCVE-\d{4}-\d{4,}\b|"
-    r"\bCWE-\d+\b|"
-    r"\bKB\d{5,}\b|"
-    r"\bUSN-\d{1,6}-\d{1,3}\b|"
-    r"\b(?:RHSA|DSA|CESA|ALAS|APSB|VMSA|ELSA|SUSE-SU|GLSA|MSRC)-[A-Za-z0-9:\-]+\b|"
-    r"\bCVSS:3\.[01]/[A-Za-z0-9:/._\-]+\b|"
-    r"cpe:/[A-Za-z0-9:._+\-~\\/%]+|"
-    r"\b(?:WIN|LNX|ESXI|NET|UNIX)-[A-Z]{2,}-\d+(?!\.\d)\b|"
-    r"\bMC-\d+\b",
-    re.I,
+    r"\b(?:"
+    r"CVE-\d{4}-\d{4,}\b|"
+    r"CWE-\d+\b|"
+    r"KB\d{5,}\b|"
+    r"USN-\d{1,6}-\d{1,3}\b|"
+    r"(?:RHSA|DSA|CESA|ALAS|APSB|VMSA|ELSA|SUSE-SU|GLSA|MSRC)-[A-Za-z0-9:\-]+\b|"
+    r"CVSS:3\.[01]/[A-Za-z0-9:/._\-]+\b|"
+    r"(?:WIN|LNX|ESXI|NET|UNIX)-[A-Z]{2,}-\d+(?!\.\d)\b|"
+    r"MC-\d+\b|"
+    r"cpe:/[A-Za-z0-9:._+\-~\\/%]+"
+    r")",
+    re.I | re.ASCII,
 )
 
 _FAKE_MARKERS_RE = re.compile(
     r"^(?:KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
     r"HOST-\d+|user\d+@example\.com|domain-\d+\.example\.local|"
     r"00:00:5E:00:[0-9A-F]{2}:[0-9A-F]{2}|"
+    r"2001:db8::[0-9a-f:]+|"
     r"(?:192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3})$",
-    re.I,
+    re.I | re.ASCII,
 )
 _FAKE_TOKEN_INLINE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
     r"HOST-\d+|user\d+@example\.com|domain-\d+\.example\.local)(?![A-Za-z0-9_])|"
     r"(?<![0-9A-Fa-f:])00:00:5E:00:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])|"
+    r"(?<![0-9A-Fa-f:])2001:db8::[0-9A-Fa-f:]+(?![0-9A-Fa-f:])|"
     r"(?<![\d.])(?:192\.0\.2|198\.51\.100|203\.0\.113)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])",
-    re.I,
+    re.I | re.ASCII,
 )
 
 _IGNORED_STRINGS = frozenset({"", "—", "-", "…", "n/a", "na", "none", "null", "localhost"})
-_CI_CATS = frozenset({"mac", "email", "domain", "host"})
+_CI_CATS = frozenset({"mac", "email", "domain", "host", "ipv6"})
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 
+@functools.lru_cache(maxsize=4096)
 def _is_public_domain(dom: str) -> bool:
     low = dom.strip(".").lower()
     if low in PUBLIC_DOMAINS:
@@ -108,6 +144,7 @@ def _is_public_domain(dom: str) -> bool:
     return any(low.endswith("." + pub) for pub in PUBLIC_DOMAINS)
 
 
+@functools.lru_cache(maxsize=4096)
 def _valid_ipv4(ip_str: str) -> tuple[int, ...] | None:
     parts = ip_str.split(".")
     if len(parts) != 4:
@@ -141,17 +178,64 @@ def _is_cis_like(octets: tuple[int, ...]) -> bool:
     return 1 <= a <= 24 and a != 10 and b <= 20 and c <= 120 and d <= 30
 
 
+@functools.lru_cache(maxsize=4096)
+def _parse_ipv6(ip_str: str) -> ipaddress.IPv6Address | None:
+    if ":" not in ip_str or ip_str.count(":") < 2:
+        return None
+    if _MAC_RE.fullmatch(ip_str):
+        return None
+    try:
+        return ipaddress.IPv6Address(ip_str)
+    except ValueError:
+        return None
+
+
+@functools.lru_cache(maxsize=4096)
+def _valid_ipv6(ip_str: str) -> ipaddress.IPv6Address | None:
+    ip = _parse_ipv6(ip_str)
+    if ip is None or ip.is_loopback or ip.is_unspecified or ip in _IPV6_DOC_NET:
+        return None
+    return ip
+
+
 def _whitelist_spans(text: str) -> list[tuple[int, int]]:
     return [(m.start(), m.end()) for m in _WHITELIST_SPAN_RE.finditer(text)]
 
 
+def _make_span_index(text: str) -> tuple[list[int], list[int]]:
+    starts: list[int] = []
+    ends: list[int] = []
+    for m in _WHITELIST_SPAN_RE.finditer(text):
+        starts.append(m.start())
+        ends.append(m.end())
+    return starts, ends
+
+
+def _in_span_index(starts: list[int], ends: list[int], start: int, end: int) -> bool:
+    if not starts:
+        return False
+    idx = bisect.bisect_right(starts, start) - 1
+    return idx >= 0 and end <= ends[idx]
+
+
 def _in_spans(spans: list[tuple[int, int]], start: int, end: int) -> bool:
-    return any(s <= start and end <= e for s, e in spans)
+    if not spans:
+        return False
+    idx = bisect.bisect_right(spans, (start, 1 << 62)) - 1
+    return idx >= 0 and spans[idx][0] <= start and end <= spans[idx][1]
+
+
+def _is_public_ca_org(org: str) -> bool:
+    low = " ".join(org.lower().split())
+    if len(low) < 4 or low in _X509_PLACEHOLDERS or low.isdigit():
+        return True
+    return any(ca in low for ca in _PUBLIC_CA_ORGS)
 
 
 def _is_likely_ip(text: str, start: int, end: int, ip_str: str,
                   known_ips: set[str] | None = None,
-                  spans: list[tuple[int, int]] | None = None) -> bool:
+                  spans: list[tuple[int, int]] | None = None,
+                  span_idx: tuple[list[int], list[int]] | None = None) -> bool:
     octets = _valid_ipv4(ip_str)
     if octets is None or _is_ignored_ip(octets):
         return False
@@ -159,7 +243,10 @@ def _is_likely_ip(text: str, start: int, end: int, ip_str: str,
         return False
     if end < len(text) and text[end] == "-" and end + 1 < len(text) and text[end + 1].isdigit():
         return False
-    if spans and _in_spans(spans, start, end):
+    if span_idx is not None:
+        if _in_span_index(span_idx[0], span_idx[1], start, end):
+            return False
+    elif spans and _in_spans(spans, start, end):
         return False
     if known_ips and ip_str in known_ips:
         return True
@@ -186,6 +273,7 @@ class SecretMap:
         self.reverse: dict[str, str] = {}
         self.categories: dict[str, str] = {}
         self._ci_forward: dict[str, str] = {}
+        self._rejected: set[tuple[str, str]] = set()
 
     @classmethod
     def load(cls, path: str | Path) -> "SecretMap":
@@ -244,6 +332,8 @@ class SecretMap:
                     fake = f"{pools[pool_idx]}.{host_oct}"
                 else:
                     fake = f"198.18.{(pool_idx - len(pools)) % 254}.{host_oct}"
+            elif category == "ipv6":
+                fake = f"2001:db8::{n:x}"
             elif category == "mac":
                 mid = 0x53 + ((n - 1) // 255)
                 low = ((n - 1) % 255) + 1
@@ -281,16 +371,22 @@ class SecretMap:
             octets = _valid_ipv4(val)
             if octets is None or _is_ignored_ip(octets):
                 return False
+        if category == "ipv6" and _valid_ipv6(val) is None:
+            return False
         if category == "host" and (val.isdigit() or len(val) < 2):
             return False
         return True
 
     def get_or_add(self, real: str, category: str) -> str | None:
         val = str(real or "").strip()
-        if not self._can_register(val, category):
-            return None
         if val in self.forward:
             return self.forward[val]
+        rej_key = (category, val)
+        if rej_key in self._rejected:
+            return None
+        if not self._can_register(val, category):
+            self._rejected.add(rej_key)
+            return None
         if category in _CI_CATS:
             prev_real = self._ci_forward.get(val.casefold())
             if prev_real and prev_real in self.forward:
@@ -311,6 +407,8 @@ def _token_pattern(key: str) -> str:
     esc = re.escape(key)
     if _valid_ipv4(key) is not None:
         return rf"(?<![\d.]){esc}(?![\d.])"
+    if _parse_ipv6(key) is not None:
+        return rf"(?<![0-9A-Fa-f:]){esc}(?![0-9A-Fa-f:])"
     if key.isascii() and re.fullmatch(r"[A-Za-z0-9._:/@\-]+", key):
         head = r"(?<![A-Za-z0-9])" if key[0].isalnum() else ""
         tail = r"(?![A-Za-z0-9])" if key[-1].isalnum() else ""
@@ -325,46 +423,38 @@ def _build_replacer(mapping: dict[str, str], case_insensitive_keys: set[str] | N
         return lambda s: s
     items.sort(key=lambda kv: (-len(kv[0]), kv[0]))
 
-    # Nhóm exact và case-insensitive nếu có domain/mac/email/host
+    # Gộp exact và case-insensitive vào đúng 1 regex (Python 3.10+ inline (?i:...))
     exact_map: dict[str, str] = {}
     ci_map: dict[str, str] = {}
+    ci_set = case_insensitive_keys or set()
+    seen_ci: set[str] = set()
     parts: list[str] = []
     for k, v in items:
-        parts.append(_token_pattern(k))
         exact_map[k] = v
-        if case_insensitive_keys and k in case_insensitive_keys:
-            ci_map.setdefault(k.casefold(), v)
+        if k in ci_set:
+            cf = k.casefold()
+            ci_map.setdefault(cf, v)
+            if cf in seen_ci:
+                continue
+            seen_ci.add(cf)
+            parts.append(f"(?i:{_token_pattern(k)})")
+        else:
+            parts.append(_token_pattern(k))
 
     regex = re.compile("|".join(parts))
-    ci_regex = None
-    if ci_map:
-        ci_only = [k for k in items if k[0] in (case_insensitive_keys or ())]
-        if ci_only:
-            ci_regex = re.compile("|".join(_token_pattern(k) for k, _ in ci_only), re.I)
 
     def _sub_exact(text: str) -> str:
         if not text:
             return text
-        spans = _whitelist_spans(text)
+        starts, ends = _make_span_index(text)
 
         def _cb(m: re.Match) -> str:
-            if spans and _in_spans(spans, m.start(), m.end()):
+            if starts and _in_span_index(starts, ends, m.start(), m.end()):
                 return m.group(0)
             tok = m.group(0)
             return exact_map.get(tok) or ci_map.get(tok.casefold(), tok)
 
-        out = regex.sub(_cb, text)
-        if ci_regex is not None and ci_map:
-            spans2 = _whitelist_spans(out)
-
-            def _cb_ci(m: re.Match) -> str:
-                if spans2 and _in_spans(spans2, m.start(), m.end()):
-                    return m.group(0)
-                tok = m.group(0)
-                return ci_map.get(tok.casefold(), tok)
-
-            out = ci_regex.sub(_cb_ci, out)
-        return out
+        return regex.sub(_cb, text)
 
     return _sub_exact
 
@@ -537,9 +627,11 @@ def _transform_xlsx(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
 
 
 def _transform_text(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
-    raw = src.read_text(encoding="utf-8-sig", errors="replace")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(fn(raw), encoding="utf-8")
+    with src.open("r", encoding="utf-8-sig", errors="replace", newline="") as fin, \
+            dst.open("w", encoding="utf-8", newline="") as fout:
+        for line in fin:
+            fout.write(fn(line))
 
 
 def _extract_docx_texts(path: Path) -> list[tuple[str, str]]:
@@ -686,6 +778,8 @@ def _seed_from_nessus(sm: SecretMap, nessus_path: Path, known_ips: set[str]) -> 
                     if _valid_ipv4(rname) is not None:
                         known_ips.add(rname)
                         sm.get_or_add(rname, "ip")
+                    elif _valid_ipv6(rname) is not None:
+                        sm.get_or_add(rname, "ipv6")
                     else:
                         sm.get_or_add(rname, "host")
                 for tag in elem.findall("./HostProperties/tag"):
@@ -697,10 +791,19 @@ def _seed_from_nessus(sm: SecretMap, nessus_path: Path, known_ips: set[str]) -> 
                         if _valid_ipv4(tval) is not None:
                             known_ips.add(tval)
                             sm.get_or_add(tval, "ip")
-                    elif tname in ("host-fqdn", "netbios-name", "hostname"):
-                        sm.get_or_add(tval, "host")
-                        for dm in _DOMAIN_RE.findall(tval):
-                            sm.get_or_add(dm, "domain")
+                    elif tname == "host-ipv6":
+                        if _valid_ipv6(tval) is not None:
+                            sm.get_or_add(tval, "ipv6")
+                    elif tname in ("host-fqdn", "netbios-name", "hostname", "host-rdns", "system-netbios-name"):
+                        if _valid_ipv4(tval) is not None:
+                            known_ips.add(tval)
+                            sm.get_or_add(tval, "ip")
+                        elif _valid_ipv6(tval) is not None:
+                            sm.get_or_add(tval, "ipv6")
+                        else:
+                            sm.get_or_add(tval, "host")
+                            for dm in _DOMAIN_RE.findall(tval):
+                                sm.get_or_add(dm, "domain")
                     elif tname == "mac-address":
                         for m in _MAC_RE.findall(tval):
                             sm.get_or_add(m, "mac")
@@ -717,26 +820,56 @@ def _discover_text(sm: SecretMap, text: str, known_ips: set[str],
         for m in re.finditer(r'"((?:[^"]|"")*)"', text):
             _discover_text(sm, m.group(1), known_ips, skip_formula_check=False)
         return
-    spans = _whitelist_spans(text)
-    for m in _EMAIL_RE.finditer(text):
-        if not _in_spans(spans, m.start(), m.end()):
-            sm.get_or_add(m.group(1), "email")
-    for m in _MAC_RE.finditer(text):
-        if not _in_spans(spans, m.start(), m.end()):
-            sm.get_or_add(m.group(1), "mac")
-    for m in _DOMAIN_RE.finditer(text):
-        if not _in_spans(spans, m.start(), m.end()):
-            sm.get_or_add(m.group(1), "domain")
-    for m in _IP_RE.finditer(text):
-        ip_s = m.group(1)
-        if _is_likely_ip(text, m.start(1), m.end(1), ip_s, known_ips=known_ips, spans=spans):
-            sm.get_or_add(ip_s, "ip")
+    span_idx = _make_span_index(text)
+    starts, ends = span_idx
+    if "@" in text:
+        for m in _EMAIL_RE.finditer(text):
+            if not _in_span_index(starts, ends, m.start(), m.end()):
+                sm.get_or_add(m.group(1), "email")
+    if ":" in text:
+        for m in _MAC_RE.finditer(text):
+            if not _in_span_index(starts, ends, m.start(), m.end()):
+                sm.get_or_add(m.group(1), "mac")
+        for m in _IPV6_RE.finditer(text):
+            if not _in_span_index(starts, ends, m.start(1), m.end(1)):
+                v6 = m.group(1)
+                if _valid_ipv6(v6) is not None:
+                    sm.get_or_add(v6, "ipv6")
+    if "." in text:
+        for m in _DOMAIN_RE.finditer(text):
+            if not _in_span_index(starts, ends, m.start(), m.end()):
+                sm.get_or_add(m.group(1), "domain")
+        for m in _IP_RE.finditer(text):
+            ip_s = m.group(1)
+            if _is_likely_ip(text, m.start(1), m.end(1), ip_s, known_ips=known_ips, span_idx=span_idx):
+                sm.get_or_add(ip_s, "ip")
+    if "\\\\" in text:
+        for m in _UNC_RE.finditer(text):
+            if _in_span_index(starts, ends, m.start(), m.end()):
+                continue
+            uh = m.group(1).strip()
+            octets = _valid_ipv4(uh)
+            if octets is not None:
+                if not _is_ignored_ip(octets):
+                    known_ips.add(uh)
+                    sm.get_or_add(uh, "ip")
+            elif uh.casefold() not in _UNC_IGNORED_HOSTS:
+                sm.get_or_add(uh, "host")
+    if "O=" in text:
+        for m in _X509_O_RE.finditer(text):
+            if _in_span_index(starts, ends, m.start(1), m.end(1)):
+                continue
+            org = m.group(1).strip().strip('"').strip()
+            if not _is_public_ca_org(org):
+                sm.get_or_add(org, "customer")
 
 
 def _discover_file(sm: SecretMap, path: Path, known_ips: set[str]) -> None:
     ext = path.suffix.lower()
     if ext in TEXT_EXTS:
-        _discover_text(sm, path.read_text(encoding="utf-8-sig", errors="replace"), known_ips)
+        with path.open("r", encoding="utf-8-sig", errors="replace") as fh:
+            for line in fh:
+                _discover_text(sm, line, known_ips)
     elif ext == ".xlsx":
         for _, val in _extract_xlsx_texts(path):
             _discover_text(sm, val, known_ips, skip_formula_check=True)
@@ -870,7 +1003,8 @@ def restore_path(target: str | Path, map_path: str | Path,
         raise FileNotFoundError(f"Không tìm thấy bảng ánh xạ: {mpath}")
 
     sm = SecretMap.load(mpath)
-    fn = _build_replacer(sm.reverse)
+    ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
+    fn = _build_replacer(sm.reverse, ci_fakes)
     files = _iter_target_files(src)
 
     written: list[str] = []
@@ -900,30 +1034,40 @@ def _scan_text_leaks(text: str, rel_label: str, loc: str,
         for m in re.finditer(r'"((?:[^"]|"")*)"', text):
             _scan_text_leaks(m.group(1), rel_label, f"{loc}[formula]", secret_regex, leaks)
         return
-    spans = _whitelist_spans(text)
+    span_idx = _make_span_index(text)
+    starts, ends = span_idx
     if secret_regex is not None:
         for m in secret_regex.finditer(text):
-            if spans and _in_spans(spans, m.start(), m.end()):
+            if starts and _in_span_index(starts, ends, m.start(), m.end()):
                 continue
             leaks.append({"file": rel_label, "location": loc, "kind": "secret", "value": m.group(0)})
-    for m in _IP_RE.finditer(text):
-        ip_s = m.group(1)
-        if _is_likely_ip(text, m.start(1), m.end(1), ip_s, spans=spans):
-            octets = _valid_ipv4(ip_s)
-            if octets and _is_private_ip(octets):
-                leaks.append({"file": rel_label, "location": loc, "kind": "private_ip", "value": ip_s})
-    for m in _MAC_RE.finditer(text):
-        if _in_spans(spans, m.start(), m.end()):
-            continue
-        norm = m.group(1).upper().replace("-", ":")
-        if not norm.startswith("00:00:5E:00:") and norm not in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
-            leaks.append({"file": rel_label, "location": loc, "kind": "mac", "value": m.group(1)})
-    for m in _EMAIL_RE.finditer(text):
-        if _in_spans(spans, m.start(), m.end()):
-            continue
-        dom = m.group(1).rsplit("@", 1)[-1].lower()
-        if dom not in ("example.com", "example.local", "example.org", "example.net"):
-            leaks.append({"file": rel_label, "location": loc, "kind": "email", "value": m.group(1)})
+    if "." in text:
+        for m in _IP_RE.finditer(text):
+            ip_s = m.group(1)
+            if _is_likely_ip(text, m.start(1), m.end(1), ip_s, span_idx=span_idx):
+                octets = _valid_ipv4(ip_s)
+                if octets and _is_private_ip(octets):
+                    leaks.append({"file": rel_label, "location": loc, "kind": "private_ip", "value": ip_s})
+    if ":" in text:
+        for m in _IPV6_RE.finditer(text):
+            if _in_span_index(starts, ends, m.start(1), m.end(1)):
+                continue
+            ip6 = _valid_ipv6(m.group(1))
+            if ip6 is not None and (ip6.is_link_local or ip6.is_private):
+                leaks.append({"file": rel_label, "location": loc, "kind": "ipv6", "value": m.group(1)})
+        for m in _MAC_RE.finditer(text):
+            if _in_span_index(starts, ends, m.start(), m.end()):
+                continue
+            norm = m.group(1).upper().replace("-", ":")
+            if not norm.startswith("00:00:5E:00:") and norm not in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
+                leaks.append({"file": rel_label, "location": loc, "kind": "mac", "value": m.group(1)})
+    if "@" in text:
+        for m in _EMAIL_RE.finditer(text):
+            if _in_span_index(starts, ends, m.start(), m.end()):
+                continue
+            dom = m.group(1).rsplit("@", 1)[-1].lower()
+            if dom not in ("example.com", "example.local", "example.org", "example.net"):
+                leaks.append({"file": rel_label, "location": loc, "kind": "email", "value": m.group(1)})
 
 
 def check_path(target: str | Path, map_path: str | Path | None = None) -> list[dict]:
@@ -946,9 +1090,9 @@ def check_path(target: str | Path, map_path: str | Path | None = None) -> list[d
         _scan_text_leaks(rel, rel, "filename", secret_regex, leaks)
         ext = f.suffix.lower()
         if ext in TEXT_EXTS:
-            raw = f.read_text(encoding="utf-8-sig", errors="replace")
-            for ln, line in enumerate(raw.splitlines(), 1):
-                _scan_text_leaks(line, rel, f"line:{ln}", secret_regex, leaks)
+            with f.open("r", encoding="utf-8-sig", errors="replace") as fh:
+                for ln, line in enumerate(fh, 1):
+                    _scan_text_leaks(line.rstrip("\r\n"), rel, f"line:{ln}", secret_regex, leaks)
         elif ext == ".xlsx":
             for loc, val in _extract_xlsx_texts(f):
                 _scan_text_leaks(val, rel, loc, secret_regex, leaks)
@@ -1048,9 +1192,10 @@ def detect_masked_tokens(target: str | Path, map_path: str | Path | None = None,
         rel = f.name if src.is_file() else f.relative_to(src).as_posix()
         ext = f.suffix.lower()
         if ext in TEXT_EXTS:
-            raw = f.read_text(encoding="utf-8-sig", errors="replace")
-            for ln, line in enumerate(raw.splitlines(), 1):
-                _scan_masked_text(line, rel, f"line:{ln}", map_regex, rev_map, ci_rev, hits)
+            with f.open("r", encoding="utf-8-sig", errors="replace") as fh:
+                for ln, line in enumerate(fh, 1):
+                    _scan_masked_text(line.rstrip("\r\n"), rel, f"line:{ln}",
+                                      map_regex, rev_map, ci_rev, hits)
         elif ext == ".xlsx":
             for loc, val in _extract_xlsx_texts(f):
                 _scan_masked_text(val, rel, loc, map_regex, rev_map, ci_rev, hits)
