@@ -542,11 +542,40 @@ def main() -> int:
                     or not list(ct.rows[4].cells[1]._tc.iter(qn("w:highlight"))):
                 fails.append("DOCX §4.3 thiếu token tô vàng '[Cần điền Khả năng khai thác]' khi trống")
 
-        # 7.4c <w:updateFields w:val="true"/> + bỏ "rà quét mã độc" ở Bảng 0 & Mục 3.1 khi Master trống
+        # 7.4c Không gắn <w:updateFields> vào word/settings.xml + bỏ "rà quét mã độc" ở Bảng 0 & Mục 3.1
         with zipfile.ZipFile(str(docx)) as zf:
             settings_xml = zf.read("word/settings.xml").decode("utf-8", errors="replace")
-        if "updateFields" not in settings_xml or 'val="true"' not in settings_xml:
-            fails.append("DOCX thiếu <w:updateFields w:val=\"true\"/> trong word/settings.xml")
+        if "updateFields" in settings_xml:
+            fails.append("DOCX không được gắn <w:updateFields> vào word/settings.xml (tránh popup khi mở)")
+
+        # 7.4c2 Màu sắc Phần 2 (Bảng 2.1 & 2.2) phải khớp 100% SAMPLE.docx mới
+        def _cell_fill(cell):
+            shd = cell._tc.find(".//" + qn("w:shd"))
+            return shd.get(qn("w:fill")) if shd is not None else None
+
+        def _cell_color(cell):
+            for r in cell._tc.iter(qn("w:r")):
+                cel = r.find("./" + qn("w:rPr") + "/" + qn("w:color"))
+                if cel is not None:
+                    return cel.get(qn("w:val"))
+            return None
+
+        t22_chk = [t for t in doc.tables
+                   if len(t.rows[0].cells) > 1 and "Thiết bị / Máy chủ" in (t.rows[0].cells[1].text or "")]
+        if t21:
+            r1_fills = [_cell_fill(c) for c in t21[0].rows[1].cells]
+            if r1_fills != ["1F3864", "C00000", "E26B0A", "FFC000", "92D050", "C00000"]:
+                fails.append(f"DOCX Bảng 2.1 row 1 sai màu nền SAMPLE.docx: {r1_fills!r}")
+            r2_fills = [_cell_fill(c) for c in t21[0].rows[2].cells]
+            if any(f != "FFFFFF" for f in r2_fills):
+                fails.append(f"DOCX Bảng 2.1 row 2 phải nền trắng FFFFFF: {r2_fills!r}")
+        if t22_chk:
+            r1_22_fills = [_cell_fill(c) for c in t22_chk[0].rows[1].cells]
+            if r1_22_fills != ["1F3864", "1F3864", "C00000", "E26B0A", "FFC000", "92D050", "C00000", "1F3864"]:
+                fails.append(f"DOCX Bảng 2.2 row 1 sai màu nền SAMPLE.docx: {r1_22_fills!r}")
+            r2_22_fills = [_cell_fill(c) for c in t22_chk[0].rows[2].cells]
+            if any(f != "FFFFFF" for f in r2_22_fills):
+                fails.append(f"DOCX Bảng 2.2 row 2 phải nền trắng FFFFFF: {r2_22_fills!r}")
         if info_tbls:
             t0_kv = {(r.cells[0].text or "").strip(): (r.cells[1].text or "").strip()
                      for r in info_tbls[0].rows if len(r.cells) >= 2}
@@ -1280,6 +1309,11 @@ def main() -> int:
                 gs21 = [int(el.get(qn("w:val"))) for el in t21_w[0].rows[0]._tr.findall(".//" + qn("w:gridSpan"))]
                 if gs21 != [3, 3]:
                     fails.append(f"show_warning=True bảng 2.1 sai gridSpan (cần [3, 3]): {gs21}")
+                if _cell_fill(t21_w[0].rows[1].cells[6]) != "FFC000" \
+                        or _cell_color(t21_w[0].rows[1].cells[6]) != "FFFFFF" \
+                        or _cell_fill(t21_w[0].rows[2].cells[6]) != "FFFFFF" \
+                        or _cell_color(t21_w[0].rows[2].cells[6]) != "000000":
+                    fails.append("show_warning=True bảng 2.1 cột Cảnh báo sai màu đồng bộ SAMPLE.docx")
 
             if not t22_w or len(t22_w[0].rows[1].cells) != 9 \
                     or len(t22_w[0]._tbl.tblGrid.findall(qn("w:gridCol"))) != 9 \
@@ -1292,6 +1326,11 @@ def main() -> int:
                 gs22 = [int(el.get(qn("w:val"))) for el in t22_w[0].rows[0]._tr.findall(".//" + qn("w:gridSpan"))]
                 if gs22 != [3, 3]:
                     fails.append(f"show_warning=True bảng 2.2 sai gridSpan (cần [3, 3]): {gs22}")
+                if _cell_fill(t22_w[0].rows[1].cells[7]) != "FFC000" \
+                        or _cell_color(t22_w[0].rows[1].cells[7]) != "FFFFFF" \
+                        or _cell_fill(t22_w[0].rows[2].cells[7]) != "FFFFFF" \
+                        or _cell_color(t22_w[0].rows[2].cells[7]) != "000000":
+                    fails.append("show_warning=True bảng 2.2 cột Cảnh báo sai màu đồng bộ SAMPLE.docx")
 
             if len(t52_w) != 2 or any(
                     len(t.rows[0].cells) != 6

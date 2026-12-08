@@ -255,6 +255,7 @@ RESULT_STYLE = {"PASSED": ("E2EFDA", "375623", True),
                 "": (None, None, None)}
 
 TOTAL_FILL = "DEEAF6"
+SUMMARY_WARN_HDR_FILL = "FFC000"
 
 
 def style_cell(cell, table: dict, key: str) -> None:
@@ -619,21 +620,18 @@ def build(ctx: dict, out_docx: Path, template: Path,
     _fill_conclusion(doc, meta, hosts, groups, stats, tot)
     _fill_appendix(doc, hosts, checklist)
     _ensure_appendix_c(doc)
-    _enable_update_fields(doc)
+    _strip_update_fields(doc)
 
     out_docx.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_docx))
     return {"path": str(out_docx)}
 
 
-def _enable_update_fields(doc) -> None:
-    """Bật `<w:updateFields w:val="true"/>` trong `word/settings.xml` để tự cập nhật TOC."""
+def _strip_update_fields(doc) -> None:
+    """Gỡ `<w:updateFields>` trong `word/settings.xml` để mở `.docx` không bật popup hỏi Yes/No."""
     settings = doc.settings.element
-    el = settings.find(qn("w:updateFields"))
-    if el is None:
-        el = OxmlElement("w:updateFields")
-        settings.append(el)
-    el.set(qn("w:val"), "true")
+    for el in list(settings.findall(qn("w:updateFields"))):
+        settings.remove(el)
 
 
 # ---------------------------------------------------------------- 1. metadata
@@ -908,6 +906,8 @@ def _fill_summary(doc, hosts, stats, tot, show_warning: bool = False):
         if show_warning and len(t.rows) >= 3 and len(t.rows[1].cells) == 6:
             _insert_table_col(t, after_col=5, shrink_col=0, new_w=950, merge_header_row0=True)
             set_cell(t.rows[1].cells[6], "Cảnh báo", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+            shade_cell(t.rows[1].cells[6], SUMMARY_WARN_HDR_FILL)
+            _text_color(t.rows[1].cells[6], "FFFFFF")
         if len(t.rows) >= 3:
             row = t.rows[2]
             vals = [f"Toàn bộ {len(hosts)} thiết bị/máy chủ", tot["crit"], tot["high"],
@@ -918,10 +918,6 @@ def _fill_summary(doc, hosts, stats, tot, show_warning: bool = False):
                 if i < len(row.cells):
                     set_cell(row.cells[i], v,
                              align=WD_ALIGN_PARAGRAPH.CENTER if i else None)
-            if show_warning and len(row.cells) > 6:
-                set_cell(row.cells[6], tot["caution"], bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
-                shade_cell(row.cells[6], "FFE699")
-                _text_color(row.cells[6], "833C00")
 
     tbls = find_tables(doc, "Thiết bị / Máy chủ")
     if tbls:
@@ -929,6 +925,8 @@ def _fill_summary(doc, hosts, stats, tot, show_warning: bool = False):
         if show_warning and len(t.rows) >= 2 and len(t.rows[1].cells) == 8:
             _insert_table_col(t, after_col=6, shrink_col=1, new_w=700, merge_header_row0=True)
             set_cell(t.rows[1].cells[7], "Cảnh báo", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+            shade_cell(t.rows[1].cells[7], SUMMARY_WARN_HDR_FILL)
+            _text_color(t.rows[1].cells[7], "FFFFFF")
         rows = ensure_rows(t, len(hosts), keep=2, template_idx=2)
         link_col = 8 if show_warning else 7
         for i, (row, h) in enumerate(zip(rows, hosts), 1):
@@ -942,10 +940,6 @@ def _fill_summary(doc, hosts, stats, tot, show_warning: bool = False):
                 if c < len(row.cells) and v is not None:
                     set_cell(row.cells[c], v,
                              align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
-            if show_warning and len(row.cells) > 7:
-                set_cell(row.cells[7], s["caution"], bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
-                shade_cell(row.cells[7], "FFE699")
-                _text_color(row.cells[7], "833C00")
             if len(row.cells) > link_col:
                 _set_link_cell(row.cells[link_col], f"Detail_Host_{i:02d}")
 
