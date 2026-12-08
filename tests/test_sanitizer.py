@@ -506,6 +506,17 @@ def main() -> int:
                 or "WIN-APP03" not in str(ws_vchk["J7"].value or ""):
             fails.append("unmask_in_place giải mã VA sai")
         wb_vchk.close()
+
+        # find_secret_map hỗ trợ tên dự án có dấu chấm và hậu tố _v2
+        dot_root = tmp / "dot_ws"
+        dot_map = dot_root / "Masked" / ".maps" / "2.XacThucTapTrung_secret_map.json"
+        dot_map.parent.mkdir(parents=True)
+        dot_map.write_text("{}", encoding="utf-8")
+        (dot_root / "outputs" / "2.XacThucTapTrung_v2").mkdir(parents=True)
+        for q in ("2.XacThucTapTrung", "outputs/2.XacThucTapTrung_v2", dot_root / "outputs" / "2.XacThucTapTrung_v2"):
+            got_m = san_mod.find_secret_map(q, root=dot_root)
+            if got_m != dot_map:
+                fails.append(f"find_secret_map({q!r}) sai: {got_m!r}, cần {dot_map!r}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

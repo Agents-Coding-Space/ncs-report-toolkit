@@ -963,7 +963,8 @@ def find_secret_map(project_name_or_dir: str | Path, root: Path | None = None) -
     """Tìm `<TenDuAn>_secret_map.json` trong `Masked/.maps/` (hỗ trợ bỏ hậu tố `_vN`)."""
     base = Path(root) if root is not None else Path(".")
     p = Path(project_name_or_dir)
-    name = (p.parent.name if (p.is_file() or p.suffix) else p.name).strip()
+    is_file_hint = p.is_file() or (not p.is_dir() and p.suffix.lower() in (TEXT_EXTS | {".xlsx", ".docx", ".pdf"}))
+    name = (p.parent.name if is_file_hint else p.name).strip()
     if not name:
         return None
     maps_dir = base / "Masked" / ".maps"
