@@ -1470,7 +1470,7 @@ def main() -> int:
                         or not calls.get("toc_pages") or not calls.get("fields") or not calls.get("save"):
                     fails.append(f"export_pdf thiếu bước cập nhật TOC/Repaginate/Save: {calls!r}")
 
-        # 13. Map Hạng mục / Hình thức từ Master + đọc lại cột Ảnh hưởng & Mô tả từ VA_Grouped của _Master.xlsx
+        # 13. Map Hạng mục / Hình thức từ Master + đọc lại Ảnh hưởng, Mô tả, Khuyến nghị khắc phục từ VA_Grouped của _Master.xlsx
         custom_master = out / "Master_Custom.xlsx"
         wb_cm = openpyxl.load_workbook(str(MASTER))
         ws_cm1 = wb_cm["1. Thông tin khách hàng"]
@@ -1487,13 +1487,19 @@ def main() -> int:
         wb_mo = openpyxl.load_workbook(str(proj_master_out))
         ws_vg = wb_mo["VA_Grouped"]
         vg_hdr = [str(ws_vg.cell(1, c).value or "").strip() for c in range(1, ws_vg.max_column + 1)]
+        title_c = vg_hdr.index("Nguyên nhân gốc") + 1
         desc_c = vg_hdr.index("Mô tả") + 1
+        sol_c = vg_hdr.index("Khuyến nghị khắc phục") + 1
         imp_c = vg_hdr.index("Ảnh hưởng") + 1
         code_c = vg_hdr.index("Mã nhóm") + 1
         first_mc = str(ws_vg.cell(2, code_c).value or "").strip()
+        expected_title = "Tiêu đề nhóm lỗ hổng đã chỉnh trực tiếp trong VA_Grouped"
         expected_desc = "Mô tả tiếng Việt đã chuẩn hoá trực tiếp trong VA_Grouped cho lỗ hổng MC-01."
+        expected_sol = "Khuyến nghị tiếng Việt trực tiếp từ VA_Grouped: cập nhật bản vá bảo mật mới nhất."
         expected_imp = "Ảnh hưởng trực tiếp từ VA_Grouped: có thể chiếm quyền quản trị máy chủ."
+        ws_vg.cell(2, title_c).value = expected_title
         ws_vg.cell(2, desc_c).value = expected_desc
+        ws_vg.cell(2, sol_c).value = expected_sol
         ws_vg.cell(2, imp_c).value = expected_imp
         wb_mo.save(str(proj_master_out))
         wb_mo.close()
@@ -1504,8 +1510,9 @@ def main() -> int:
             fails.append(f"generate_report lần 2 lỗi rc={p_re.returncode}\n{p_re.stdout}\n{p_re.stderr}")
         if "đọc lại từ sheet VA_Grouped" not in (p_re.stdout or "") \
                 or "Ảnh hưởng" not in (p_re.stdout or "") \
-                or "Mô tả" not in (p_re.stdout or ""):
-            fails.append(f"generate_report không báo đã đọc lại Ảnh hưởng & Mô tả từ VA_Grouped:\n{p_re.stdout}")
+                or "Mô tả" not in (p_re.stdout or "") \
+                or "Khuyến nghị" not in (p_re.stdout or ""):
+            fails.append(f"generate_report không báo đã đọc lại Ảnh hưởng/Mô tả/Khuyến nghị từ VA_Grouped:\n{p_re.stdout}")
 
         doc2 = Document(str(docx))
         t0_2 = [t for t in doc2.tables if "Tên tài liệu" in (t.rows[0].cells[0].text or "")][0]
@@ -1522,50 +1529,81 @@ def main() -> int:
             fails.append(f"Không tìm thấy thẻ {first_mc} sau generate_report lần 2")
         else:
             card_slice = doc2.paragraphs[mc_idx:mc_idx + 8]
+            if expected_title not in (card_slice[0].text or ""):
+                fails.append(f"Thẻ {first_mc} trong DOCX không nhận 'Nguyên nhân gốc' từ VA_Grouped: {card_slice[0].text!r}")
             if not any(expected_desc in (p.text or "") for p in card_slice):
                 fails.append(f"Thẻ {first_mc} trong DOCX không nhận 'Mô tả' từ VA_Grouped")
             if not any(expected_imp in (p.text or "") for p in card_slice):
                 fails.append(f"Thẻ {first_mc} trong DOCX không nhận 'Ảnh hưởng' từ VA_Grouped")
+            if not any(expected_sol in (p.text or "") for p in card_slice) \
+                    or any("khuyến nghị khác trong tệp đính kèm" in (p.text or "") for p in card_slice):
+                fails.append(f"Thẻ {first_mc} trong DOCX sai 'Khuyến nghị' hoặc còn nối đuôi cũ từ VA_Grouped")
             for p in card_slice:
                 if expected_imp in (p.text or "") and list(p._p.iter(qn("w:highlight"))):
                     fails.append(f"Đoạn Ảnh hưởng của {first_mc} vẫn bị highlight vàng dù đã điền trong VA_Grouped")
 
         wb_mo2 = openpyxl.load_workbook(str(proj_master_out))
         ws_vg2 = wb_mo2["VA_Grouped"]
+        kept_title = str(ws_vg2.cell(2, title_c).value or "").strip()
         kept_desc = str(ws_vg2.cell(2, desc_c).value or "").strip()
+        kept_sol = str(ws_vg2.cell(2, sol_c).value or "").strip()
         kept_imp = str(ws_vg2.cell(2, imp_c).value or "").strip()
         wb_mo2.close()
-        if kept_desc != expected_desc or kept_imp != expected_imp:
-            fails.append(f"Master VA_Grouped làm mất Mô tả/Ảnh hưởng sau khi đồng bộ lại: desc={kept_desc!r}, imp={kept_imp!r}")
+        if (kept_title, kept_desc, kept_sol, kept_imp) != (expected_title, expected_desc, expected_sol, expected_imp):
+            fails.append(f"Master VA_Grouped làm mất dữ liệu đã sửa sau khi đồng bộ lại: {(kept_title, kept_desc, kept_sol, kept_imp)!r}")
 
-        # 14. Bảo vệ description tiếng Việt từ va_groups_vi.json khi Master cũ chỉ có synopsis/description tiếng Anh thô
+        # 13b. Chạy generate_report.py với --no-master cũng phải đọc lại VA_Grouped vào DOCX
+        sol_nomaster = "Khuyến nghị bổ sung khi chạy --no-master từ VA_Grouped."
+        wb_mo3 = openpyxl.load_workbook(str(proj_master_out))
+        wb_mo3["VA_Grouped"].cell(2, sol_c).value = sol_nomaster
+        wb_mo3.save(str(proj_master_out))
+        wb_mo3.close()
+        p_nm = run("generate_report.py", "--out", str(out), "--system", PROJ,
+                   "--master", str(custom_master), "--nessus", str(FIXTURE), "--no-master", "--no-pdf")
+        if p_nm.returncode != 0:
+            fails.append(f"generate_report --no-master lỗi rc={p_nm.returncode}\n{p_nm.stdout}\n{p_nm.stderr}")
+        doc3 = Document(str(docx))
+        mc3_idx = next((i for i, p in enumerate(doc3.paragraphs)
+                        if not (p.style is not None and (p.style.name or "").lower().startswith("toc"))
+                        and p.text.strip().startswith(f"{first_mc}.")), None)
+        if mc3_idx is None or not any(sol_nomaster in (p.text or "") for p in doc3.paragraphs[mc3_idx:mc3_idx + 8]):
+            fails.append("generate_report --no-master không đọc lại Khuyến nghị từ VA_Grouped")
+
+        # 14. Bảo vệ description/solutions/title tiếng Việt từ va_groups_vi.json khi Master cũ chỉ có text tiếng Anh thô
         import json as _json
         vi_desc = "Mô tả tiếng Việt từ va_groups_vi.json phải được giữ nguyên, không bị synopsis tiếng Anh cũ ghi đè."
+        vi_sol = "Khuyến nghị tiếng Việt từ va_groups_vi.json phải được giữ nguyên, không bị solutions tiếng Anh cũ ghi đè."
+        vi_title = "Tiêu đề tiếng Việt từ va_groups_vi.json"
         vi_ctx = {
             "project": PROJ,
             "groups": [{
                 "code": first_mc,
+                "title": "Raw Nessus English Title",
                 "description": "Raw Nessus English description for service XYZ.",
                 "synopsis": "Short English synopsis.",
+                "solutions": "Raw Nessus English remediation steps.",
+                "n_solution": 2,
                 "impact": "",
             }],
         }
         vi_json_dir = out / "vi_guard_test"
         vi_json_dir.mkdir(parents=True, exist_ok=True)
         (vi_json_dir / "va_groups_vi.json").write_text(_json.dumps({
-            "groups": {first_mc: {"description": vi_desc}}
+            "groups": {first_mc: {"title": vi_title, "description": vi_desc, "solutions": vi_sol}}
         }, ensure_ascii=False), encoding="utf-8")
         wb_old_m = openpyxl.Workbook()
         ws_old = wb_old_m.active
         ws_old.title = "VA_Grouped"
-        ws_old.append(["STT", "Mã nhóm", "Mô tả", "Ảnh hưởng"])
-        ws_old.append([1, first_mc, "Short English synopsis.", ""])
+        ws_old.append(["STT", "Mã nhóm", "Nguyên nhân gốc", "Mô tả", "Khuyến nghị khắc phục", "Ảnh hưởng"])
+        ws_old.append([1, first_mc, "Raw Nessus English Title", "Short English synopsis.", "Raw Nessus English remediation steps.", ""])
         wb_old_m.save(str(vi_json_dir / f"{PROJ}_Master.xlsx"))
         wb_old_m.close()
         pipeline.apply_va_groups_vi(vi_ctx, vi_json_dir)
         pipeline.apply_master_va_grouped(vi_ctx, vi_json_dir, PROJ)
-        if vi_ctx["groups"][0]["description"] != vi_desc:
-            fails.append(f"synopsis tiếng Anh cũ trong Master ghi đè description từ va_groups_vi.json: {vi_ctx['groups'][0]['description']!r}")
+        if vi_ctx["groups"][0]["description"] != vi_desc \
+                or vi_ctx["groups"][0]["solutions"] != vi_sol \
+                or vi_ctx["groups"][0]["title"] != vi_title:
+            fails.append(f"text tiếng Anh cũ trong Master ghi đè va_groups_vi.json: {vi_ctx['groups'][0]!r}")
 
     shutil.rmtree(out, ignore_errors=True)
 

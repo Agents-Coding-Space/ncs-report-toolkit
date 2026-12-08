@@ -205,11 +205,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  [OK] nạp {n_vi} nhóm tiếng Việt từ va_groups_vi.json")
 
         mg = pipeline.apply_master_va_grouped(ctx, sys_dir, name)
-        mg_parts = []
-        if mg.get("impact"):
-            mg_parts.append(f"{mg['impact']} Ảnh hưởng")
-        if mg.get("description"):
-            mg_parts.append(f"{mg['description']} Mô tả")
+        mg_parts = [
+            f"{mg[k]} {lbl}"
+            for k, lbl in (
+                ("impact", "Ảnh hưởng"),
+                ("description", "Mô tả"),
+                ("solutions", "Khuyến nghị"),
+                ("title", "Nguyên nhân gốc"),
+            )
+            if mg.get(k)
+        ]
         if mg_parts:
             print(f"  [OK] đọc lại từ sheet VA_Grouped: {' · '.join(mg_parts)}")
 
