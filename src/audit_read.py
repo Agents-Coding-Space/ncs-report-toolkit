@@ -105,6 +105,10 @@ def apply_to_audits(host, rows: list[dict]) -> int:
     if recs_map is None:
         recs_map = {}
         host.audit_recommends = recs_map
+    review_map = getattr(host, "audit_review_results", None)
+    if review_map is None:
+        review_map = {}
+        host.audit_review_results = review_map
 
     n = 0
     for rec in rows:
@@ -115,12 +119,16 @@ def apply_to_audits(host, rows: list[dict]) -> int:
         if rec_txt and rec_txt != "—":
             recs_map[code] = rec_txt
         new_res = _to_result(rec.get("result"))
+        if new_res:
+            # Checklist lưu kết quả ở cấp tiêu chí, không phải từng sub-control.
+            review_map[code] = new_res
         items = by_code.get(code)
         if items:
-            # nhiều sub-control → chỉ cập nhật dòng đầu, giữ nguyên phần còn lại.
-            # Kết quả để trống (chưa đánh giá) → KHÔNG xoá kết quả gốc từ .nessus.
+            # 1 dòng Excel = 1 mã `code` (có thể gồm nhiều sub-control): cập nhật toàn bộ
+            # `items` khi người dùng đã chấm `new_res`; nếu để trống thì giữ kết quả .nessus.
             if new_res:
-                items[0].result = new_res
+                for item in items:
+                    item.result = new_res
             if rec.get("evidence"):
                 items[0].actual_value = rec["evidence"]
             n += 1

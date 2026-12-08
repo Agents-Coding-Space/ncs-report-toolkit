@@ -468,10 +468,14 @@ def _level(g: dict) -> str:
 def _rollup_host(host, checklist) -> list[tuple]:
     """Roll-up kết quả Audit theo từng Mã kiểm tra — khớp Bảng 5.2/5.3 và _Audit.xlsx."""
     fam = getattr(host, "os_family", "") or ""
+    reviewed = getattr(host, "audit_review_results", {})
     crits = checklist.criteria(fam) if checklist else []
     if crits:
         out = []
         for crit in crits:
+            if crit.code in reviewed:
+                out.append((crit, reviewed[crit.code]))
+                continue
             wanted = {crit.code} | set(crit.cis_ids)
             items = [a for a in host.audits if a.code in wanted]
             if not items:
@@ -485,7 +489,8 @@ def _rollup_host(host, checklist) -> list[tuple]:
         by_code[a.code or ""].append(a)
     idx = checklist.index(fam) if checklist else {}
     return [
-        (idx.get(code), max(items, key=lambda a: RESULT_RANK.get(a.result, 0)).result)
+        (idx.get(code), reviewed.get(code)
+         or max(items, key=lambda a: RESULT_RANK.get(a.result, 0)).result)
         for code, items in by_code.items()
     ]
 
@@ -1926,6 +1931,9 @@ _AFFECTED_LABEL = {
 
 
 def _host_crit_status(crit, host, wanted: set[str], fallback: str) -> str:
+    reviewed = getattr(host, "audit_review_results", {}).get(crit.code)
+    if reviewed:
+        return reviewed
     its = [a for a in host.audits if a.code in wanted]
     if not its:
         return fallback

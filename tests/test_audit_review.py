@@ -292,6 +292,109 @@ def main() -> int:
                         fails.append("DOCX sau generate_report auto-unmask vẫn còn token giả")
                     if "10.1.144.46" not in doc_all_txt or "WIN-APP03" not in doc_all_txt:
                         fails.append("DOCX sau generate_report auto-unmask thiếu dữ liệu thật (WIN-APP03 / 10.1.144.46)")
+
+        # 6. Regression test: apply_to_audits() cập nhật TOÀN BỘ sub-control cùng `code` (WARNING/FAILED → PASSED/N/A)
+        sys.path.insert(0, str(ROOT))
+        from src import audit_read as _audit_read
+        from src.nessus import Audit as _NesAudit, Host as _NesHost
+
+        reg_host = _NesHost(
+            ip="10.9.9.9", hostname="WIN-SUB-REG", os="Windows Server 2022", os_family="WIN",
+            audits=[
+                _NesAudit(code="WIN-AUTH-01", check_name="Sub 1", result="WARNING", host_ip="10.9.9.9"),
+                _NesAudit(code="WIN-AUTH-01", check_name="Sub 2", result="WARNING", host_ip="10.9.9.9"),
+                _NesAudit(code="WIN-AUTH-01", check_name="Sub 3", result="FAILED", host_ip="10.9.9.9"),
+            ],
+        )
+        _audit_read.apply_to_audits(reg_host, [{"code": "WIN-AUTH-01", "result": "Đạt", "evidence": "Verified OK"}])
+        if [a.result for a in reg_host.audits] != ["PASSED", "PASSED", "PASSED"] \
+                or reg_host.audit_review_results.get("WIN-AUTH-01") != "PASSED":
+            fails.append(f"apply_to_audits phải cập nhật toàn bộ sub-control → PASSED, có {[a.result for a in reg_host.audits]!r}")
+        _audit_read.apply_to_audits(reg_host, [{"code": "WIN-AUTH-01", "result": "", "evidence": ""}])
+        if [a.result for a in reg_host.audits] != ["PASSED", "PASSED", "PASSED"]:
+            fails.append("apply_to_audits khi result rỗng không được xoá kết quả hiện có")
+        _audit_read.apply_to_audits(reg_host, [{"code": "WIN-AUTH-01", "result": "Không áp dụng", "evidence": ""}])
+        if [a.result for a in reg_host.audits] != ["N/A", "N/A", "N/A"]:
+            fails.append(f"apply_to_audits không chuyển toàn bộ sub-control sang N/A: {[a.result for a in reg_host.audits]!r}")
+
+        # E2E regression: .nessus có 1 mã (WIN-AUTH-01) gồm 2 WARNING + 1 FAILED → sửa Excel thành Đạt → Master & DOCX đều Pass
+        reg_dir = tmp / "sub_reg"
+        reg_dir.mkdir(parents=True)
+        reg_nes = reg_dir / "multi_sub.nessus"
+        reg_nes.write_text(
+            '<?xml version="1.0" ?>\n<NessusClientData_v2>\n<Report name="SubReg">\n'
+            '<ReportHost name="10.50.50.10"><HostProperties>'
+            '<tag name="host-ip">10.50.50.10</tag><tag name="hostname">WIN-SUB-01</tag>'
+            '<tag name="operating-system">Microsoft Windows Server 2022 Standard</tag>'
+            '<tag name="Credentialed_Scan">true</tag>'
+            '</HostProperties>\n'
+            '<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="920001" pluginName="WIN-AUTH-01 sub 1" pluginFamily="Policy Compliance">'
+            '<compliance>true</compliance><cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">WIN-AUTH-01 - Sub check 1</cm:compliance-check-name>'
+            '<cm:compliance-result xmlns:cm="http://www.nessus.org/cm">WARNING</cm:compliance-result>'
+            '<cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">CIS Windows Server 2022</cm:compliance-benchmark-name>'
+            '</ReportItem>\n'
+            '<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="920002" pluginName="WIN-AUTH-01 sub 2" pluginFamily="Policy Compliance">'
+            '<compliance>true</compliance><cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">WIN-AUTH-01 - Sub check 2</cm:compliance-check-name>'
+            '<cm:compliance-result xmlns:cm="http://www.nessus.org/cm">WARNING</cm:compliance-result>'
+            '<cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">CIS Windows Server 2022</cm:compliance-benchmark-name>'
+            '</ReportItem>\n'
+            '<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="920003" pluginName="WIN-AUTH-01 sub 3" pluginFamily="Policy Compliance">'
+            '<compliance>true</compliance><cm:compliance-check-name xmlns:cm="http://www.nessus.org/cm">WIN-AUTH-01 - Sub check 3</cm:compliance-check-name>'
+            '<cm:compliance-result xmlns:cm="http://www.nessus.org/cm">FAILED</cm:compliance-result>'
+            '<cm:compliance-benchmark-name xmlns:cm="http://www.nessus.org/cm">CIS Windows Server 2022</cm:compliance-benchmark-name>'
+            '</ReportItem>\n'
+            '</ReportHost>\n</Report>\n</NessusClientData_v2>\n',
+            encoding="utf-8",
+        )
+        reg_proj = "sub_reg"
+        p_reg1 = run("parse_nessus.py", "--nessus", str(reg_nes), "--name", reg_proj,
+                     "--master", str(MASTER), "--out", str(reg_dir / "outputs"), "--overwrite")
+        if p_reg1.returncode != 0:
+            fails.append(f"parse_nessus sub_reg lỗi rc={p_reg1.returncode}\n{p_reg1.stdout}\n{p_reg1.stderr}")
+        else:
+            reg_out = reg_dir / "outputs" / reg_proj
+            reg_au = next(reg_out.rglob("*_Audit.xlsx"))
+            wb_reg = load_workbook(reg_au)
+            ws_reg = wb_reg["Checklist"]
+            win_auth_title = ""
+            for rr in range(7, ws_reg.max_row + 1):
+                if str(ws_reg.cell(rr, 2).value or "").strip() == "WIN-AUTH-01":
+                    win_auth_title = str(ws_reg.cell(rr, 4).value or "").strip()
+                    ws_reg.cell(rr, 8, "Đạt")
+                    break
+            wb_reg.save(reg_au)
+            wb_reg.close()
+
+            p_reg2 = run("generate_report.py", "--out", str(reg_dir / "outputs"), "--system", reg_proj,
+                         "--nessus", str(reg_nes), "--master", str(MASTER), "--no-pdf")
+            if p_reg2.returncode != 0:
+                fails.append(f"generate_report sub_reg lỗi rc={p_reg2.returncode}\n{p_reg2.stdout}\n{p_reg2.stderr}")
+            else:
+                wb_rm = load_workbook(reg_out / f"{reg_proj}_Master.xlsx", data_only=True)
+                ws_rma = wb_rm["Audit"]
+                m_pass = int(ws_rma.cell(3, 7).value or 0)
+                m_fail = int(ws_rma.cell(3, 8).value or 0)
+                m_warn = int(ws_rma.cell(3, 10).value or 0)
+                wb_rm.close()
+                if m_pass != 3 or m_fail != 0 or m_warn != 0:
+                    fails.append(f"Master Audit sub_reg sau khi sửa Đạt sai số đếm: pass={m_pass}, fail={m_fail}, warn={m_warn} (cần 3/0/0)")
+
+                doc_reg = Document(str(reg_out / f"{reg_proj}_Report.docx"))
+                t22_reg = next(t for t in doc_reg.tables
+                               if len(t.rows[0].cells) > 1 and "Thiết bị / Máy chủ" in (t.rows[0].cells[1].text or ""))
+                r_host = t22_reg.rows[2].cells
+                if int(r_host[5].text.strip()) < 1 or int(r_host[6].text.strip()) != 0:
+                    fails.append(f"DOCX Bảng 2.2 sub_reg sau khi sửa Đạt sai Pass/Fail: Pass={r_host[5].text!r}, Fail={r_host[6].text!r}")
+                app_hit = next(
+                    (r.cells[2].text.strip()
+                     for t in doc_reg.tables
+                     if len(t.rows[0].cells) >= 5 and "Cấu hình an toàn" in (t.rows[0].cells[1].text or "")
+                     for r in t.rows[1:]
+                     if win_auth_title and win_auth_title in (r.cells[1].text or "")),
+                    "",
+                )
+                if app_hit != "Đạt":
+                    fails.append(f"DOCX Phụ lục tiêu chí WIN-AUTH-01 ({win_auth_title!r}) phải 'Đạt', có {app_hit!r}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
