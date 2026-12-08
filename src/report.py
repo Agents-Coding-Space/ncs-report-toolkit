@@ -1517,6 +1517,39 @@ def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_o
 
 
 # ---------------------------------------------------------------- 10. roadmap
+def _set_roadmap_status(cell, text: str, color_hex: str | None) -> None:
+    """Tách 2 run cho ô Trạng thái: '☐' dùng Segoe UI Symbol, chữ dùng font mặc định."""
+    p = _clear_cell(cell)
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    txt = str(text or "")
+    rgb = RGBColor.from_string(color_hex) if color_hex else None
+
+    def _style_run(run, symbol_font: bool = False) -> None:
+        run.font.size = Pt(9)
+        if rgb is not None:
+            run.font.color.rgb = rgb
+        if symbol_font:
+            rpr = run._r.get_or_add_rPr()
+            for old in rpr.findall(qn("w:rFonts")):
+                rpr.remove(old)
+            rf = OxmlElement("w:rFonts")
+            rf.set(qn("w:ascii"), "Segoe UI Symbol")
+            rf.set(qn("w:hAnsi"), "Segoe UI Symbol")
+            rf.set(qn("w:cs"), "Segoe UI Symbol")
+            rpr.insert(0, rf)
+
+    if txt.startswith("☐"):
+        r1 = p.add_run(txt[0])
+        _style_run(r1, symbol_font=True)
+        rest = txt[1:]
+        if rest:
+            r2 = p.add_run(rest)
+            _style_run(r2, symbol_font=False)
+    else:
+        r = p.add_run(txt)
+        _style_run(r, symbol_font=False)
+
+
 def _fill_roadmap(doc, groups):
     tbls = find_tables(doc, "Ưu tiên", "Mã", "Nội dung", "Trạng thái")
     if not tbls:
@@ -1527,14 +1560,14 @@ def _fill_roadmap(doc, groups):
         return
     for row, g in zip(rows, groups):
         vals = [_prio_label(_level(g)), g["code"], g["title"],
-                ", ".join(g["hosts"][:5]) + (f" (+{len(g['hosts']) - 5})" if len(g["hosts"]) > 5 else ""),
-                theme.ROADMAP_STATUS]
+                ", ".join(g["hosts"][:5]) + (f" (+{len(g['hosts']) - 5})" if len(g["hosts"]) > 5 else "")]
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v,
-                         align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 1, 4) else None)
+                         align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 1) else None)
         style_cell(row.cells[0], _prio_style(), _prio_key(_level(g)))
-        _text_color(row.cells[4], theme.ROADMAP_STATUS_FONT)
+        if len(row.cells) > 4:
+            _set_roadmap_status(row.cells[4], theme.ROADMAP_STATUS, theme.ROADMAP_STATUS_FONT)
 
 
 # ---------------------------------------------------------------- 11. kết luận

@@ -559,6 +559,27 @@ def main() -> int:
         if p31_mal:
             fails.append(f"DOCX Mục 3.1 vẫn còn câu 'rà quét mã độc' khi Master trống: {p31_mal}")
 
+        # 7.4d Bảng Roadmap (§6): run '☐' dùng Segoe UI Symbol, run 'Chưa làm' không gán Segoe UI Symbol
+        rm_tbls = [t for t in doc.tables
+                   if len(t.rows) >= 2 and len(t.rows[0].cells) >= 5
+                   and "Ưu tiên" in (t.rows[0].cells[0].text or "")
+                   and "Trạng thái" in (t.rows[0].cells[4].text or "")]
+        if not rm_tbls:
+            fails.append("DOCX thiếu bảng Roadmap (§6)")
+        else:
+            st_runs = rm_tbls[0].rows[1].cells[4].paragraphs[0].runs
+            if len(st_runs) < 2 or "☐" not in st_runs[0].text or "Chưa làm" not in st_runs[1].text:
+                fails.append(f"Roadmap cột Trạng thái phải tách 2 run ('☐' + ' Chưa làm'): {[r.text for r in st_runs]!r}")
+            else:
+                r1_fonts = [el.get(qn("w:ascii")) for el in st_runs[0]._r.findall(".//" + qn("w:rFonts"))]
+                r2_fonts = [el.get(qn("w:ascii")) for el in st_runs[1]._r.findall(".//" + qn("w:rFonts"))]
+                if "Segoe UI Symbol" not in r1_fonts:
+                    fails.append(f"Roadmap run '☐' thiếu font Segoe UI Symbol: {r1_fonts!r}")
+                if any("segoe ui symbol" in str(f or "").lower() for f in r2_fonts):
+                    fails.append(f"Roadmap run 'Chưa làm' không được dùng Segoe UI Symbol: {r2_fonts!r}")
+                if (st_runs[1].font.size and int(st_runs[1].font.size.pt) != 9):
+                    fails.append(f"Roadmap run 'Chưa làm' phải cỡ 9pt: {st_runs[1].font.size.pt}")
+
         # 7.5 Phụ lục bảng gộp (đánh số nhóm 1, 2… và tiêu chí 1.1, 1.2…) + tblHeader ở row 0
         merged_apx = [t for t in doc.tables
                       if "Cấu hình an toàn" in " ".join(c.text or "" for c in t.rows[0].cells)
