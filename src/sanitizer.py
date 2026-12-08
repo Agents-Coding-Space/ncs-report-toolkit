@@ -202,16 +202,19 @@ def _whitelist_spans(text: str) -> list[tuple[int, int]]:
     return [(m.start(), m.end()) for m in _WHITELIST_SPAN_RE.finditer(text)]
 
 
-def _make_span_index(text: str) -> tuple[list[int], list[int]]:
+@functools.lru_cache(maxsize=2048)
+def _make_span_index(text: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
     starts: list[int] = []
     ends: list[int] = []
     for m in _WHITELIST_SPAN_RE.finditer(text):
         starts.append(m.start())
         ends.append(m.end())
-    return starts, ends
+    return tuple(starts), tuple(ends)
 
 
-def _in_span_index(starts: list[int], ends: list[int], start: int, end: int) -> bool:
+def _in_span_index(starts: tuple[int, ...] | list[int],
+                   ends: tuple[int, ...] | list[int],
+                   start: int, end: int) -> bool:
     if not starts:
         return False
     idx = bisect.bisect_right(starts, start) - 1
@@ -446,10 +449,13 @@ def _build_replacer(mapping: dict[str, str], case_insensitive_keys: set[str] | N
     def _sub_exact(text: str) -> str:
         if not text:
             return text
-        starts, ends = _make_span_index(text)
+        span_idx: tuple[tuple[int, ...], tuple[int, ...]] | None = None
 
         def _cb(m: re.Match) -> str:
-            if starts and _in_span_index(starts, ends, m.start(), m.end()):
+            nonlocal span_idx
+            if span_idx is None:
+                span_idx = _make_span_index(text)
+            if span_idx[0] and _in_span_index(span_idx[0], span_idx[1], m.start(), m.end()):
                 return m.group(0)
             tok = m.group(0)
             return exact_map.get(tok) or ci_map.get(tok.casefold(), tok)
@@ -820,32 +826,45 @@ def _discover_text(sm: SecretMap, text: str, known_ips: set[str],
         for m in re.finditer(r'"((?:[^"]|"")*)"', text):
             _discover_text(sm, m.group(1), known_ips, skip_formula_check=False)
         return
-    span_idx = _make_span_index(text)
-    starts, ends = span_idx
+    span_idx: tuple[tuple[int, ...], tuple[int, ...]] | None = None
+
+    def _get_span_idx() -> tuple[tuple[int, ...], tuple[int, ...]]:
+        nonlocal span_idx
+        if span_idx is None:
+            span_idx = _make_span_index(text)
+        return span_idx
+
     if "@" in text:
         for m in _EMAIL_RE.finditer(text):
-            if not _in_span_index(starts, ends, m.start(), m.end()):
+            st, en = _get_span_idx()
+            if not _in_span_index(st, en, m.start(), m.end()):
                 sm.get_or_add(m.group(1), "email")
-    if ":" in text:
-        for m in _MAC_RE.finditer(text):
-            if not _in_span_index(starts, ends, m.start(), m.end()):
-                sm.get_or_add(m.group(1), "mac")
-        for m in _IPV6_RE.finditer(text):
-            if not _in_span_index(starts, ends, m.start(1), m.end(1)):
-                v6 = m.group(1)
-                if _valid_ipv6(v6) is not None:
-                    sm.get_or_add(v6, "ipv6")
+    if ":" in text or "-" in text:
+        if text.count(":") >= 5 or text.count("-") >= 5:
+            for m in _MAC_RE.finditer(text):
+                st, en = _get_span_idx()
+                if not _in_span_index(st, en, m.start(), m.end()):
+                    sm.get_or_add(m.group(1), "mac")
+        if text.count(":") >= 2:
+            for m in _IPV6_RE.finditer(text):
+                st, en = _get_span_idx()
+                if not _in_span_index(st, en, m.start(1), m.end(1)):
+                    v6 = m.group(1)
+                    if _valid_ipv6(v6) is not None:
+                        sm.get_or_add(v6, "ipv6")
     if "." in text:
         for m in _DOMAIN_RE.finditer(text):
-            if not _in_span_index(starts, ends, m.start(), m.end()):
+            st, en = _get_span_idx()
+            if not _in_span_index(st, en, m.start(), m.end()):
                 sm.get_or_add(m.group(1), "domain")
         for m in _IP_RE.finditer(text):
             ip_s = m.group(1)
-            if _is_likely_ip(text, m.start(1), m.end(1), ip_s, known_ips=known_ips, span_idx=span_idx):
+            if _is_likely_ip(text, m.start(1), m.end(1), ip_s, known_ips=known_ips, span_idx=_get_span_idx()):
                 sm.get_or_add(ip_s, "ip")
     if "\\\\" in text:
         for m in _UNC_RE.finditer(text):
-            if _in_span_index(starts, ends, m.start(), m.end()):
+            st, en = _get_span_idx()
+            if _in_span_index(st, en, m.start(), m.end()):
                 continue
             uh = m.group(1).strip()
             octets = _valid_ipv4(uh)
@@ -857,7 +876,8 @@ def _discover_text(sm: SecretMap, text: str, known_ips: set[str],
                 sm.get_or_add(uh, "host")
     if "O=" in text:
         for m in _X509_O_RE.finditer(text):
-            if _in_span_index(starts, ends, m.start(1), m.end(1)):
+            st, en = _get_span_idx()
+            if _in_span_index(st, en, m.start(1), m.end(1)):
                 continue
             org = m.group(1).strip().strip('"').strip()
             if not _is_public_ca_org(org):
@@ -992,6 +1012,32 @@ def _apply_file_transform(src: Path, dst: Path, fn: Callable[[str], str]) -> Non
         shutil.copy2(src, dst)
 
 
+def _find_masked_ancestor(p: Path) -> tuple[Path, Path] | None:
+    """Tìm thư mục `Masked` tổ tiên gần nhất của `p` → `(root_cha, rel_từ_Masked)`."""
+    try:
+        rp = p.resolve()
+    except OSError:
+        rp = p
+    for cand in (rp, *rp.parents):
+        if cand.name.lower() == "masked" and cand.parent != cand:
+            return cand.parent, rp.relative_to(cand)
+    return None
+
+
+def _default_restore_target(src: Path, fn: Callable[[str], str]) -> Path:
+    hit = _find_masked_ancestor(src)
+    if hit is not None:
+        root, rel = hit
+        if src.is_file():
+            return root / "Restored" / _rewrite_rel_path(rel, fn)
+        if rel == Path("."):
+            return root / "Restored"
+        return root / "Restored" / Path(*(fn(pt) for pt in rel.parts))
+    if src.is_file():
+        return _resolve_out_file(src, Path("Restored"), fn)
+    return Path("Restored") / fn(src.name)
+
+
 def restore_path(target: str | Path, map_path: str | Path,
                  out_dir: str | Path | None = None) -> dict:
     """Khôi phục bản đã mask về giá trị thật từ secret_map.json."""
@@ -1002,6 +1048,9 @@ def restore_path(target: str | Path, map_path: str | Path,
     if not mpath.is_file():
         raise FileNotFoundError(f"Không tìm thấy bảng ánh xạ: {mpath}")
 
+    if out_dir is not None and _find_masked_ancestor(Path(out_dir)) is not None:
+        print("[WARN] Cảnh báo: thư mục --out đang nằm trong Masked/, không nên đưa cho AI Agent.")
+
     sm = SecretMap.load(mpath)
     ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
     fn = _build_replacer(sm.reverse, ci_fakes)
@@ -1009,12 +1058,13 @@ def restore_path(target: str | Path, map_path: str | Path,
 
     written: list[str] = []
     if src.is_file():
-        dst = _resolve_out_file(src, out_dir or (src.parent / "restored"), fn)
+        dst = (_resolve_out_file(src, out_dir, fn) if out_dir is not None
+               else _default_restore_target(src, fn))
         _apply_file_transform(src, dst, fn)
         written.append(str(dst))
         out_root = dst
     else:
-        out_root = Path(out_dir) if out_dir else (src.parent / f"{src.name}_restored")
+        out_root = Path(out_dir) if out_dir is not None else _default_restore_target(src, fn)
         out_root.mkdir(parents=True, exist_ok=True)
         for f in files:
             dst = out_root / _rewrite_rel_path(f.relative_to(src), fn)
@@ -1034,36 +1084,47 @@ def _scan_text_leaks(text: str, rel_label: str, loc: str,
         for m in re.finditer(r'"((?:[^"]|"")*)"', text):
             _scan_text_leaks(m.group(1), rel_label, f"{loc}[formula]", secret_regex, leaks)
         return
-    span_idx = _make_span_index(text)
-    starts, ends = span_idx
+    span_idx: tuple[tuple[int, ...], tuple[int, ...]] | None = None
+
+    def _get_span_idx() -> tuple[tuple[int, ...], tuple[int, ...]]:
+        nonlocal span_idx
+        if span_idx is None:
+            span_idx = _make_span_index(text)
+        return span_idx
+
     if secret_regex is not None:
         for m in secret_regex.finditer(text):
-            if starts and _in_span_index(starts, ends, m.start(), m.end()):
+            st, en = _get_span_idx()
+            if st and _in_span_index(st, en, m.start(), m.end()):
                 continue
             leaks.append({"file": rel_label, "location": loc, "kind": "secret", "value": m.group(0)})
     if "." in text:
         for m in _IP_RE.finditer(text):
             ip_s = m.group(1)
-            if _is_likely_ip(text, m.start(1), m.end(1), ip_s, span_idx=span_idx):
+            if _is_likely_ip(text, m.start(1), m.end(1), ip_s, span_idx=_get_span_idx()):
                 octets = _valid_ipv4(ip_s)
                 if octets and _is_private_ip(octets):
                     leaks.append({"file": rel_label, "location": loc, "kind": "private_ip", "value": ip_s})
-    if ":" in text:
+    if text.count(":") >= 2:
         for m in _IPV6_RE.finditer(text):
-            if _in_span_index(starts, ends, m.start(1), m.end(1)):
+            st, en = _get_span_idx()
+            if _in_span_index(st, en, m.start(1), m.end(1)):
                 continue
             ip6 = _valid_ipv6(m.group(1))
             if ip6 is not None and (ip6.is_link_local or ip6.is_private):
                 leaks.append({"file": rel_label, "location": loc, "kind": "ipv6", "value": m.group(1)})
+    if text.count(":") >= 5 or text.count("-") >= 5:
         for m in _MAC_RE.finditer(text):
-            if _in_span_index(starts, ends, m.start(), m.end()):
+            st, en = _get_span_idx()
+            if _in_span_index(st, en, m.start(), m.end()):
                 continue
             norm = m.group(1).upper().replace("-", ":")
             if not norm.startswith("00:00:5E:00:") and norm not in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
                 leaks.append({"file": rel_label, "location": loc, "kind": "mac", "value": m.group(1)})
     if "@" in text:
         for m in _EMAIL_RE.finditer(text):
-            if _in_span_index(starts, ends, m.start(), m.end()):
+            st, en = _get_span_idx()
+            if _in_span_index(st, en, m.start(), m.end()):
                 continue
             dom = m.group(1).rsplit("@", 1)[-1].lower()
             if dom not in ("example.com", "example.local", "example.org", "example.net"):

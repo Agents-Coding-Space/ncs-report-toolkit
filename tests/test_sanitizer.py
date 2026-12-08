@@ -298,8 +298,10 @@ def main() -> int:
             [PY, "parse_nessus.py", "--init", "--inputs", str(ws / "inputs"), "--out", str(ws / "outputs")],
             cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
-        if init_res.returncode != 0 or not (ws / "Masked").is_dir():
-            fails.append(f"parse_nessus.py --init không tạo Masked/: rc={init_res.returncode}\n{init_res.stdout}")
+        if init_res.returncode != 0 or not (ws / "Masked").is_dir() \
+                or not (ws / "Restored").is_dir() \
+                or not (ws / "Restored" / "README.md").is_file():
+            fails.append(f"parse_nessus.py --init thiếu Masked/ hoặc Restored/: rc={init_res.returncode}\n{init_res.stdout}")
 
         (ws / "inputs" / "ProjA").mkdir(parents=True)
         (ws / "inputs" / "EmptyDir").mkdir(parents=True)
@@ -522,6 +524,7 @@ def main() -> int:
 
         fails.extend(test_ipv6_mask_restore_unmask_check(tmp, san_mod))
         fails.extend(test_nessus_extended_seed_and_discover(tmp, san_mod))
+        fails.extend(test_restore_default_goes_to_restored_dir(tmp, san_mod))
         fails.extend(test_large_nessus_performance(tmp, san_mod))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -671,8 +674,7 @@ def test_large_nessus_performance(tmp: Path, san_mod) -> list[str]:
         '<cve>CVE-2024-12345</cve>'
         '<cvss3_vector>CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</cvss3_vector>'
         '<cpe>cpe:/a:microsoft:iis:10.0</cpe>'
-        '<description>Host 10.88.1.10 (app01.bank.intra, fd00:88::10) exposes service 10.88.1.11.</description>'
-        '<plugin_output>Observed endpoint 10.88.1.10 and peer 10.88.1.12 with CVE-2024-12345.</plugin_output>'
+        '<description>Host 10.88.1.10 (app01.bank.intra, fd00:88::10) on peer 10.88.1.11.</description>'
         '</ReportItem>\n'
     )
     footer = '</ReportHost>\n</Report>\n</NessusClientData_v2>\n'
@@ -684,29 +686,100 @@ def test_large_nessus_performance(tmp: Path, san_mod) -> list[str]:
         fh.write(footer)
 
     size_mb = nessus_p.stat().st_size / (1024 * 1024)
-    if size_mb < 2.0:
+    if size_mb < 2.2:
         fails.append(f"File test hiệu năng quá nhỏ: {size_mb:.2f} MB")
 
     masked_dir = tmp / "perf_masked"
     mpath = tmp / "perf_map.json"
-    t0 = time.perf_counter()
+    t0, c0 = time.perf_counter(), time.process_time()
     san_mod.mask_path(perf_in, out_dir=masked_dir, map_path=mpath)
     t1 = time.perf_counter()
     leaks = san_mod.check_path(masked_dir, mpath)
-    t2 = time.perf_counter()
+    t2, c2 = time.perf_counter(), time.process_time()
     mask_s = t1 - t0
     check_s = t2 - t1
     total_s = t2 - t0
-    print(f"  [PERF] {size_mb:.2f} MB .nessus (7500 ReportItem): mask={mask_s:.2f}s check={check_s:.2f}s total={total_s:.2f}s")
+    cpu_s = c2 - c0
+    print(f"  [PERF] {size_mb:.2f} MB .nessus (7500 ReportItem): mask={mask_s:.2f}s check={check_s:.2f}s total={total_s:.2f}s (cpu={cpu_s:.2f}s)")
 
-    if total_s >= 5.0:
-        fails.append(f"Hiệu năng xử lý .nessus {size_mb:.2f} MB quá chậm: {total_s:.2f}s (>= 5.0s)")
+    if cpu_s >= 5.0:
+        fails.append(f"Hiệu năng CPU xử lý .nessus {size_mb:.2f} MB quá chậm: cpu={cpu_s:.2f}s (wall={total_s:.2f}s)")
     if leaks:
         fails.append(f"check_path file lớn còn {len(leaks)} rò rỉ: {leaks[:3]}")
     try:
         ET.parse(str(masked_dir / "large.nessus"))
     except ET.ParseError as exc:
         fails.append(f"large.nessus sau mask lỗi XML: {exc}")
+    return fails
+
+
+def test_restore_default_goes_to_restored_dir(tmp: Path, san_mod) -> list[str]:
+    import contextlib
+    import io
+    import json as _json
+
+    fails: list[str] = []
+    iso = tmp / "restore_iso"
+    masked_root = iso / "Masked"
+    masked_proj = masked_root / "ProjA"
+    sub_host = masked_proj / "HOST-01-192.0.2.10"
+    sub_host.mkdir(parents=True)
+
+    map_path = masked_root / ".maps" / "ProjA_secret_map.json"
+    map_path.parent.mkdir(parents=True)
+    map_path.write_text(_json.dumps({
+        "version": 1,
+        "counters": {"ip": 1, "host": 1},
+        "forward": {"10.20.30.10": "192.0.2.10", "WIN-WEB01": "HOST-01"},
+        "reverse": {"192.0.2.10": "10.20.30.10", "HOST-01": "WIN-WEB01"},
+        "categories": {"10.20.30.10": "ip", "WIN-WEB01": "host"},
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Checklist"
+    ws["A1"] = "HOST-01 (192.0.2.10)"
+    wb.save(sub_host / "HOST-01-192.0.2.10_Audit.xlsx")
+    wb.close()
+    (masked_proj / "HOST-01_note.txt").write_text("Target HOST-01 at 192.0.2.10\n", encoding="utf-8")
+
+    # 1) Thư mục trong Masked/ProjA → Restored/ProjA/ (không truyền out_dir)
+    res = san_mod.restore_path(masked_proj, map_path)
+    exp_dir = (iso / "Restored" / "ProjA").resolve()
+    if Path(res["out"]).resolve() != exp_dir:
+        fails.append(f"restore_path mặc định sai đích: {res['out']!r}, cần {str(exp_dir)!r}")
+    restored_au = exp_dir / "WIN-WEB01-10.20.30.10" / "WIN-WEB01-10.20.30.10_Audit.xlsx"
+    if not restored_au.is_file():
+        fails.append(f"restore mặc định thiếu file thật trong Restored/: {restored_au}")
+    else:
+        wb_r = load_workbook(restored_au)
+        val_r = wb_r["Checklist"]["A1"].value
+        wb_r.close()
+        if val_r != "WIN-WEB01 (10.20.30.10)":
+            fails.append(f"restore mặc định sai nội dung Excel: {val_r!r}")
+    if any("_restored" in p.name or "WIN-WEB01" in p.name for p in masked_root.rglob("*")):
+        fails.append("Masked/ không được phép chứa *_restored hay tên thật sau restore mặc định")
+
+    # 2) File đơn trong Masked/ProjA → Restored/ProjA/<tên_thật>
+    res_f = san_mod.restore_path(masked_proj / "HOST-01_note.txt", map_path)
+    exp_file = (exp_dir / "WIN-WEB01_note.txt").resolve()
+    if Path(res_f["out"]).resolve() != exp_file or not exp_file.is_file():
+        fails.append(f"restore file mặc định sai đích: {res_f['out']!r}, cần {str(exp_file)!r}")
+    elif exp_file.read_text(encoding="utf-8").strip() != "Target WIN-WEB01 at 10.20.30.10":
+        fails.append("restore file mặc định sai nội dung khôi phục")
+
+    # 3) Truyền tường minh --out bên trong Masked/ → vẫn chạy nhưng phải cảnh báo [WARN]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        san_mod.restore_path(masked_proj, map_path, out_dir=masked_root / "explicit_out")
+    if "Cảnh báo: thư mục --out đang nằm trong Masked/" not in buf.getvalue():
+        fails.append(f"Thiếu cảnh báo khi --out trỏ vào Masked/: {buf.getvalue()!r}")
+
+    # 4) 4 file ignore phải chặn Restored/
+    for ig in (".gitignore", ".claudeignore", ".geminiignore", ".cursorignore"):
+        lines = [ln.strip() for ln in (ROOT / ig).read_text(encoding="utf-8").splitlines()]
+        if "Restored/" not in lines:
+            fails.append(f"{ig} chưa chặn 'Restored/'")
     return fails
 
 

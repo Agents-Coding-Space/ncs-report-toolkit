@@ -1,5 +1,6 @@
 inputs/
 outputs/
 Masked/.maps/
+Restored/
 *secret_map*.json
 *.nessus

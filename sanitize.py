@@ -11,7 +11,7 @@ Hoặc dùng trực tiếp qua CLI:
     python sanitize.py mask --system <TenDuAn> [--out <dir>] [--map <secret_map.json>] [--master <Master.xlsx>] [--keywords "TenKH,DuAn,SoHD"]
     python sanitize.py unmask --system <TenDuAn> [--map <secret_map.json>] [--dry-run]
     python sanitize.py unmask <file_hoac_thu_muc> --map <secret_map.json> [--dry-run]
-    python sanitize.py restore <file_hoac_thu_muc_da_mask> --map <secret_map.json> [--out <dir>]
+    python sanitize.py restore <file_hoac_thu_muc_da_mask> --map <secret_map.json> [--out <dir>]   # mặc định Restored/<ten_du_an>/
     python sanitize.py check <file_hoac_thu_muc_da_mask> [--map <secret_map.json>]
 """
 from __future__ import annotations
@@ -161,7 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("restore", help="Khôi phục dữ liệu thật từ bản đã mask và bảng ánh xạ.")
     pr.add_argument("target", help="File hoặc thư mục đã mask.")
     pr.add_argument("--map", required=True, help="File secret_map.json đã sinh lúc mask.")
-    pr.add_argument("--out", help="Thư mục/file khôi phục đích.")
+    pr.add_argument("--out", help="Thư mục/file khôi phục đích (mặc định Restored/<ten_du_an>/).")
 
     pc = sub.add_parser("check", help="Kiểm tra chống rò rỉ trên file/thư mục đã mask.")
     pc.add_argument("target", help="File hoặc thư mục đã mask cần kiểm tra.")
@@ -444,7 +444,7 @@ def _interactive_menu() -> int:
             if not map_file:
                 print("[ERR] Cần đường dẫn file secret_map.json.")
                 return 2
-            out = _clean_input("Thư mục/file khôi phục [Enter = mặc định]: ") or None
+            out = _clean_input("Thư mục/file khôi phục [Enter = mặc định Restored/]: ") or None
             return _run_restore(target, map_file, out)
 
         ok = 0

@@ -64,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--staff", metavar="TEXT")
     p.add_argument("--qa-only", action="store_true", help="Chỉ in đối soát, không ghi file.")
     p.add_argument("--init", action="store_true",
-                   help="Chỉ tạo inputs/ + outputs/ kèm hướng dẫn rồi thoát.")
+                   help="Chỉ tạo inputs/, outputs/, Masked/, Restored/ kèm hướng dẫn rồi thoát.")
     p.add_argument("--overwrite", action="store_true",
                    help="Ghi vào outputs/<name> kể cả khi đã tồn tại (không tạo _v2).")
     return p
@@ -82,9 +82,21 @@ def main(argv: list[str] | None = None) -> int:
         ins, outs = pipeline.ensure_dirs(args.inputs, args.out)
         masked = ins.parent / "Masked"
         masked.mkdir(parents=True, exist_ok=True)
+        restored = ins.parent / "Restored"
+        restored.mkdir(parents=True, exist_ok=True)
+        restored_readme = restored / "README.md"
+        if not restored_readme.exists():
+            restored_readme.write_text(
+                "# Restored/\n\n"
+                "Thư mục chứa bản khôi phục dữ liệu thật từ `sanitize.py restore`.\n"
+                "**KHÔNG** đưa thư mục này cho AI / Agent CLI (đã bị chặn trong "
+                "`.gitignore`, `.claudeignore`, `.geminiignore`, `.cursorignore`).\n",
+                encoding="utf-8",
+            )
         print(f"[OK] dữ liệu vào : {ins}")
         print(f"[OK] sản phẩm ra : {outs}")
         print(f"[OK] bản đã mask : {masked}")
+        print(f"[OK] bản khôi phục: {restored}")
         print(f"     1. tạo thư mục dự án: {ins / '<DuAn>'}")
         print("     2. bỏ file .nessus vào đó")
         print("     3. chạy: python parse_nessus.py")

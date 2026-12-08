@@ -30,7 +30,7 @@ pip install -r requirements.txt
 ```
 
 ```bash
-# 0. Tạo sẵn thư mục inputs/, outputs/, Masked/ (chỉ cần chạy lần đầu)
+# 0. Tạo sẵn thư mục inputs/, outputs/, Masked/, Restored/ (chỉ cần chạy lần đầu)
 python parse_nessus.py --init
 
 # -> Copy các file .nessus vào thư mục: inputs/<TenDuAn>/
@@ -73,9 +73,12 @@ ncs-report-toolkit/
 │       ├── <TenDuAn>_Report.docx
 │       └── <TenDuAn>_Report.pdf
 │
-└── Masked/                          # [Tạo khi dùng sanitize.py] Bản ẩn danh sạch để đưa AI
-    ├── <TenDuAn>/                   # Dữ liệu đã mask (an toàn cho Agent CLI / Web AI)
-    └── .maps/                       # Bảng đối chiếu bí mật (bị chặn khỏi Git & Agent CLI)
+├── Masked/                          # [Tạo khi dùng sanitize.py] Bản ẩn danh sạch để đưa AI
+│   ├── <TenDuAn>/                   # Dữ liệu đã mask (an toàn cho Agent CLI / Web AI)
+│   └── .maps/                       # Bảng đối chiếu bí mật (bị chặn khỏi Git & Agent CLI)
+│
+└── Restored/                        # Bản khôi phục dữ liệu thật từ sanitize.py restore
+    └── <TenDuAn>/                   # Tách riêng khỏi Masked/, bị chặn khỏi Git & Agent CLI
 ```
 
 > **Thứ tự ưu tiên file đầu vào:** Tham số CLI (`--master` / `--checklist`) > Cùng thư mục dự án (`inputs/<TenDuAn>/`) > Thư mục `inputs/` dùng chung > Mặc định trong `Assets/`.
@@ -99,7 +102,7 @@ ncs-report-toolkit/
 
 | Flag / Lệnh | Mặc định | Giải thích |
 | --- | --- | --- |
-| `--init` | `False` | Tạo sẵn `inputs/`, `outputs/`, `Masked/` kèm hướng dẫn rồi thoát |
+| `--init` | `False` | Tạo sẵn `inputs/`, `outputs/`, `Masked/`, `Restored/` kèm hướng dẫn rồi thoát |
 | `--system NAME` | `None` | Tên dự án trong `inputs/` cần xử lý (bỏ qua menu) |
 | `--all` | `False` | Xử lý toàn bộ dự án có trong `inputs/` |
 | `--inputs DIR` | `inputs/` | Thư mục gốc chứa dữ liệu vào |
@@ -170,10 +173,10 @@ Chạy không tham số (`python sanitize.py`) để mở menu tương tác tự
 | --- | --- | --- |
 | `mask [target]` | — | Ẩn danh file/thư mục nguồn sang bản sạch và sinh `secret_map.json` |
 | `unmask [target]` | — | Giải mã tại chỗ các token giả khớp `secret_map.json` ngay trên Excel trong `outputs/` |
-| `restore <target>` | — | Khôi phục toàn bộ file/thư mục từ bản đã mask (kèm đối số bắt buộc `--map`) |
+| `restore <target>` | — | Khôi phục toàn bộ file/thư mục từ bản đã mask sang `Restored/` (kèm `--map`) |
 | `check <target>` | — | Quét chống rò rỉ dữ liệu thật (IP nội bộ, MAC, email, tên khách hàng theo `--map`) |
 | `--system NAME` | `None` | Dùng với `mask` / `unmask`: tự chọn `outputs/<NAME>` (ưu tiên) hoặc `inputs/<NAME>` |
-| `--out PATH` | `Masked/<ten>` *(khi mask)* | File/thư mục đích khi `mask` hoặc `restore` |
+| `--out PATH` | `Masked/<ten>` *(mask)* / `Restored/<ten>` *(restore)* | File/thư mục đích khi `mask` hoặc `restore` |
 | `--map JSON` | `Masked/.maps/<ten>_secret_map.json` | File bảng ánh xạ 2 chiều (bắt buộc truyền khi `restore`) |
 | `--master XLSX` | Tự dò 3 tầng | Dùng với `mask`: seed trước tên khách hàng, hợp đồng, nhân sự, tài sản từ Master |
 | `--keywords TEXT` | `""` | Dùng với `mask`: các từ khoá nhạy cảm cần ẩn danh bổ sung, phân tách bằng dấu phẩy |
@@ -202,9 +205,10 @@ Chạy không tham số (`python sanitize.py`) để mở menu tương tác tự
 
 Sau khi chỉnh xong, nhấn **`Ctrl+S`** lưu file rồi chạy `python generate_report.py`. *(Nếu quên mở Excel bấm `Ctrl+S`, Bước 2 vẫn tự tính lại điểm CVSS, CVSS Vector và mức độ bằng Python; nếu có copy nội dung chứa token giả từ AI vào Excel, Bước 2 tự giải mã về giá trị thật trước khi đọc.)*
 
-## Bảo vệ dữ liệu khi làm việc với AI (`sanitize.py` & `Masked/`)
+## Bảo vệ dữ liệu khi làm việc với AI (`sanitize.py`, `Masked/` & `Restored/`)
 
-- **Phân quyền tự động**: `.gitignore` chặn `Masked/`, `inputs/`, `outputs/` và `*secret_map*.json`; các file `.claudeignore`, `.geminiignore`, `.cursorignore` chặn Agent CLI đọc `inputs/`, `outputs/`, `Masked/.maps/`, `*.nessus` và `*secret_map*.json`, nhưng **cho phép đọc** dữ liệu sạch trong `Masked/<TenDuAn>/`.
+- **Tách riêng vùng sạch & vùng dữ liệu thật**: `Masked/` chỉ chứa bản ẩn danh sạch để đưa cho AI; mọi đầu ra của `sanitize.py restore` tự động tách sang `Restored/` riêng biệt (không bao giờ ghi vào bên trong `Masked/` trừ khi truyền `--out` tường minh).
+- **Phân quyền tự động**: `.gitignore` chặn `Masked/`, `Restored/`, `inputs/`, `outputs/` và `*secret_map*.json`; các file `.claudeignore`, `.geminiignore`, `.cursorignore` chặn tuyệt đối Agent CLI đọc `inputs/`, `outputs/`, `Restored/`, `Masked/.maps/`, `*.nessus` và `*secret_map*.json`, chỉ **cho phép đọc** dữ liệu sạch trong `Masked/<TenDuAn>/`.
 - **Chiến lược giải mã tại chỗ (`unmask`)**: Không cần sửa trên `Masked/` rồi `restore` đè toàn bộ thư mục — cứ dán khuyến nghị/ghi chú do AI trả về (dù còn `192.0.2.x` hay `HOST-03`) thẳng vào `_Audit.xlsx`, `_Audit_Review.xlsx`, `_VA.xlsx` trong `outputs/<TenDuAn>/`, sau đó chạy `export_audit_review.py --apply` hoặc `generate_report.py` để tự động giải mã về đúng IP/hostname thật.
 
 ## Skills mở rộng (`Skills/ncs-va-grouper/`)
