@@ -532,7 +532,7 @@ def main() -> int:
         else:
             ct = card_tbls[0]
             labels = [(ct.rows[i].cells[0].text or "").strip() for i in range(5)]
-            if labels[0] != "Mức độ" or labels[1] != "Máy chủ bị ảnh hưởng" \
+            if not labels[0].startswith("Mức độ") or labels[1] != "Máy chủ bị ảnh hưởng" \
                     or not labels[2].startswith("CVE") or labels[3] != "CVSS Vector" \
                     or labels[4] != "Khả năng khai thác thực tế":
                 fails.append(f"DOCX §4.3 card sai nhãn 5 dòng: {labels}")
@@ -541,6 +541,23 @@ def main() -> int:
             if "Cần điền Khả năng khai thác" not in (ct.rows[4].cells[1].text or "") \
                     or not list(ct.rows[4].cells[1]._tc.iter(qn("w:highlight"))):
                 fails.append("DOCX §4.3 thiếu token tô vàng '[Cần điền Khả năng khai thác]' khi trống")
+
+        # 7.4c <w:updateFields w:val="true"/> + bỏ "rà quét mã độc" ở Bảng 0 & Mục 3.1 khi Master trống
+        with zipfile.ZipFile(str(docx)) as zf:
+            settings_xml = zf.read("word/settings.xml").decode("utf-8", errors="replace")
+        if "updateFields" not in settings_xml or 'val="true"' not in settings_xml:
+            fails.append("DOCX thiếu <w:updateFields w:val=\"true\"/> trong word/settings.xml")
+        if info_tbls:
+            t0_kv = {(r.cells[0].text or "").strip(): (r.cells[1].text or "").strip()
+                     for r in info_tbls[0].rows if len(r.cells) >= 2}
+            if "mã độc" in (t0_kv.get("Hạng mục", "") + " " + t0_kv.get("Hình thức đánh giá", "")).lower():
+                fails.append(f"DOCX Bảng 0 vẫn còn 'mã độc' khi Master trống: {t0_kv}")
+            if not t0_kv.get("Hạng mục") or not t0_kv.get("Hình thức đánh giá") \
+                    or "[Hình thức đánh giá]" in t0_kv.get("Hình thức đánh giá", ""):
+                fails.append(f"DOCX Bảng 0 thiếu giá trị sạch cho Hạng mục / Hình thức đánh giá: {t0_kv}")
+        p31_mal = [p.text for p in doc.paragraphs if "mã độc, dấu hiệu xâm nhập" in (p.text or "").lower()]
+        if p31_mal:
+            fails.append(f"DOCX Mục 3.1 vẫn còn câu 'rà quét mã độc' khi Master trống: {p31_mal}")
 
         # 7.5 Phụ lục bảng gộp (đánh số nhóm 1, 2… và tiêu chí 1.1, 1.2…) + tblHeader ở row 0
         merged_apx = [t for t in doc.tables
@@ -1302,13 +1319,24 @@ def main() -> int:
 
             calls: dict[str, object] = {}
 
+            class _FakeToc:
+                def Update(self):
+                    calls["toc_update"] = True
+
+                def UpdatePageNumbers(self):
+                    calls["toc_pages"] = True
+
             class _FakeDoc:
-                TablesOfContents = []
+                TablesOfContents = [_FakeToc()]
 
                 class Fields:
                     @staticmethod
                     def Update():
                         calls["fields"] = True
+
+                @staticmethod
+                def Repaginate():
+                    calls["repaginate"] = int(calls.get("repaginate") or 0) + 1
 
                 @staticmethod
                 def Save():
@@ -1347,6 +1375,100 @@ def main() -> int:
                     fails.append(f"export_pdf thành công sai kết quả: {res_ok!r}, err={report.LAST_PDF_ERROR!r}")
                 if calls.get("export") != (exp_pdf, 17) or calls.get("close") != 0 or not calls.get("quit"):
                     fails.append(f"export_pdf không dùng ExportAsFixedFormat/Close(0)/Quit đúng chuẩn: {calls!r}")
+
+            # 12. Nhánh CLSIDToPackageMap → fallback sang win32com.client.dynamic.Dispatch + cập nhật TOC
+            calls.clear()
+            fake_dyn_mod = types.ModuleType("win32com.client.dynamic")
+
+            def _dyn_dispatch(_prog):
+                calls["dynamic_dispatch"] = _prog
+                return _FakeWord()
+
+            fake_dyn_mod.Dispatch = _dyn_dispatch
+            fake_clsid_mod = types.ModuleType("win32com.client")
+
+            def _raise_gen_py(_prog):
+                raise AttributeError(
+                    "module 'win32com.gen_py.00020905-0000-0000-C000-000000000046x0x8x7' "
+                    "has no attribute 'CLSIDToPackageMap'"
+                )
+
+            fake_clsid_mod.DispatchEx = _raise_gen_py
+            fake_clsid_mod.dynamic = fake_dyn_mod
+            fake_clsid_pkg = types.ModuleType("win32com")
+            fake_clsid_pkg.client = fake_clsid_mod
+            with mock.patch.dict(sys.modules, {
+                "win32com": fake_clsid_pkg,
+                "win32com.client": fake_clsid_mod,
+                "win32com.client.dynamic": fake_dyn_mod,
+            }):
+                res_dyn = report.export_pdf(docx)
+                exp_pdf = str(docx.resolve().with_suffix(".pdf"))
+                if res_dyn != exp_pdf or calls.get("dynamic_dispatch") != "Word.Application":
+                    fails.append(f"export_pdf không fallback dynamic.Dispatch khi lỗi CLSIDToPackageMap: res={res_dyn!r}, calls={calls!r}")
+                if calls.get("repaginate") != 2 or not calls.get("toc_update") \
+                        or not calls.get("toc_pages") or not calls.get("fields") or not calls.get("save"):
+                    fails.append(f"export_pdf thiếu bước cập nhật TOC/Repaginate/Save: {calls!r}")
+
+        # 13. Map Hạng mục / Hình thức từ Master + đọc lại cột Ảnh hưởng từ VA_Grouped của _Master.xlsx
+        custom_master = out / "Master_Custom.xlsx"
+        wb_cm = openpyxl.load_workbook(str(MASTER))
+        ws_cm1 = wb_cm["1. Thông tin khách hàng"]
+        for r in range(1, ws_cm1.max_row + 1):
+            lbl = str(ws_cm1.cell(r, 1).value or "").strip().lower()
+            if lbl == "hạng mục thực hiện":
+                ws_cm1.cell(r, 2).value = "Đánh giá an toàn thông tin cụm máy chủ giao dịch nội bộ"
+            elif lbl == "hình thức đánh giá":
+                ws_cm1.cell(r, 2).value = "Rà quét có xác thực và rà soát cấu hình CIS Level 1"
+        wb_cm.save(str(custom_master))
+        wb_cm.close()
+
+        proj_master_out = d / f"{PROJ}_Master.xlsx"
+        wb_mo = openpyxl.load_workbook(str(proj_master_out))
+        ws_vg = wb_mo["VA_Grouped"]
+        vg_hdr = [str(ws_vg.cell(1, c).value or "").strip() for c in range(1, ws_vg.max_column + 1)]
+        imp_c = vg_hdr.index("Ảnh hưởng") + 1
+        code_c = vg_hdr.index("Mã nhóm") + 1
+        first_mc = str(ws_vg.cell(2, code_c).value or "").strip()
+        expected_imp = "Ảnh hưởng trực tiếp từ VA_Grouped: có thể chiếm quyền quản trị máy chủ."
+        ws_vg.cell(2, imp_c).value = expected_imp
+        wb_mo.save(str(proj_master_out))
+        wb_mo.close()
+
+        p_re = run("generate_report.py", "--out", str(out), "--system", PROJ,
+                   "--master", str(custom_master), "--nessus", str(FIXTURE), "--no-pdf")
+        if p_re.returncode != 0:
+            fails.append(f"generate_report lần 2 lỗi rc={p_re.returncode}\n{p_re.stdout}\n{p_re.stderr}")
+        if "đọc lại Ảnh hưởng" not in (p_re.stdout or ""):
+            fails.append(f"generate_report không báo đã đọc lại Ảnh hưởng từ VA_Grouped:\n{p_re.stdout}")
+
+        doc2 = Document(str(docx))
+        t0_2 = [t for t in doc2.tables if "Tên tài liệu" in (t.rows[0].cells[0].text or "")][0]
+        t0_2_kv = {(r.cells[0].text or "").strip(): (r.cells[1].text or "").strip()
+                   for r in t0_2.rows if len(r.cells) >= 2}
+        if t0_2_kv.get("Hạng mục") != "Đánh giá an toàn thông tin cụm máy chủ giao dịch nội bộ" \
+                or t0_2_kv.get("Hình thức đánh giá") != "Rà quét có xác thực và rà soát cấu hình CIS Level 1":
+            fails.append(f"DOCX không map đúng Hạng mục / Hình thức đánh giá từ Master: {t0_2_kv}")
+
+        mc_idx = next((i for i, p in enumerate(doc2.paragraphs)
+                       if not (p.style is not None and (p.style.name or "").lower().startswith("toc"))
+                       and p.text.strip().startswith(f"{first_mc}.")), None)
+        if mc_idx is None:
+            fails.append(f"Không tìm thấy thẻ {first_mc} sau generate_report lần 2")
+        else:
+            card_slice = doc2.paragraphs[mc_idx:mc_idx + 8]
+            if not any(expected_imp in (p.text or "") for p in card_slice):
+                fails.append(f"Thẻ {first_mc} trong DOCX không nhận 'Ảnh hưởng' từ VA_Grouped")
+            for p in card_slice:
+                if expected_imp in (p.text or "") and list(p._p.iter(qn("w:highlight"))):
+                    fails.append(f"Đoạn Ảnh hưởng của {first_mc} vẫn bị highlight vàng dù đã điền trong VA_Grouped")
+
+        wb_mo2 = openpyxl.load_workbook(str(proj_master_out))
+        ws_vg2 = wb_mo2["VA_Grouped"]
+        kept_imp = str(ws_vg2.cell(2, imp_c).value or "").strip()
+        wb_mo2.close()
+        if kept_imp != expected_imp:
+            fails.append(f"Master VA_Grouped làm mất 'Ảnh hưởng' sau khi đồng bộ lại: {kept_imp!r}")
 
     shutil.rmtree(out, ignore_errors=True)
 

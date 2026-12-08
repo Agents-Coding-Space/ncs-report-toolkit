@@ -197,12 +197,20 @@ def main(argv: list[str] | None = None) -> int:
             rc = 1
             continue
 
-        for w in pipeline.apply_va_edits(ctx, vas):
+        for w in pipeline.apply_va_edits(ctx, vas, warn_missing_impact=False):
             print(f"  [WARN] {w}")
 
         n_vi = pipeline.apply_va_groups_vi(ctx, sys_dir)
         if n_vi:
             print(f"  [OK] nạp {n_vi} nhóm tiếng Việt từ va_groups_vi.json")
+
+        n_mg = pipeline.apply_master_va_grouped(ctx, sys_dir, name)
+        if n_mg:
+            print(f"  [OK] đọc lại Ảnh hưởng cho {n_mg} nhóm từ sheet VA_Grouped")
+
+        missing_imp = [g["code"] for g in ctx["groups"] if not (g.get("impact") or "").strip()]
+        if missing_imp:
+            print(f"  [WARN] {len(missing_imp)} nhóm chưa nhập 'Ảnh hưởng' — để trống + highlight vàng.")
 
         if not args.no_audit_read:
             n = _apply_audit_edits(ctx, sys_dir)

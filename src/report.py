@@ -619,10 +619,21 @@ def build(ctx: dict, out_docx: Path, template: Path,
     _fill_conclusion(doc, meta, hosts, groups, stats, tot)
     _fill_appendix(doc, hosts, checklist)
     _ensure_appendix_c(doc)
+    _enable_update_fields(doc)
 
     out_docx.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_docx))
     return {"path": str(out_docx)}
+
+
+def _enable_update_fields(doc) -> None:
+    """Bật `<w:updateFields w:val="true"/>` trong `word/settings.xml` để tự cập nhật TOC."""
+    settings = doc.settings.element
+    el = settings.find(qn("w:updateFields"))
+    if el is None:
+        el = OxmlElement("w:updateFields")
+        settings.append(el)
+    el.set(qn("w:val"), "true")
 
 
 # ---------------------------------------------------------------- 1. metadata
@@ -658,6 +669,18 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
                 seen.append(b)
         benchmark = "; ".join(seen)
     va_tool = (meta.get("va_tool") or "").strip()
+    scope = (meta.get("scope") or "").strip()
+    method = (meta.get("method") or "").strip()
+    scope_val = scope or (
+        "Kiểm tra, đánh giá an toàn thông tin cho các máy chủ của đơn vị "
+        "(rà quét lỗ hổng bảo mật và kiểm tra cấu hình an toàn)"
+    )
+    has_cred = any(getattr(h, "credentialed", False) for h in hosts)
+    method_val = method or (
+        "Rà quét có xác thực (credentialed) và kiểm tra cấu hình an toàn"
+        if has_cred else
+        "Rà quét không xác thực (uncredentialed)"
+    )
     doc_name = (meta.get("doc_name") or "").strip()
     author = (meta.get("author") or "").strip()
     reviewer = (meta.get("reviewer") or "").strip()
@@ -665,7 +688,7 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
     cvss_short = re.sub(r"^CVSS\s+", "", cvss_label, flags=re.I).strip() or cvss_label
 
     # 1) thay token trong toàn tài liệu TRƯỚC (hàm này xoá mọi highlight cũ)
-    replace_text_everywhere(doc, {
+    repl_map = {
         "[Khách hàng]": customer or _need("Khách hàng"),
         "[Đơn vị được đánh giá]": customer or _need("Khách hàng"),
         "[Tên hệ thống]": system,
@@ -694,6 +717,7 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
             f"{len(hosts)} máy chủ (xem Mục 1.4)",
         "[Số, ngày hợp đồng]": contract or _need("Số, ngày hợp đồng"),
         "[Tên khách hàng / đơn vị được đánh giá]": customer or _need("Khách hàng"),
+        "[Hình thức đánh giá]": method_val,
         "[tháng/năm]": _month_year(issued) or _need("tháng/năm"),
         "[Từ ngày … đến ngày …] (theo Biên bản làm việc)":
             period or _need("Thời gian đánh giá"),
@@ -708,7 +732,10 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
         "[Ngày phát hành]": issued or _need("Ngày phát hành"),
         "[Công cụ rà quét lỗ hổng]": va_tool or _need("Công cụ rà quét"),
         "[Hệ điều hành máy chủ]": ", ".join(sorted({h.os or "—" for h in hosts}))[:200],
-    })
+    }
+    if "mã độc" not in f"{scope} {method}".lower():
+        repl_map["; rà quét mã độc, dấu hiệu xâm nhập trên máy chủ"] = ""
+    replace_text_everywhere(doc, repl_map)
 
     # 2) bảng "Tên tài liệu" — điền ô + highlight vàng khi thiếu
     tbls = find_tables(doc, "Tên tài liệu")
@@ -717,7 +744,9 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
     t = tbls[0]
     mapping = {
         "Hệ thống thông tin": (system, False),
+        "Hạng mục": (scope_val, False),
         "Khách hàng / đơn vị sử dụng": (customer, True),
+        "Hình thức đánh giá": (method_val, False),
         "Thời gian đánh giá thực tế": (period, True),
         "Nhân sự thực hiện": (staff, True),
         "Phiên bản": (f"{version or _need('Phiên bản')} / "
@@ -2182,30 +2211,52 @@ def _export_pdf_word(docx_path: Path, pdf_path: Path) -> tuple[str, str]:
                 com_init = True
             except Exception:
                 pass
+        win32_dynamic = getattr(win32, "dynamic", None)
+        if win32_dynamic is None:
+            try:
+                from win32com.client import dynamic as win32_dynamic
+            except Exception:
+                win32_dynamic = None
         try:
             word = win32.DispatchEx("Word.Application")
         except Exception as exc:
             err_txt = str(exc)
-            if isinstance(exc, AttributeError) or "CLSIDToClassMap" in err_txt or "gen_py" in err_txt:
-                word = win32.Dispatch("Word.Application")
-            else:
+            is_gen_py = (
+                isinstance(exc, AttributeError)
+                or "CLSIDToPackageMap" in err_txt
+                or "CLSIDToClassMap" in err_txt
+                or "gen_py" in err_txt
+            )
+            if not is_gen_py:
                 raise
+            if win32_dynamic is not None and hasattr(win32_dynamic, "Dispatch"):
+                try:
+                    word = win32_dynamic.Dispatch("Word.Application")
+                except Exception as exc2:
+                    err2 = str(exc2)
+                    if (hasattr(win32_dynamic, "DumbDispatch")
+                            and (isinstance(exc2, AttributeError)
+                                 or "CLSIDTo" in err2 or "gen_py" in err2)):
+                        word = win32_dynamic.DumbDispatch("Word.Application")
+                    else:
+                        raise
+            else:
+                word = win32.Dispatch("Word.Application")
         word.Visible = False
         word.DisplayAlerts = 0
         doc = word.Documents.Open(str(docx_path), ReadOnly=False, AddToRecentFiles=False)
-        try:
-            for toc in doc.TablesOfContents:
-                toc.Update()
-        except Exception:
-            pass
-        try:
-            doc.Fields.Update()
-        except Exception:
-            pass
-        try:
-            doc.Save()
-        except Exception:
-            pass
+        for _step in (
+            lambda: doc.Repaginate(),
+            lambda: [toc.Update() for toc in doc.TablesOfContents],
+            lambda: doc.Fields.Update(),
+            lambda: doc.Repaginate(),
+            lambda: [toc.UpdatePageNumbers() for toc in doc.TablesOfContents],
+            lambda: doc.Save(),
+        ):
+            try:
+                _step()
+            except Exception:
+                pass
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
         doc.ExportAsFixedFormat(OutputFileName=str(pdf_path), ExportFormat=17)
         return str(pdf_path), ""

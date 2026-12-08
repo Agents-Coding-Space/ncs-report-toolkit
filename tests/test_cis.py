@@ -146,6 +146,7 @@ def main() -> int:
     # ------------------------------------------- (c) join .nessus: 1-1, 1-nhiều, lọc rác
     out = tmp / "out"
     p = run("parse_nessus.py", "--nessus", str(FIX / "fixture_cis.nessus"), "--name", PROJ,
+            "--master", str(ROOT / "Assets" / "Master.xlsx"),
             "--checklist", str(mapped), "--out", str(out), "--overwrite")
     if p.returncode != 0:
         fails.append(f"parse rc={p.returncode}\n{p.stdout}\n{p.stderr}")

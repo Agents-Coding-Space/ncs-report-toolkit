@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import (build_audit, build_master, build_va, checklist as ck_mod,
                config, cvss, grouping, master_input, nessus, naming, report,
-               risk, va_read)
+               risk, theme, va_read)
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CHECKLIST = ROOT / "Assets" / "Checklist_Danh_gia_Goc.xlsx"
@@ -446,6 +446,8 @@ def meta_from(opts: Options, info: dict, has_nessus: bool = False) -> dict:
         "benchmark": info.get("benchmark", "") or info.get("standard", ""),
         "va_tool": info.get("va_tool", "") or ("Nessus" if has_nessus else ""),
         "doc_name": info.get("doc_name", ""),
+        "scope": info.get("scope", ""),
+        "method": info.get("method", ""),
         "version": info.get("version", ""),
         "issued": info.get("issued", ""),
         "conclusion": info.get("conclusion", ""),
@@ -719,7 +721,8 @@ def _worst_exposure(a: str, b: str) -> str:
     return a if order.get(a, 9) <= order.get(b, 9) else b
 
 
-def apply_va_edits(ctx: dict, va_paths: list[Path] | Path) -> list[str]:
+def apply_va_edits(ctx: dict, va_paths: list[Path] | Path,
+                   warn_missing_impact: bool = True) -> list[str]:
     """Áp giá trị đã review trong (các) _VA.xlsx vào ctx — gộp theo mức XẤU NHẤT.
 
     Nhận 1 file hoặc danh sách file (output theo từng máy). Cùng 1 mã MC-xx ở
@@ -788,10 +791,71 @@ def apply_va_edits(ctx: dict, va_paths: list[Path] | Path) -> list[str]:
             g["priority"] = e["priority"]
         # KHÔNG ghi đè g["severity"] — cột C sheet nhóm giữ mức gốc Nessus để đối soát;
         # DOCX đọc mức review qua report._level(g) = report_level or severity.
-    missing = [g["code"] for g in ctx["groups"] if not (g.get("impact") or "").strip()]
-    if missing:
-        warn.append(f"{len(missing)} nhóm chưa nhập 'Ảnh hưởng' — để trống + highlight vàng.")
+    if warn_missing_impact:
+        missing = [g["code"] for g in ctx["groups"] if not (g.get("impact") or "").strip()]
+        if missing:
+            warn.append(f"{len(missing)} nhóm chưa nhập 'Ảnh hưởng' — để trống + highlight vàng.")
     return warn
+
+
+def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> int:
+    """Đọc lại cột `Ảnh hưởng` từ sheet `VA_Grouped` của `<DuAn>_Master.xlsx` (nếu có)."""
+    from openpyxl import load_workbook
+
+    base = Path(sys_dir)
+    proj = (name or ctx.get("project") or base.name).strip()
+    cands: list[Path] = []
+    if proj:
+        cands.extend([base / f"{proj}_Master.xlsx", base / "xlsx" / f"{proj}_Master.xlsx"])
+    for folder in (base, base / "xlsx"):
+        if folder.is_dir():
+            for p in sorted(folder.glob("*_Master.xlsx")):
+                if not p.name.startswith("~$") and "_backup_" not in p.name and p not in cands:
+                    cands.append(p)
+
+    by_code = {g.get("code"): g for g in (ctx.get("groups") or []) if g.get("code")}
+    if not by_code:
+        return 0
+
+    for cand in cands:
+        if not cand.is_file():
+            continue
+        wb = None
+        try:
+            wb = load_workbook(str(cand), data_only=True, read_only=True)
+            if "VA_Grouped" not in wb.sheetnames:
+                continue
+            ws = wb["VA_Grouped"]
+            rows_iter = ws.iter_rows(values_only=True)
+            hdr = next(rows_iter, None)
+            if not hdr:
+                return 0
+            cols = {" ".join(str(c or "").strip().lower().split()): i for i, c in enumerate(hdr)}
+            code_idx = cols.get("mã nhóm")
+            imp_idx = cols.get("ảnh hưởng")
+            if code_idx is None or imp_idx is None:
+                return 0
+
+            updated: set[str] = set()
+            for row in rows_iter:
+                if code_idx >= len(row) or imp_idx >= len(row):
+                    continue
+                code = str(row[code_idx] or "").strip()
+                imp = str(row[imp_idx] or "").strip()
+                if not code or not imp or imp in ("—", "-") or theme.MISSING_MARK in imp:
+                    continue
+                g = by_code.get(code)
+                if g is not None:
+                    g["impact"] = imp
+                    updated.add(code)
+            return len(updated)
+        except Exception as exc:
+            print(f"  [WARN] {cand.name} (VA_Grouped): {exc}")
+            return 0
+        finally:
+            if wb is not None:
+                wb.close()
+    return 0
 
 
 def apply_va_groups_vi(ctx: dict, system_dir: Path) -> int:
