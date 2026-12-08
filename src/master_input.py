@@ -130,6 +130,12 @@ def read_info(master_path: str | Path) -> dict[str, str]:
             val = "\n".join(lines)
             if val in ("—", "-", "…"):
                 val = ""
+        elif key == "version":
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                fv = float(raw)
+                val = f"{fv:.1f}" if fv.is_integer() else str(raw).strip()
+            else:
+                val = _clean(raw)
         else:
             val = _clean(raw)
         if val:

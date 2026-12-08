@@ -967,8 +967,12 @@ def _host_tag_from_path(path: Path) -> str:
     return stem[:-3] if stem.endswith("_VA") else stem
 
 
-def write_report(ctx: dict, out_dir: Path, opts: Options, no_pdf: bool = False) -> dict:
+def write_report(ctx: dict, out_dir: Path, opts: Options,
+                 no_pdf: bool | None = None, export_pdf: bool | None = None) -> dict:
     project = ctx["project"]
+    do_pdf = bool(export_pdf) if export_pdf is not None else (
+        False if no_pdf is None else not bool(no_pdf)
+    )
     print("[1/2] Sinh DOCX …")
     docx_path = out_dir / f"{project}_Report.docx"
     show_warn = bool(getattr(opts, "show_warning", False)
@@ -977,13 +981,20 @@ def write_report(ctx: dict, out_dir: Path, opts: Options, no_pdf: bool = False) 
         ctx, docx_path, Path(opts.template), show_warning=show_warn,
     )}
     print(f"      {outputs['report']['path']}")
-    if not no_pdf:
-        print("[2/2] Xuất PDF …")
-        pdf = report.export_pdf(docx_path)
+    if do_pdf:
+        print("[2/2] Cập nhật Mục lục & Xuất PDF …")
+        pdf, reason = report.export_pdf_with_reason(docx_path)
         if pdf:
             outputs["pdf"] = pdf
             print(f"      {pdf}")
         else:
-            reason = getattr(report, "LAST_PDF_ERROR", "") or "không rõ nguyên nhân"
+            reason = reason or getattr(report, "LAST_PDF_ERROR", "") or "không rõ nguyên nhân"
             print(f"      [WARN] không xuất được PDF: {reason}")
+    else:
+        print("[2/2] Cập nhật Mục lục DOCX …")
+        ok, err = report.update_toc(docx_path)
+        if ok:
+            print("      [OK] Đã cập nhật số trang Mục lục")
+        elif err:
+            print(f"      [INFO] Bỏ qua cập nhật Mục lục ({err})")
     return outputs

@@ -2276,7 +2276,8 @@ def _rewrite_appendix_heading(doc, blk, label, os_text, fam_hosts):
 LAST_PDF_ERROR = ""
 
 
-def _export_pdf_word(docx_path: Path, pdf_path: Path) -> tuple[str, str]:
+def _word_update_and_export(docx_path: Path, pdf_path: Path | None = None) -> tuple[str, str]:
+    """Mở Word COM cập nhật Mục lục/số trang + lưu `.docx`; chỉ xuất PDF khi `pdf_path` khác None."""
     try:
         import win32com.client as win32
     except ImportError as exc:
@@ -2342,9 +2343,11 @@ def _export_pdf_word(docx_path: Path, pdf_path: Path) -> tuple[str, str]:
                 _step()
             except Exception:
                 pass
-        pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        doc.ExportAsFixedFormat(OutputFileName=str(pdf_path), ExportFormat=17)
-        return str(pdf_path), ""
+        if pdf_path is not None:
+            pdf_path.parent.mkdir(parents=True, exist_ok=True)
+            doc.ExportAsFixedFormat(OutputFileName=str(pdf_path), ExportFormat=17)
+            return str(pdf_path), ""
+        return str(docx_path), ""
     except Exception as exc:
         return "", (f"Word COM ({type(exc).__name__}: {exc}) — "
                     f"kiểm tra file PDF đang mở hoặc tiến trình WINWORD.EXE treo ngầm")
@@ -2365,6 +2368,17 @@ def _export_pdf_word(docx_path: Path, pdf_path: Path) -> tuple[str, str]:
             except Exception:
                 pass
         _cleanup_word_temp(docx_path.parent)
+
+
+def _export_pdf_word(docx_path: Path, pdf_path: Path) -> tuple[str, str]:
+    return _word_update_and_export(docx_path, pdf_path)
+
+
+def update_toc(docx_path: Path) -> tuple[bool, str]:
+    """Cập nhật Mục lục và số trang trong `.docx` qua Word COM (không xuất PDF)."""
+    docx_p = Path(docx_path).resolve()
+    out, err = _word_update_and_export(docx_p, pdf_path=None)
+    return bool(out), err
 
 
 def _export_pdf_libreoffice(docx_path: Path, pdf_path: Path) -> tuple[str, str]:

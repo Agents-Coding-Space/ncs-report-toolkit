@@ -8,8 +8,8 @@ Chạy không tham số để chọn hệ thống bằng menu:
 Hoặc chỉ định trực tiếp:
 
     python generate_report.py --all
-    python generate_report.py --system DEMO_SYSTEM
-    python generate_report.py --va "outputs/X/<Host>-<IP>/<Host>-<IP>_VA.xlsx" --no-pdf
+    python generate_report.py --system DEMO_SYSTEM [--pdf]
+    python generate_report.py --va "outputs/X/<Host>-<IP>/<Host>-<IP>_VA.xlsx"
 
 Trước khi chạy: mở `<Hostname>-<IP>_VA.xlsx` của từng máy, chỉnh dropdown
 CVSS/Exposure, nhập cột "Ảnh hưởng" rồi Ctrl+S (để Excel lưu giá trị công thức).
@@ -64,7 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--system-name", metavar="TEXT")
     p.add_argument("--period", metavar="TEXT")
     p.add_argument("--staff", metavar="TEXT")
-    p.add_argument("--no-pdf", action="store_true", help="Không xuất PDF.")
+    p.add_argument("--pdf", action="store_true",
+                   help="Xuất thêm file .pdf (mặc định chỉ sinh .docx và cập nhật Mục lục).")
+    p.add_argument("--no-pdf", action="store_true",
+                   help=argparse.SUPPRESS)
     master_mode = p.add_mutually_exclusive_group()
     master_mode.add_argument("--no-master", action="store_true", help="Không đồng bộ lại Master.")
     master_mode.add_argument("--master-only", action="store_true",
@@ -238,7 +241,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\nXong: {sys_dir} (chỉ đồng bộ Master)")
             continue
 
-        pipeline.write_report(ctx, sys_dir, sys_opts, no_pdf=args.no_pdf)
+        do_pdf = bool(args.pdf and not args.no_pdf)
+        pipeline.write_report(ctx, sys_dir, sys_opts, export_pdf=do_pdf)
         manifest = pipeline.update_manifest(
             sys_dir, stages=["report"],
             report=pipeline.rel_path(sys_dir / f"{name}_Report.docx", sys_dir))

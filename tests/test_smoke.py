@@ -1392,6 +1392,9 @@ def main() -> int:
                 res_imp = report.export_pdf(docx)
                 if res_imp != "" or "pip install pywin32" not in (report.LAST_PDF_ERROR or ""):
                     fails.append(f"export_pdf không báo thiếu pywin32: {report.LAST_PDF_ERROR!r}")
+                ok_miss, err_miss = report.update_toc(docx)
+                if ok_miss or "pip install pywin32" not in err_miss:
+                    fails.append(f"update_toc khi thiếu pywin32 phải trả (False, msg): {(ok_miss, err_miss)!r}")
 
             calls: dict[str, object] = {}
 
@@ -1486,7 +1489,38 @@ def main() -> int:
                         or not calls.get("toc_pages") or not calls.get("fields") or not calls.get("save"):
                     fails.append(f"export_pdf thiếu bước cập nhật TOC/Repaginate/Save: {calls!r}")
 
-        # 13. Map Hạng mục / Hình thức từ Master + đọc lại Ảnh hưởng, Mô tả, Khuyến nghị khắc phục từ VA_Grouped của _Master.xlsx
+                # update_toc chỉ cập nhật TOC + Save, KHÔNG gọi ExportAsFixedFormat
+                calls.clear()
+                ok_toc, err_toc = report.update_toc(docx)
+                if not ok_toc or err_toc or "export" in calls \
+                        or calls.get("repaginate") != 2 or not calls.get("toc_update") \
+                        or not calls.get("toc_pages") or not calls.get("fields") \
+                        or not calls.get("save") or calls.get("close") != 0 or not calls.get("quit"):
+                    fails.append(f"update_toc sai hành vi COM: ok={ok_toc}, err={err_toc!r}, calls={calls!r}")
+
+            # write_report mặc định không xuất PDF, chỉ gọi update_toc
+            with mock.patch.object(report, "build", return_value={"path": str(docx)}), \
+                    mock.patch.object(report, "update_toc", return_value=(True, "")) as m_toc, \
+                    mock.patch.object(report, "export_pdf_with_reason") as m_exp:
+                pipeline.write_report({"project": PROJ}, d, pipeline.Options(template=ROOT / "Assets" / "SAMPLE.docx"))
+                if m_toc.call_count != 1 or m_exp.call_count != 0:
+                    fails.append(f"write_report mặc định phải gọi update_toc không xuất PDF: toc={m_toc.call_count}, exp={m_exp.call_count}")
+
+        # 13. Map Hạng mục / Hình thức / Phiên bản (.0) từ Master + mặc định không xuất PDF + đọc lại VA_Grouped
+        from src import master_input as _mi_mod
+        ver_wb_path = out / "Master_VerCheck.xlsx"
+        for raw_ver, exp_ver in ((1.0, "1.0"), (2.0, "2.0"), (1, "1.0"), ("1.0.1", "1.0.1"), ("v2.0", "v2.0")):
+            vwb = openpyxl.Workbook()
+            vws = vwb.active
+            vws.title = _mi_mod.INFO_SHEET
+            vws.cell(4, 1, "Phiên bản")
+            vws.cell(4, 2, raw_ver)
+            vwb.save(str(ver_wb_path))
+            vwb.close()
+            got_ver = _mi_mod.read_info(ver_wb_path).get("version")
+            if got_ver != exp_ver:
+                fails.append(f"master_input.read_info version={raw_ver!r} đọc thành {got_ver!r}, cần {exp_ver!r}")
+
         custom_master = out / "Master_Custom.xlsx"
         wb_cm = openpyxl.load_workbook(str(MASTER))
         ws_cm1 = wb_cm["1. Thông tin khách hàng"]
@@ -1496,6 +1530,8 @@ def main() -> int:
                 ws_cm1.cell(r, 2).value = "Đánh giá an toàn thông tin cụm máy chủ giao dịch nội bộ"
             elif lbl == "hình thức đánh giá":
                 ws_cm1.cell(r, 2).value = "Rà quét có xác thực và rà soát cấu hình CIS Level 1"
+            elif lbl == "phiên bản":
+                ws_cm1.cell(r, 2).value = 1.0
         wb_cm.save(str(custom_master))
         wb_cm.close()
 
@@ -1520,10 +1556,15 @@ def main() -> int:
         wb_mo.save(str(proj_master_out))
         wb_mo.close()
 
+        pdf_out = d / f"{PROJ}_Report.pdf"
+        if pdf_out.exists():
+            pdf_out.unlink()
         p_re = run("generate_report.py", "--out", str(out), "--system", PROJ,
-                   "--master", str(custom_master), "--nessus", str(FIXTURE), "--no-pdf")
+                   "--master", str(custom_master), "--nessus", str(FIXTURE))
         if p_re.returncode != 0:
             fails.append(f"generate_report lần 2 lỗi rc={p_re.returncode}\n{p_re.stdout}\n{p_re.stderr}")
+        if pdf_out.exists():
+            fails.append(f"generate_report mặc định không được xuất PDF khi chưa truyền --pdf: {pdf_out}")
         if "đọc lại từ sheet VA_Grouped" not in (p_re.stdout or "") \
                 or "Ảnh hưởng" not in (p_re.stdout or "") \
                 or "Mô tả" not in (p_re.stdout or "") \
@@ -1535,8 +1576,9 @@ def main() -> int:
         t0_2_kv = {(r.cells[0].text or "").strip(): (r.cells[1].text or "").strip()
                    for r in t0_2.rows if len(r.cells) >= 2}
         if t0_2_kv.get("Hạng mục") != "Đánh giá an toàn thông tin cụm máy chủ giao dịch nội bộ" \
-                or t0_2_kv.get("Hình thức đánh giá") != "Rà quét có xác thực và rà soát cấu hình CIS Level 1":
-            fails.append(f"DOCX không map đúng Hạng mục / Hình thức đánh giá từ Master: {t0_2_kv}")
+                or t0_2_kv.get("Hình thức đánh giá") != "Rà quét có xác thực và rà soát cấu hình CIS Level 1" \
+                or not t0_2_kv.get("Phiên bản", "").startswith("1.0 /"):
+            fails.append(f"DOCX không map đúng Hạng mục / Hình thức / Phiên bản (1.0) từ Master: {t0_2_kv}")
 
         mc_idx = next((i for i, p in enumerate(doc2.paragraphs)
                        if not (p.style is not None and (p.style.name or "").lower().startswith("toc"))

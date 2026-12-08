@@ -23,7 +23,7 @@ flowchart LR
 
 ## Cài đặt & Bắt đầu nhanh
 
-**Yêu cầu:** Python `3.10+` · Excel `2019+` · Windows + Microsoft Word *(nếu xuất PDF qua COM; tự động fallback LibreOffice `soffice`, hoặc bỏ qua bằng `--no-pdf`)*.
+**Yêu cầu:** Python `3.10+` · Excel `2019+` · Windows + Microsoft Word *(cập nhật sẵn số trang Mục lục trong `.docx` và xuất `.pdf` khi truyền `--pdf`; tự động fallback LibreOffice `soffice` nếu thiếu Word COM)*.
 
 ```bash
 pip install -r requirements.txt
@@ -90,7 +90,7 @@ ncs-report-toolkit/
 | Chạy tương tác (menu chọn số / nhiều dự án) | `python parse_nessus.py` · `python generate_report.py` · `python sanitize.py` |
 | Parse & xuất báo cáo 1 dự án cụ thể | `python parse_nessus.py --system DEMO` → `python generate_report.py --system DEMO` |
 | Chỉ đồng bộ lại Master sau khi sửa VA/Audit | `python generate_report.py --system DEMO --master-only` |
-| Xuất Word nhanh, bỏ qua bước xuất PDF | `python generate_report.py --system DEMO --no-pdf` |
+| Xuất thêm báo cáo PDF cùng Word | `python generate_report.py --system DEMO --pdf` |
 | Hiện thêm cột `Cảnh báo` ở bảng 2.1, 2.2, 5.2.x | `python generate_report.py --system DEMO --show-warning` |
 | Xuất file tổng hợp review thủ công Audit rồi áp ngược | `python export_audit_review.py --system DEMO` → `python export_audit_review.py --apply outputs/DEMO/DEMO_Audit_Review.xlsx` |
 | Ẩn danh nhanh 1 dự án trước khi đưa AI phân tích | `python sanitize.py mask --system DEMO --keywords "TenCongTy,TenDuAn"` |
@@ -145,7 +145,8 @@ ncs-report-toolkit/
 | `--period TEXT` | `None` | Ghi đè đợt đánh giá |
 | `--staff TEXT` | `None` | Ghi đè danh sách nhân sự thực hiện |
 | `--show-warning` | `False` *(hoặc `ncs_config.json`)* | Chèn thêm cột `Cảnh báo` vào các bảng tổng kết Audit `2.1`, `2.2` và `5.2.x` |
-| `--no-pdf` | `False` | Chỉ sinh `_Report.docx`, bỏ qua bước xuất `.pdf` |
+| `--pdf` | `False` | Xuất thêm file `<TenDuAn>_Report.pdf` (mặc định chỉ sinh `_Report.docx` và cập nhật Mục lục qua Word COM) |
+| `--no-pdf` | `False` | Tương thích ngược (mặc định hiện đã không xuất PDF nếu không truyền `--pdf`) |
 | `--no-master` | `False` | Không đồng bộ lại file `<TenDuAn>_Master.xlsx` |
 | `--master-only` | `False` | Chỉ đọc lại `*_VA.xlsx` / `*_Audit.xlsx` để đồng bộ Master, không sinh DOCX/PDF |
 | `--no-audit-read` | `False` | Không đọc lại chỉnh sửa từ `*_Audit.xlsx` (giữ nguyên kết quả từ `.nessus`) |
