@@ -11,6 +11,7 @@ AI bên ngoài / Agent CLI:
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import xml.etree.ElementTree as ET
@@ -83,6 +84,13 @@ _FAKE_MARKERS_RE = re.compile(
     r"HOST-\d+|user\d+@example\.com|domain-\d+\.example\.local|"
     r"00:00:5E:00:[0-9A-F]{2}:[0-9A-F]{2}|"
     r"(?:192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3})$",
+    re.I,
+)
+_FAKE_TOKEN_INLINE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
+    r"HOST-\d+|user\d+@example\.com|domain-\d+\.example\.local)(?![A-Za-z0-9_])|"
+    r"(?<![0-9A-Fa-f:])00:00:5E:00:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])|"
+    r"(?<![\d.])(?:192\.0\.2|198\.51\.100|203\.0\.113)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])",
     re.I,
 )
 
@@ -948,3 +956,223 @@ def check_path(target: str | Path, map_path: str | Path | None = None) -> list[d
             for loc, val in _extract_docx_texts(f):
                 _scan_text_leaks(val, rel, loc, secret_regex, leaks)
     return leaks
+
+
+# ---------------------------------------------------------------- giải mã tại chỗ trên outputs/
+def find_secret_map(project_name_or_dir: str | Path, root: Path | None = None) -> Path | None:
+    """Tìm `<TenDuAn>_secret_map.json` trong `Masked/.maps/` (hỗ trợ bỏ hậu tố `_vN`)."""
+    base = Path(root) if root is not None else Path(".")
+    p = Path(project_name_or_dir)
+    name = (p.parent.name if (p.is_file() or p.suffix) else p.name).strip()
+    if not name:
+        return None
+    maps_dir = base / "Masked" / ".maps"
+    if not maps_dir.is_dir():
+        return None
+    candidates = [name]
+    stripped = re.sub(r"_v\d+$", "", name)
+    if stripped and stripped not in candidates:
+        candidates.append(stripped)
+    for cand_name in candidates:
+        cand = maps_dir / f"{cand_name}_secret_map.json"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _compile_reverse_matcher(sm: SecretMap) -> tuple[re.Pattern | None, dict[str, str]]:
+    keys = sorted((k for k in sm.reverse if k), key=lambda s: (-len(s), s))
+    if not keys:
+        return None, {}
+    ci_rev = {k.casefold(): v for k, v in sm.reverse.items() if sm.categories.get(v) in _CI_CATS}
+    return re.compile("|".join(_token_pattern(k) for k in keys)), ci_rev
+
+
+def _scan_plain_masked(text: str, rel_label: str, loc: str,
+                       map_regex: re.Pattern | None, rev_map: dict[str, str],
+                       ci_rev: dict[str, str], hits: list[dict]) -> None:
+    matched_spans: list[tuple[int, int]] = []
+    if map_regex is not None:
+        for m in map_regex.finditer(text):
+            tok = m.group(0)
+            real = rev_map.get(tok)
+            if real is None:
+                real = ci_rev.get(tok.casefold())
+            if real is not None:
+                hits.append({"file": rel_label, "location": loc, "fake": tok, "real": real})
+                matched_spans.append((m.start(), m.end()))
+    for m in _FAKE_TOKEN_INLINE_RE.finditer(text):
+        if any(not (m.end() <= s or m.start() >= e) for s, e in matched_spans):
+            continue
+        tok = m.group(0)
+        real = rev_map.get(tok)
+        if real is None:
+            real = ci_rev.get(tok.casefold())
+        hits.append({"file": rel_label, "location": loc, "fake": tok, "real": real})
+
+
+def _scan_masked_text(text: str, rel_label: str, loc: str,
+                      map_regex: re.Pattern | None, rev_map: dict[str, str],
+                      ci_rev: dict[str, str], hits: list[dict]) -> None:
+    if not text:
+        return
+    if text.startswith("="):
+        for m in re.finditer(r'"((?:[^"]|"")*)"', text):
+            _scan_plain_masked(m.group(1), rel_label, f"{loc}[formula]",
+                               map_regex, rev_map, ci_rev, hits)
+        return
+    _scan_plain_masked(text, rel_label, loc, map_regex, rev_map, ci_rev, hits)
+
+
+def detect_masked_tokens(target: str | Path, map_path: str | Path | None = None,
+                         *, extensions: set[str] | None = None) -> list[dict]:
+    """Phát hiện token ẩn danh (`192.0.2.x`, `HOST-xx`, …) trong `.xlsx` / văn bản."""
+    src = Path(target)
+    if not src.exists():
+        raise FileNotFoundError(f"Không tìm thấy nguồn kiểm tra: {src}")
+
+    exts = ({".xlsx"} | TEXT_EXTS) if extensions is None else {e.lower() for e in extensions}
+    map_regex: re.Pattern | None = None
+    rev_map: dict[str, str] = {}
+    ci_rev: dict[str, str] = {}
+    if map_path and Path(map_path).is_file():
+        sm = SecretMap.load(map_path)
+        map_regex, ci_rev = _compile_reverse_matcher(sm)
+        rev_map = sm.reverse
+
+    hits: list[dict] = []
+    for f in _iter_target_files(src):
+        if f.suffix.lower() not in exts:
+            continue
+        rel = f.name if src.is_file() else f.relative_to(src).as_posix()
+        ext = f.suffix.lower()
+        if ext in TEXT_EXTS:
+            raw = f.read_text(encoding="utf-8-sig", errors="replace")
+            for ln, line in enumerate(raw.splitlines(), 1):
+                _scan_masked_text(line, rel, f"line:{ln}", map_regex, rev_map, ci_rev, hits)
+        elif ext == ".xlsx":
+            for loc, val in _extract_xlsx_texts(f):
+                _scan_masked_text(val, rel, loc, map_regex, rev_map, ci_rev, hits)
+        elif ext == ".docx":
+            for loc, val in _extract_docx_texts(f):
+                _scan_masked_text(val, rel, loc, map_regex, rev_map, ci_rev, hits)
+    return hits
+
+
+def unmask_in_place(target: str | Path, map_path: str | Path,
+                    *, dry_run: bool = False,
+                    extensions: set[str] | None = None) -> dict:
+    """Giải mã tại chỗ token ẩn danh khớp `secret_map.json` bằng ghi đè nguyên tử (`os.replace`)."""
+    src = Path(target)
+    if not src.exists():
+        raise FileNotFoundError(f"Không tìm thấy nguồn giải mã: {src}")
+    mpath = Path(map_path)
+    if not mpath.is_file():
+        raise FileNotFoundError(f"Không tìm thấy bảng ánh xạ: {mpath}")
+
+    exts = {".xlsx"} if extensions is None else {e.lower() for e in extensions}
+    sm = SecretMap.load(mpath)
+    ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
+    fn = _build_replacer(sm.reverse, ci_fakes)
+
+    candidates = [f for f in _iter_target_files(src) if f.suffix.lower() in exts]
+    files_changed: list[str] = []
+    hits: list[dict] = []
+    unresolved: list[dict] = []
+    locked: list[str] = []
+    replacements = 0
+
+    for f in candidates:
+        rel = f.name if src.is_file() else f.relative_to(src).as_posix()
+        found = detect_masked_tokens(f, map_path=mpath, extensions={f.suffix.lower()})
+        for rec in found:
+            rec["file"] = rel
+        resolved = [rec for rec in found if rec.get("real") is not None]
+        unres = [rec for rec in found if rec.get("real") is None]
+        unresolved.extend(unres)
+        if not resolved:
+            continue
+
+        if dry_run:
+            files_changed.append(rel)
+            hits.extend(resolved)
+            replacements += len(resolved)
+            continue
+
+        tmp_f = f.with_name(f".~unmask_{f.stem}_{os.getpid()}{f.suffix}")
+        try:
+            _apply_file_transform(f, tmp_f, fn)
+            os.replace(tmp_f, f)
+        except PermissionError:
+            locked.append(rel)
+        finally:
+            if tmp_f.exists():
+                try:
+                    tmp_f.unlink()
+                except OSError:
+                    pass
+        if rel not in locked:
+            files_changed.append(rel)
+            hits.extend(resolved)
+            replacements += len(resolved)
+
+    return {
+        "files_scanned": len(candidates),
+        "files_changed": files_changed,
+        "replacements": replacements,
+        "hits": hits,
+        "unresolved": unresolved,
+        "locked": locked,
+        "map": str(mpath),
+    }
+
+
+def _resolve_map_for_target(target: Path, map_arg: str | None, root: Path | None) -> Path | None:
+    if map_arg:
+        cand = Path(map_arg)
+        if cand.is_file():
+            return cand
+        print(f"  [WARN] không thấy secret_map: {cand}")
+        return None
+    search_dir = target.parent if target.is_file() else target
+    roots: list[Path] = [search_dir.parent.parent, search_dir.parent]
+    if root is not None:
+        roots.append(Path(root))
+    for base in roots:
+        hit = find_secret_map(search_dir, root=base)
+        if hit is not None:
+            return hit
+    return None
+
+
+def auto_unmask_xlsx(target: str | Path, map_arg: str | None = None,
+                     no_unmask: bool = False, root: Path | None = None) -> dict | None:
+    """Tự giải mã token ẩn danh trên file/thư mục Excel trước bước tổng hợp; cảnh báo khi thiếu map."""
+    tpath = Path(target)
+    exts = {".xlsx"}
+    map_path = None if no_unmask else _resolve_map_for_target(tpath, map_arg, root)
+    if map_path is not None:
+        res = unmask_in_place(tpath, map_path, extensions=exts)
+        if res["replacements"]:
+            try:
+                map_lbl = map_path.relative_to(root).as_posix() if root else str(map_path)
+            except ValueError:
+                map_lbl = str(map_path)
+            print(f"  [INFO] Tự động giải mã {res['replacements']} token ẩn danh "
+                  f"trong {len(res['files_changed'])} file Excel (từ {map_lbl})")
+        if res["locked"]:
+            print(f"  [WARN] Không thể ghi đè file đang mở Excel: {', '.join(res['locked'])} "
+                  f"— hãy đóng Excel rồi chạy lại để cập nhật dữ liệu thật.")
+        if res["unresolved"]:
+            samples = ", ".join(f"{x['fake']} ({x['file']}!{x['location']})"
+                                for x in res["unresolved"][:5])
+            print(f"  [WARN] Còn {len(res['unresolved'])} chuỗi dạng ẩn danh không có trong secret_map "
+                  f"(vd: {samples}).")
+        return res
+
+    found = detect_masked_tokens(tpath, map_path=None, extensions=exts)
+    if found:
+        samples = ", ".join(f"{x['fake']} ({x['file']}!{x['location']})" for x in found[:5])
+        print(f"  [WARN] Phát hiện {len(found)} token dạng ẩn danh trong Excel "
+              f"(vd: {samples}) — kiểm tra tránh lọt vào báo cáo.")
+    return None

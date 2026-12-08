@@ -222,6 +222,76 @@ def main() -> int:
                                   for r in app_rows)
                     if not hit_rec:
                         fails.append("DOCX Phụ lục không hiển thị trạng thái 'Cảnh báo' + khuyến nghị riêng sau --apply")
+
+                    # 5. Tự giải mã token ẩn danh khi --apply & generate_report (--no-unmask)
+                    import json as _json
+                    map_dir = tmp / "Masked" / ".maps"
+                    map_dir.mkdir(parents=True)
+                    (map_dir / f"{PROJ}_secret_map.json").write_text(_json.dumps({
+                        "version": 1,
+                        "counters": {"ip": 46, "host": 3},
+                        "forward": {"10.1.144.46": "192.0.2.46", "WIN-APP03": "HOST-03"},
+                        "reverse": {"192.0.2.46": "10.1.144.46", "HOST-03": "WIN-APP03"},
+                        "categories": {"10.1.144.46": "ip", "WIN-APP03": "host"},
+                    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                    # test_export_audit_review_apply_auto_unmask: dán token giả vào Review rồi --apply
+                    wbm_r = load_workbook(rev_path)
+                    ws_dr = wbm_r["Chi tiết từng máy"]
+                    for rr in range(7, ws_dr.max_row + 1):
+                        if str(ws_dr.cell(rr, 3).value or "") == "10.0.0.2" \
+                                and str(ws_dr.cell(rr, 5).value or "") == code_grp2:
+                            ws_dr.cell(rr, 16, "Đồng bộ chính sách từ HOST-03 (192.0.2.46)")
+                            break
+                    wbm_r.save(rev_path)
+                    wbm_r.close()
+                    pa_um = run("export_audit_review.py", "--dir", str(out), "--system", PROJ,
+                                "--apply", str(rev_path))
+                    if pa_um.returncode != 0 or "Tự động giải mã" not in (pa_um.stdout or ""):
+                        fails.append(f"--apply auto-unmask sai rc={pa_um.returncode}\n{pa_um.stdout}\n{pa_um.stderr}")
+                    wbrev_after = load_workbook(rev_path, data_only=True)
+                    ws_dra = wbrev_after["Chi tiết từng máy"]
+                    rev_rec_after = next((str(ws_dra.cell(rr, 16).value or "")
+                                          for rr in range(7, ws_dra.max_row + 1)
+                                          if str(ws_dra.cell(rr, 3).value or "") == "10.0.0.2"
+                                          and str(ws_dra.cell(rr, 5).value or "") == code_grp2), "")
+                    wbrev_after.close()
+                    if "WIN-APP03" not in rev_rec_after or "10.1.144.46" not in rev_rec_after \
+                            or "HOST-03" in rev_rec_after or "192.0.2.46" in rev_rec_after:
+                        fails.append(f"Audit_Review sau --apply chưa giải mã sạch: {rev_rec_after!r}")
+
+                    # Dán tiếp token giả thẳng vào *_Audit.xlsx để test generate_report --no-unmask và mặc định
+                    wba2 = load_workbook(win_audit)
+                    wsc2 = wba2["Checklist"]
+                    for rr in range(7, wsc2.max_row + 1):
+                        if str(wsc2.cell(rr, 2).value or "") == code_grp2:
+                            wsc2.cell(rr, 11, "Kết nối trực tiếp tới HOST-03 / 192.0.2.46")
+                            break
+                    wba2.save(win_audit)
+                    wba2.close()
+
+                    p_noum = run("generate_report.py", "--out", str(out), "--system", PROJ,
+                                 "--master", str(MASTER), "--no-pdf", "--no-unmask")
+                    if p_noum.returncode != 0 or "192.0.2.46" not in (p_noum.stdout or ""):
+                        fails.append(f"generate_report --no-unmask phải cảnh báo token giả: {p_noum.stdout!r}")
+                    wba_chk1 = load_workbook(win_audit, data_only=False)
+                    still_fake = next((str(wba_chk1["Checklist"].cell(rr, 11).value or "")
+                                       for rr in range(7, wba_chk1["Checklist"].max_row + 1)
+                                       if str(wba_chk1["Checklist"].cell(rr, 2).value or "") == code_grp2), "")
+                    wba_chk1.close()
+                    if "192.0.2.46" not in still_fake:
+                        fails.append("--no-unmask vẫn sửa nhầm file *_Audit.xlsx")
+
+                    p_um = run("generate_report.py", "--out", str(out), "--system", PROJ,
+                               "--master", str(MASTER), "--no-pdf")
+                    if p_um.returncode != 0 or "Tự động giải mã" not in (p_um.stdout or ""):
+                        fails.append(f"generate_report auto-unmask sai rc={p_um.returncode}\n{p_um.stdout}\n{p_um.stderr}")
+                    doc_um = Document(str(sys_dir / f"{PROJ}_Report.docx"))
+                    doc_all_txt = "\n".join(c.text or "" for t in doc_um.tables for r in t.rows for c in r.cells)
+                    if "192.0.2.46" in doc_all_txt or "HOST-03" in doc_all_txt:
+                        fails.append("DOCX sau generate_report auto-unmask vẫn còn token giả")
+                    if "10.1.144.46" not in doc_all_txt or "WIN-APP03" not in doc_all_txt:
+                        fails.append("DOCX sau generate_report auto-unmask thiếu dữ liệu thật (WIN-APP03 / 10.1.144.46)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

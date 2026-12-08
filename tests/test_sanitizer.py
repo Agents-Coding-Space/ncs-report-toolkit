@@ -432,6 +432,80 @@ def main() -> int:
             got = sanitize_cli._parse_selection(raw, total)
             if got != expect:
                 fails.append(f"_parse_selection({raw!r}, {total})={got!r}, cần {expect!r}")
+
+        # 8. Engine tự phát hiện & giải mã tại chỗ (unmask_in_place, dry-run, detect không cần map)
+        from src import sanitizer as san_mod
+        um_dir = tmp / "um_proj" / "outputs" / "DemoUM"
+        (um_dir / "xlsx").mkdir(parents=True)
+        um_map_dir = tmp / "um_proj" / "Masked" / ".maps"
+        um_map_dir.mkdir(parents=True)
+        um_map = um_map_dir / "DemoUM_secret_map.json"
+        import json as _json
+        um_map.write_text(_json.dumps({
+            "version": 1,
+            "counters": {"ip": 46, "host": 3},
+            "forward": {"10.1.144.46": "192.0.2.46", "WIN-APP03": "HOST-03"},
+            "reverse": {"192.0.2.46": "10.1.144.46", "HOST-03": "WIN-APP03"},
+            "categories": {"10.1.144.46": "ip", "WIN-APP03": "host"},
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        def _make_xl(path: Path, rec_text: str, note_text: str, formula_ip: str = "10.1.144.46") -> None:
+            wb_x = Workbook()
+            ws_x = wb_x.active
+            ws_x.title = "Checklist"
+            ws_x["A1"] = 10
+            ws_x["B1"] = "=SUM(A1:A2)"
+            ws_x["C1"] = f'=COUNTIFS(D1:D5,"{formula_ip}")'
+            ws_x["K7"] = rec_text
+            ws_x["J7"] = note_text
+            wb_x.save(path)
+            wb_x.close()
+
+        dirty_au = um_dir / "xlsx" / "WIN-APP03_Audit.xlsx"
+        dirty_va = um_dir / "xlsx" / "WIN-APP03_VA.xlsx"
+        clean_va = um_dir / "xlsx" / "Clean_VA.xlsx"
+        _make_xl(dirty_au, "Đồng bộ dịch vụ với HOST-03 (192.0.2.46)", "Ghi chú sạch", "192.0.2.46")
+        _make_xl(dirty_va, "Kiểm tra kết nối từ 192.0.2.46", "Host HOST-03 chưa vá")
+        _make_xl(clean_va, "Không có token giả", "Sạch 100%")
+        clean_bytes_before = clean_va.read_bytes()
+        clean_mtime_before = clean_va.stat().st_mtime_ns
+        dirty_bytes_before = dirty_au.read_bytes()
+
+        # test_detect_masked_tokens_without_map (kèm tôn trọng công thức Excel & bắt token ngoài map)
+        no_map_hits = san_mod.detect_masked_tokens(um_dir, map_path=None)
+        fakes_found = {h["fake"] for h in no_map_hits}
+        if not {"192.0.2.46", "HOST-03"}.issubset(fakes_found):
+            fails.append(f"detect_masked_tokens(map=None) sót token giả: {no_map_hits}")
+
+        # test_unmask_in_place_dry_run (CLI + Python API không sửa file trên đĩa)
+        dry_res = san_mod.unmask_in_place(um_dir, um_map, dry_run=True)
+        if dry_res["replacements"] < 4 or len(dry_res["files_changed"]) != 2:
+            fails.append(f"dry_run đếm sai: {dry_res}")
+        if dirty_au.read_bytes() != dirty_bytes_before:
+            fails.append("dry_run vẫn làm thay đổi nội dung file trên đĩa")
+        p_dry = run_cli("unmask", str(um_dir), "--map", str(um_map), "--dry-run")
+        if p_dry.returncode != 0 or "192.0.2.46 -> 10.1.144.46" not in (p_dry.stdout or ""):
+            fails.append(f"CLI unmask --dry-run sai rc={p_dry.returncode}\n{p_dry.stdout}")
+
+        # test_unmask_in_place_audit_and_va
+        res_um = san_mod.unmask_in_place(um_dir, um_map, dry_run=False)
+        if sorted(res_um["files_changed"]) != ["xlsx/WIN-APP03_Audit.xlsx", "xlsx/WIN-APP03_VA.xlsx"]:
+            fails.append(f"unmask_in_place danh sách file đổi sai: {res_um['files_changed']}")
+        if clean_va.read_bytes() != clean_bytes_before or clean_va.stat().st_mtime_ns != clean_mtime_before:
+            fails.append("unmask_in_place ghi đè nhầm file sạch không có token giả")
+        wb_chk = load_workbook(dirty_au, data_only=False)
+        ws_chk = wb_chk["Checklist"]
+        if ws_chk["B1"].value != "=SUM(A1:A2)" or "10.1.144.46" not in str(ws_chk["C1"].value or "") \
+                or "WIN-APP03" not in str(ws_chk["K7"].value or "") \
+                or "10.1.144.46" not in str(ws_chk["K7"].value or ""):
+            fails.append("unmask_in_place giải mã Audit sai hoặc làm hỏng công thức Excel")
+        wb_chk.close()
+        wb_vchk = load_workbook(dirty_va, data_only=False)
+        ws_vchk = wb_vchk["Checklist"]
+        if "10.1.144.46" not in str(ws_vchk["K7"].value or "") \
+                or "WIN-APP03" not in str(ws_vchk["J7"].value or ""):
+            fails.append("unmask_in_place giải mã VA sai")
+        wb_vchk.close()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

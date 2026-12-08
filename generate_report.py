@@ -32,7 +32,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from src import audit_read, config, pipeline  # noqa: E402
+from src import audit_read, config, pipeline, sanitizer  # noqa: E402
 from src.menu import select  # noqa: E402
 
 
@@ -73,6 +73,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Không đọc lại _Audit.xlsx (giữ kết quả từ .nessus).")
     p.add_argument("--show-warning", action="store_true",
                    help="Hiển thị thêm cột Cảnh báo trong các bảng tổng kết Audit (2.1, 2.2, 5.2.x).")
+    p.add_argument("--no-unmask", action="store_true",
+                   help="Tắt tự động giải mã token ẩn danh trong outputs/ trước khi đọc VA/Audit.")
+    p.add_argument("--map", metavar="JSON",
+                   help="File secret_map.json dùng giải mã tại chỗ (mặc định tự dò Masked/.maps/).")
     return p
 
 
@@ -155,6 +159,9 @@ def main(argv: list[str] | None = None) -> int:
     rc = 0
     for name, (sys_dir, vas) in groups.items():
         print(f"\n{'=' * 70}\n### {name}  ({len(vas)} máy)\n{'=' * 70}")
+        sanitizer.auto_unmask_xlsx(
+            sys_dir, map_arg=args.map, no_unmask=args.no_unmask, root=ROOT,
+        )
 
         # Nguồn .nessus: manifest.json (Bước 1) → CLI → inputs/ → Evidence/
         manifest = pipeline.read_manifest(sys_dir)

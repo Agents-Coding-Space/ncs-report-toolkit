@@ -1,6 +1,6 @@
 # NCS Report Toolkit
 
-Chuyển đổi dữ liệu quét **Nessus (`.nessus`)** + **Checklist (`.xlsx`)** + **Master (`.xlsx`)** thành bộ hồ sơ **VA / Audit / Master Excel** để review, sau đó tự động xuất báo cáo **Word (`.docx`)** và **PDF (`.pdf`)** chuẩn mẫu NCS.
+Chuyển đổi dữ liệu quét **Nessus (`.nessus`)** + **Checklist (`.xlsx`)** + **Master (`.xlsx`)** thành bộ hồ sơ **VA / Audit / Master Excel** để review, tự động giải mã token ẩn danh (nếu dùng `sanitize.py` với AI) và xuất báo cáo **Word (`.docx`)** / **PDF (`.pdf`)** chuẩn mẫu NCS.
 
 ## Luồng hoạt động
 
@@ -9,29 +9,28 @@ flowchart LR
     A["inputs/&lt;DuAn&gt;/<br/>*.nessus (+ Master/Checklist)"] --> B["1. parse_nessus.py"]
     B --> C["outputs/&lt;DuAn&gt;/xlsx/<br/>_VA.xlsx · _Audit.xlsx · _Master.xlsx"]
     C --> D["Review trên Excel<br/>(Dropdown · Ảnh hưởng · Ctrl+S)"]
-    D --> E["2. generate_report.py"]
+    D --> E["2. generate_report.py<br/>(Tự giải mã token ẩn danh + Đồng bộ Master)"]
     E --> F["outputs/&lt;DuAn&gt;/<br/>_Report.docx &amp; _Report.pdf"]
 
     S0["Tuỳ chọn: map_cis_checklist.py<br/>hoặc Skill ncs-checklist-builder"] -.-> A
     S1["Tuỳ chọn: Skill ncs-va-grouper<br/>(Việt hoá VA)"] -.-> D
-    S2["Tuỳ chọn: sanitize.py<br/>(Ẩn danh trước khi đưa AI)"] -.-> D
+    S2["Tuỳ chọn: sanitize.py (Masked/)<br/>&amp; export_audit_review.py"] -.-> D
 ```
 
 - **Tách 2 bước độc lập**: Bước 1 tạo Excel, Bước 2 đọc lại kết quả đã review tay để xuất Word/PDF — chạy lại Bước 2 **không ghi đè** chỉnh sửa của bạn.
 - **Tự nhớ cấu hình dự án**: `manifest.json` lưu đường dẫn `.nessus`, `Checklist`, `Master` đã dùng → Bước 2 chỉ cần chọn dự án, không phải gõ lại tham số.
+- **An toàn khi kết hợp AI**: Chỉ cần dán khuyến nghị AI trả về (chứa `192.0.2.x`, `HOST-03`…) vào file trong `outputs/<DuAn>/`, `export_audit_review.py --apply` và `generate_report.py` tự động dò `Masked/.maps/<DuAn>_secret_map.json` để giải mã về IP/hostname thật trước khi xuất báo cáo.
 
 ## Cài đặt & Bắt đầu nhanh
 
-**Yêu cầu:** Python `3.10+` · Excel `2019+` · Windows + Microsoft Word *(nếu xuất PDF; máy không có Word dùng `--no-pdf`)*.
+**Yêu cầu:** Python `3.10+` · Excel `2019+` · Windows + Microsoft Word *(nếu xuất PDF qua COM; tự động fallback LibreOffice `soffice`, hoặc bỏ qua bằng `--no-pdf`)*.
 
 ```bash
 pip install -r requirements.txt
 ```
 
-**Chạy trong 3 bước:**
-
 ```bash
-# 0. Tạo sẵn thư mục inputs/ và outputs/ (chỉ cần chạy lần đầu)
+# 0. Tạo sẵn thư mục inputs/, outputs/, Masked/ (chỉ cần chạy lần đầu)
 python parse_nessus.py --init
 
 # -> Copy các file .nessus vào thư mục: inputs/<TenDuAn>/
@@ -81,83 +80,134 @@ ncs-report-toolkit/
 
 > **Thứ tự ưu tiên file đầu vào:** Tham số CLI (`--master` / `--checklist`) > Cùng thư mục dự án (`inputs/<TenDuAn>/`) > Thư mục `inputs/` dùng chung > Mặc định trong `Assets/`.
 
-## Các lệnh thường dùng
+## Lệnh chạy nhanh theo tình huống
 
-| Mục đích | Lệnh |
+| Tình huống hằng ngày | Lệnh thực thi |
 | --- | --- |
-| Chạy theo menu chọn dự án | `python parse_nessus.py` / `python generate_report.py` |
-| Chạy đích danh 1 dự án | `python parse_nessus.py --system DEMO` |
-| Chạy tất cả dự án, không hỏi | `python parse_nessus.py --all` / `python generate_report.py --all` |
-| Ghi đè thư mục output cũ | `python parse_nessus.py --system DEMO --overwrite` |
-| Chỉ kiểm tra QA, không xuất file | `python parse_nessus.py --system DEMO --qa-only` |
-| Chỉ đồng bộ Master từ VA/Audit | `python generate_report.py --system DEMO --master-only` |
-| Xuất Word/PDF không đọc lại `_Audit.xlsx` | `python generate_report.py --system DEMO --no-audit-read` |
-| Xuất Word/PDF không đồng bộ lại Master | `python generate_report.py --system DEMO --no-master` |
-| Chỉ xuất Word, bỏ qua PDF | `python generate_report.py --system DEMO --no-pdf` |
-| Hiện thêm cột Cảnh báo trong bảng tổng kết Audit | `python generate_report.py --system DEMO --show-warning` |
+| Chạy tương tác (menu chọn số / nhiều dự án) | `python parse_nessus.py` · `python generate_report.py` · `python sanitize.py` |
+| Parse & xuất báo cáo 1 dự án cụ thể | `python parse_nessus.py --system DEMO` → `python generate_report.py --system DEMO` |
+| Chỉ đồng bộ lại Master sau khi sửa VA/Audit | `python generate_report.py --system DEMO --master-only` |
+| Xuất Word nhanh, bỏ qua bước xuất PDF | `python generate_report.py --system DEMO --no-pdf` |
+| Hiện thêm cột `Cảnh báo` ở bảng 2.1, 2.2, 5.2.x | `python generate_report.py --system DEMO --show-warning` |
+| Xuất file tổng hợp review thủ công Audit rồi áp ngược | `python export_audit_review.py --system DEMO` → `python export_audit_review.py --apply outputs/DEMO/DEMO_Audit_Review.xlsx` |
+| Ẩn danh nhanh 1 dự án trước khi đưa AI phân tích | `python sanitize.py mask --system DEMO --keywords "TenCongTy,TenDuAn"` |
+| Chạy thử kiểm tra/giải mã token giả còn sót ở `outputs/` | `python sanitize.py unmask --system DEMO --dry-run` |
+
+## Bảng tổng hợp đầy đủ flag theo từng script
+
+### 1. `parse_nessus.py` — Đọc `.nessus`, sinh Excel VA / Audit / Master
+
+| Flag / Lệnh | Mặc định | Giải thích |
+| --- | --- | --- |
+| `--init` | `False` | Tạo sẵn `inputs/`, `outputs/`, `Masked/` kèm hướng dẫn rồi thoát |
+| `--system NAME` | `None` | Tên dự án trong `inputs/` cần xử lý (bỏ qua menu) |
+| `--all` | `False` | Xử lý toàn bộ dự án có trong `inputs/` |
+| `--inputs DIR` | `inputs/` | Thư mục gốc chứa dữ liệu vào |
+| `--out DIR` | `outputs/` | Thư mục gốc xuất kết quả Excel |
+| `--nessus PATH` | `None` | Truyền file hoặc thư mục `.nessus` cụ thể (cho phép truyền nhiều lần) |
+| `--name NAME` | `None` | Tên hệ thống khi dùng kèm `--nessus` |
+| `--checklist XLSX` | `None` | File Checklist cụ thể (mặc định tự dò theo thứ tự ưu tiên) |
+| `--master XLSX` | `None` | File Master cụ thể (mặc định tự dò theo thứ tự ưu tiên) |
+| `--config JSON` | `Assets/config/ncs_config.json` | File cấu hình nhóm VA, màu sắc và overrides |
+| `--assets XLSX` | `None` | File Excel/JSON phụ trợ thông tin tài sản |
+| `--zones JSON` | `None` | Map IP sang vùng mạng dạng JSON (vd `'{"192.0.2.10": "DMZ"}'`) |
+| `--zone-default ZONE` | `""` | Vùng mạng mặc định cho các IP chưa được khai báo |
+| `--date DD/MM/YYYY` | `None` | Ngày lập báo cáo hiển thị trong Excel |
+| `--customer TEXT` | `None` | Tên khách hàng |
+| `--system-name TEXT` | `None` | Tên hệ thống thông tin hiển thị trong báo cáo |
+| `--period TEXT` | `None` | Đợt đánh giá / kỳ kiểm tra |
+| `--staff TEXT` | `None` | Nhân sự thực hiện |
+| `--qa-only` | `False` | Chỉ chạy kiểm tra đối soát QA và in thống kê, không ghi file Excel |
+| `--overwrite` | `False` | Ghi đè thẳng vào `outputs/<name>` thay vì tự tăng hậu tố `_v2`, `_v3` |
+
+### 2. `generate_report.py` — Đồng bộ Master & xuất Word / PDF
+
+| Flag / Lệnh | Mặc định | Giải thích |
+| --- | --- | --- |
+| `--system NAME` | `None` | Tên hệ thống trong `outputs/` cần xuất báo cáo (bỏ qua menu) |
+| `--all` | `False` | Xuất báo cáo cho mọi hệ thống có trong `outputs/` |
+| `--out DIR` | `outputs/` | Thư mục chứa kết quả từ Bước 1 |
+| `--va XLSX` | `None` | Truyền trực tiếp từng file `*_VA.xlsx` (cho phép truyền nhiều lần) |
+| `--nessus PATH` | `None` | Nguồn `.nessus` bổ sung khi không có trong `manifest.json` hoặc `inputs/` |
+| `--checklist XLSX` | `None` | File Checklist cụ thể (mặc định đọc từ `manifest.json` / tự dò) |
+| `--master XLSX` | `None` | File Master cụ thể (mặc định đọc từ `manifest.json` / tự dò) |
+| `--template DOCX` | `Assets/SAMPLE.docx` | File mẫu Word dùng làm khung báo cáo |
+| `--config JSON` | `Assets/config/ncs_config.json` | File cấu hình nhóm VA, overrides và tuỳ chọn báo cáo |
+| `--assets XLSX` | `None` | File Excel/JSON phụ trợ thông tin tài sản |
+| `--zones JSON` | `None` | Map IP sang vùng mạng dạng JSON |
+| `--zone-default ZONE` | `""` | Vùng mạng mặc định nếu IP chưa có trong Master/zones |
+| `--date DD/MM/YYYY` | `None` | Ghi đè ngày báo cáo |
+| `--customer TEXT` | `None` | Ghi đè tên khách hàng |
+| `--system-name TEXT` | `None` | Ghi đè tên hệ thống trong báo cáo |
+| `--period TEXT` | `None` | Ghi đè đợt đánh giá |
+| `--staff TEXT` | `None` | Ghi đè danh sách nhân sự thực hiện |
+| `--show-warning` | `False` *(hoặc `ncs_config.json`)* | Chèn thêm cột `Cảnh báo` vào các bảng tổng kết Audit `2.1`, `2.2` và `5.2.x` |
+| `--no-pdf` | `False` | Chỉ sinh `_Report.docx`, bỏ qua bước xuất `.pdf` |
+| `--no-master` | `False` | Không đồng bộ lại file `<TenDuAn>_Master.xlsx` |
+| `--master-only` | `False` | Chỉ đọc lại `*_VA.xlsx` / `*_Audit.xlsx` để đồng bộ Master, không sinh DOCX/PDF |
+| `--no-audit-read` | `False` | Không đọc lại chỉnh sửa từ `*_Audit.xlsx` (giữ nguyên kết quả từ `.nessus`) |
+| `--no-unmask` | `False` | Tắt tự động giải mã token ẩn danh trên Excel trước khi đọc VA/Audit (vẫn cảnh báo nếu thấy token giả) |
+| `--map JSON` | `None` | Đường dẫn `secret_map.json` thủ công để giải mã tại chỗ (mặc định tự dò `Masked/.maps/`) |
+
+### 3. `export_audit_review.py` — Trích lọc & đồng bộ review Audit thủ công
+
+| Flag / Lệnh | Mặc định | Giải thích |
+| --- | --- | --- |
+| `--system NAME` | `None` | Tên dự án trong `outputs/` cần trích xuất hoặc làm ngữ cảnh khi `--apply` |
+| `--all` | `False` | Xuất file `<TenDuAn>_Audit_Review.xlsx` cho mọi dự án có `*_Audit.xlsx` |
+| `--dir DIR` | `outputs/` | Thư mục gốc chứa dữ liệu dự án |
+| `--out XLSX` | `outputs/<DuAn>/<DuAn>_Audit_Review.xlsx` | Đường dẫn file Review xuất ra (áp dụng khi xuất 1 dự án) |
+| `--include-failed` | `False` | Trích thêm cả các tiêu chí `Không đạt` ngoài `Cảnh báo` / `Cần kiểm tra thủ công` / `Lỗi thực thi` / `Chưa đánh giá` |
+| `--apply REVIEW_XLSX` | `None` | Đọc file Review đã điền (`Gộp theo tiêu chí` + ưu tiên `Chi tiết từng máy`) để ghi ngược về từng `*_Audit.xlsx` |
+| `--no-unmask` | `False` | Tắt tự động giải mã token ẩn danh trên `REVIEW_XLSX` trước khi `--apply` |
+| `--map JSON` | `None` | Đường dẫn `secret_map.json` thủ công khi `--apply` (mặc định tự dò `Masked/.maps/`) |
+
+### 4. `sanitize.py` — Ẩn danh 2 chiều & giải mã tại chỗ cho AI
+
+Chạy không tham số (`python sanitize.py`) để mở menu tương tác tự dò `inputs/` / `outputs/` / `Masked/`, hỗ trợ chọn 1 hoặc nhiều dự án (`1` / `1,3` / `1-4` / `all`) cho cả 4 chế độ `mask`, `restore`, `check`, `unmask`.
+
+| Lệnh con / Flag | Mặc định | Giải thích |
+| --- | --- | --- |
+| `mask [target]` | — | Ẩn danh file/thư mục nguồn sang bản sạch và sinh `secret_map.json` |
+| `unmask [target]` | — | Giải mã tại chỗ các token giả khớp `secret_map.json` ngay trên Excel trong `outputs/` |
+| `restore <target>` | — | Khôi phục toàn bộ file/thư mục từ bản đã mask (kèm đối số bắt buộc `--map`) |
+| `check <target>` | — | Quét chống rò rỉ dữ liệu thật (IP nội bộ, MAC, email, tên khách hàng theo `--map`) |
+| `--system NAME` | `None` | Dùng với `mask` / `unmask`: tự chọn `outputs/<NAME>` (ưu tiên) hoặc `inputs/<NAME>` |
+| `--out PATH` | `Masked/<ten>` *(khi mask)* | File/thư mục đích khi `mask` hoặc `restore` |
+| `--map JSON` | `Masked/.maps/<ten>_secret_map.json` | File bảng ánh xạ 2 chiều (bắt buộc truyền khi `restore`) |
+| `--master XLSX` | Tự dò 3 tầng | Dùng với `mask`: seed trước tên khách hàng, hợp đồng, nhân sự, tài sản từ Master |
+| `--keywords TEXT` | `""` | Dùng với `mask`: các từ khoá nhạy cảm cần ẩn danh bổ sung, phân tách bằng dấu phẩy |
+| `--dry-run` | `False` | Dùng với `unmask`: chỉ liệt kê các token giả phát hiện được (`fake -> real`), không ghi đè file |
+
+### 5. `map_cis_checklist.py` — Map Checklist sang bộ CIS đa phiên bản
+
+| Flag / Lệnh | Mặc định | Giải thích |
+| --- | --- | --- |
+| `--checklist XLSX` | `Assets/Checklist_Danh_gia_Goc.xlsx` | File Checklist tiếng Việt nguồn |
+| `--source PATH` | `None` | File hoặc thư mục benchmark chuẩn (`.audit` / `.nessus` / CIS `.xlsx`) dùng khi map |
+| `--out XLSX` | `<tên>_Seeded.xlsx` / `<tên>_Mapped.xlsx` | Đường dẫn file xuất ra (không trùng với file nguồn) |
+| `--cache JSON` | `Assets/config/cis_mapping_cache.json` | Kho cache tri thức map tiêu chí |
+| `--seed` | `False` | Chỉ gắn 2 cột ẩn `Policy_Key` + `Tech_Key` vào Checklist gốc |
+| `--learn MAPPED_XLSX` | `None` | Học các dòng đã duyệt (`✓` / `⚠`) từ file Mapped để cập nhật cache |
 
 ## Quy trình Review trên Excel (giữa Bước 1 và Bước 2)
 
 | File | Sheet | Việc cần làm |
 | --- | --- | --- |
-| `<TenDuAn>_Master.xlsx` | `1. Thông tin khách hàng` | Điền các ô còn trống (tô đỏ nhạt): Khách hàng, Hợp đồng, Nhân sự, **Kết luận**… |
+| `<TenDuAn>_Master.xlsx` | `1. Thông tin khách hàng` | Điền các ô còn trống (tô vàng): Khách hàng, Hợp đồng, Nhân sự, **Kết luận**… |
 | `<TenDuAn>_Master.xlsx` | `2. Danh mục tài sản` | Bổ sung `Vai trò`, `Môi trường`, `Vùng mạng/VLAN`, `Owner` (có sẵn dropdown); `Ghi chú` để trống mặc định để tự ghi. |
 | `<Host>_VA.xlsx` | `Tổng hợp theo nhóm` | Kiểm tra `Mức độ (Nessus)` (`C`), `Mức độ sau review` (`T`), `Ưu tiên khắc phục` (`U`), điền **`Ảnh hưởng` (`V`)**. |
 | `<Host>_VA.xlsx` | `Chi tiết lỗ hổng` | Điều chỉnh 8 metric CVSS (`R–Y`) và **`Khả năng khai thác thực tế` (`AB`)** *(tra cứu trên sheet `_CVSS` hiển thị, khoá chỉ đọc)* — `Điểm CVSS sau review` (`Z`), `Mức độ sau review` (`AC`), `Ưu tiên khắc phục` (`AD`) tự tính lại; `Ghi chú` (`Q`) chỉ nhắc khi thiếu CVSS / vùng mạng. |
 | `<Host>_Audit.xlsx` | `Checklist` | Cập nhật cột **`Kết quả` (H)** (`Đạt` / `Không đạt` / `Cảnh báo` / `N/A` / `Cần kiểm tra thủ công` / `Lỗi thực thi` / `Chưa đánh giá`) — nền tự đổi màu theo dropdown; sửa riêng `Khuyến nghị khắc phục` (`K`) cho từng máy nếu cần; `Ghi chú` (`J`) để trống mặc định trừ lỗi thực thi. |
 
-Sau khi chỉnh xong, nhấn **`Ctrl+S`** lưu file rồi chạy `python generate_report.py`. *(Nếu quên mở Excel bấm `Ctrl+S`, Bước 2 vẫn tự tính lại điểm CVSS, CVSS Vector và mức độ bằng Python.)*
+Sau khi chỉnh xong, nhấn **`Ctrl+S`** lưu file rồi chạy `python generate_report.py`. *(Nếu quên mở Excel bấm `Ctrl+S`, Bước 2 vẫn tự tính lại điểm CVSS, CVSS Vector và mức độ bằng Python; nếu có copy nội dung chứa token giả từ AI vào Excel, Bước 2 tự giải mã về giá trị thật trước khi đọc.)*
 
-### Review nhanh các mục Audit thủ công (`export_audit_review.py`)
+## Bảo vệ dữ liệu khi làm việc với AI (`sanitize.py` & `Masked/`)
 
-Trích lọc toàn bộ tiêu chí cần rà soát (`Cảnh báo`, `Cần kiểm tra thủ công`, `Lỗi thực thi`, `Chưa đánh giá`, ô trống; thêm `--include-failed` để gồm cả `Không đạt`) ra 1 file `<TenDuAn>_Audit_Review.xlsx` (3 sheet: `Tổng hợp`, `Gộp theo tiêu chí`, `Chi tiết từng máy`), sau khi điền xong thì nhập ngược về từng `*_Audit.xlsx`:
+- **Phân quyền tự động**: `.gitignore` chặn `Masked/`, `inputs/`, `outputs/` và `*secret_map*.json`; các file `.claudeignore`, `.geminiignore`, `.cursorignore` chặn Agent CLI đọc `inputs/`, `outputs/`, `Masked/.maps/`, `*.nessus` và `*secret_map*.json`, nhưng **cho phép đọc** dữ liệu sạch trong `Masked/<TenDuAn>/`.
+- **Chiến lược giải mã tại chỗ (`unmask`)**: Không cần sửa trên `Masked/` rồi `restore` đè toàn bộ thư mục — cứ dán khuyến nghị/ghi chú do AI trả về (dù còn `192.0.2.x` hay `HOST-03`) thẳng vào `_Audit.xlsx`, `_Audit_Review.xlsx`, `_VA.xlsx` trong `outputs/<TenDuAn>/`, sau đó chạy `export_audit_review.py --apply` hoặc `generate_report.py` để tự động giải mã về đúng IP/hostname thật.
 
-```bash
-python export_audit_review.py --system DEMO
-python export_audit_review.py --system DEMO --include-failed
-python export_audit_review.py --apply outputs/DEMO/DEMO_Audit_Review.xlsx
-```
-
-Khi `--apply`, kết quả ở `Chi tiết từng máy` được ưu tiên ghi đè `Gộp theo tiêu chí` (cho phép chỉnh ngoại lệ từng máy); xong chạy `python generate_report.py --system DEMO` để cập nhật Master và Word.
-
-## Ẩn danh dữ liệu trước khi đưa AI (`sanitize.py`)
-
-Công cụ ẩn danh 2 chiều chạy hoàn toàn offline cho `.nessus`, `.xlsx`, `.docx`, `.txt`, `.json`, `.xml`, `.audit` (bảo toàn công thức Excel, format Word, tên file và danh sách trắng `CVE`/`KB`/`CVSS`/số phiên bản):
-
-```bash
-# 0. Chạy chế độ menu tương tác (tự dò dự án trong inputs/ / outputs/ / Masked/, hỗ trợ chọn nhiều: 1 / 1,3 / 1-4 / all)
-python sanitize.py
-
-# 1. Ẩn danh bản sạch vào Masked/<ten>/ + bảng map vào Masked/.maps/
-python sanitize.py mask inputs/<DuAn> --keywords "TenCongTy,TenDuAn,SoHD"
-# hoặc chọn nhanh theo tên dự án (ưu tiên outputs/<DuAn> rồi inputs/<DuAn>):
-python sanitize.py mask --system <DuAn>
-
-# 2. Quét xác nhận 0 rò rỉ trước khi gửi lên Web AI hoặc Agent CLI
-python sanitize.py check Masked/<DuAn> --map Masked/.maps/<DuAn>_secret_map.json
-
-# 3. Khôi phục dữ liệu thật sau khi AI xử lý xong
-python sanitize.py restore Masked/<DuAn> --map Masked/.maps/<DuAn>_secret_map.json
-```
-
-Thư mục `Masked/` và mọi `*secret_map*.json` đã được chặn khỏi Git (`.gitignore`), đồng thời `Masked/.maps/` bị chặn khỏi Agent CLI (`.claudeignore`, `.geminiignore`, `.cursorignore`) để Agent làm việc trên dữ liệu sạch trong `Masked/<DuAn>/` mà không bao giờ đọc nhầm bảng đối chiếu bí mật.
-
-## Tuỳ chọn mở rộng (Skills & CIS Mapping)
-
-### 1. Map Checklist sang bộ CIS đa phiên bản (`.audit`)
-
-Giữ một bản Checklist tiếng Việt duy nhất, map tự động sang CIS ID của từng đời OS (Windows 2016/2019/2022, Ubuntu 20.04/22.04/24.04…):
-
-```bash
-python map_cis_checklist.py --seed                                          # Gắn dấu vân tay Tech_Key/Policy_Key (1 lần)
-python map_cis_checklist.py --source Assets/portal_audits/.../CIS.audit     # Map sang đời OS mới
-python map_cis_checklist.py --learn Assets/..._Mapped.xlsx                  # Lưu các dòng đã duyệt vào cache
-```
-
-- **Màu xanh**: Tự khớp chính xác (`Cache` / `CIS ID` / `Tech_Key` / `Policy_Key`).
-- **Màu vàng**: Khớp mờ hoặc `Manual` — cần rà tay, script không tự bịa mã.
-
-### 2. Việt hoá & chuẩn hoá nội dung VA (`Skills/ncs-va-grouper/`)
+## Skills mở rộng (`Skills/ncs-va-grouper/`)
 
 Tự động Việt hoá tiêu đề, mô tả, ảnh hưởng và khuyến nghị cho các nhóm `MC-xx` (tận dụng cache thuật ngữ, sinh `va_groups_vi.json` cho Bước 2):
 
@@ -168,7 +218,7 @@ python Skills/ncs-va-grouper/scripts/apply_va_edits.py --system-dir outputs/DEMO
 python Skills/ncs-va-grouper/scripts/validate_va_enrichment.py --system-dir outputs/DEMO/xlsx
 ```
 
-## Nguyên tắc dữ liệu & Quy tắc sửa Excel
+## Nguyên tắc dữ liệu & Kiểm thử tự động
 
 - **Chống bịa dữ liệu (Anti-hardcode)**: Mọi trường thông tin còn thiếu sẽ để trống hoặc hiện `[Cần điền ...]` **tô nền vàng** trong Word để người review thấy ngay.
 - **Không đổi tên cột tiêu đề** trong `Checklist*.xlsx`, `_VA.xlsx`, `_Audit.xlsx` (script định vị cột theo tên tiêu đề; có thể đổi thứ tự cột nhưng đổi tên sẽ không đọc được).
@@ -176,8 +226,8 @@ python Skills/ncs-va-grouper/scripts/validate_va_enrichment.py --system-dir outp
 - **Kiểm thử tự động**: Chạy đủ 5 bộ test sau mỗi lần sửa code:
 
 ```bash
-python tests/test_audit_review.py
 python tests/test_sanitizer.py
+python tests/test_audit_review.py
 python tests/test_smoke.py
 python tests/test_cis.py
 python tests/test_skills_contract.py

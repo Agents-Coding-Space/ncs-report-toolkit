@@ -20,7 +20,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from src import audit_review, pipeline  # noqa: E402
+from src import audit_review, pipeline, sanitizer  # noqa: E402
 from src.menu import select  # noqa: E402
 
 
@@ -38,6 +38,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Gồm cả mục 'Không đạt' bên cạnh Cần kiểm tra thủ công / Lỗi / Chưa đánh giá.")
     p.add_argument("--apply", metavar="REVIEW_XLSX",
                    help="Nhập ngược kết quả từ file *_Audit_Review.xlsx về từng *_Audit.xlsx.")
+    p.add_argument("--no-unmask", action="store_true",
+                   help="Tắt tự động giải mã token ẩn danh khi --apply.")
+    p.add_argument("--map", metavar="JSON",
+                   help="File secret_map.json dùng giải mã tại chỗ (mặc định tự dò Masked/.maps/).")
     return p
 
 
@@ -46,6 +50,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.apply:
         sys_dir = (Path(args.dir) / args.system) if args.system else None
+        sanitizer.auto_unmask_xlsx(
+            args.apply, map_arg=args.map, no_unmask=args.no_unmask, root=ROOT,
+        )
         res = audit_review.apply_review(args.apply, sys_dir=sys_dir)
         print(f"[OK] Đã cập nhật {res['rows']} dòng trên {res['files']} file *_Audit.xlsx "
               f"(Gộp: {res['grouped_applied']}, Chi tiết ưu tiên: {res['detail_overrides']})")

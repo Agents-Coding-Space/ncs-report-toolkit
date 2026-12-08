@@ -9,6 +9,8 @@ Hoặc dùng trực tiếp qua CLI:
 
     python sanitize.py mask <file_hoac_thu_muc> [--out <dir>] [--map <secret_map.json>] [--master <Master.xlsx>] [--keywords "TenKH,DuAn,SoHD"]
     python sanitize.py mask --system <TenDuAn> [--out <dir>] [--map <secret_map.json>] [--master <Master.xlsx>] [--keywords "TenKH,DuAn,SoHD"]
+    python sanitize.py unmask --system <TenDuAn> [--map <secret_map.json>] [--dry-run]
+    python sanitize.py unmask <file_hoac_thu_muc> --map <secret_map.json> [--dry-run]
     python sanitize.py restore <file_hoac_thu_muc_da_mask> --map <secret_map.json> [--out <dir>]
     python sanitize.py check <file_hoac_thu_muc_da_mask> [--map <secret_map.json>]
 """
@@ -164,6 +166,12 @@ def build_parser() -> argparse.ArgumentParser:
     pc = sub.add_parser("check", help="Kiểm tra chống rò rỉ trên file/thư mục đã mask.")
     pc.add_argument("target", help="File hoặc thư mục đã mask cần kiểm tra.")
     pc.add_argument("--map", help="File secret_map.json để đối chiếu không còn sót chuỗi thật.")
+
+    pu = sub.add_parser("unmask", help="Giải mã tại chỗ token ẩn danh trong outputs/ hoặc file Excel.")
+    pu.add_argument("target", nargs="?", help="File hoặc thư mục cần giải mã (vd outputs/<TenDuAn>).")
+    pu.add_argument("--system", help="Tên dự án: ưu tiên tìm outputs/<TenDuAn> và tự dò Masked/.maps/.")
+    pu.add_argument("--map", help="File secret_map.json (mặc định tự dò Masked/.maps/<TenDuAn>_secret_map.json).")
+    pu.add_argument("--dry-run", action="store_true", help="Chỉ liệt kê token phát hiện được, không sửa file.")
     return p
 
 
@@ -199,6 +207,36 @@ def _run_check(target: str, map_file: str | None) -> int:
             print(f"  - {lk['file']} ({lk['location']}): [{lk['kind']}] {lk['value']}")
         return 1
     print("[PASS] Sạch 100% — không phát hiện rò rỉ dữ liệu thật.")
+    return 0
+
+
+def _run_unmask(target: str, map_file: str | None, dry_run: bool = False,
+                root: Path = ROOT) -> int:
+    tpath = Path(target)
+    mpath = sanitizer._resolve_map_for_target(tpath, map_file, root)
+    if mpath is None:
+        print(f"[ERR] Không tìm thấy secret_map.json cho '{target}' — truyền thêm --map.")
+        return 2
+    exts = {tpath.suffix.lower()} if tpath.is_file() else {".xlsx"}
+    res = sanitizer.unmask_in_place(tpath, mpath, dry_run=dry_run, extensions=exts)
+    if dry_run:
+        print(f"[DRY-RUN] Quét {res['files_scanned']} file (map: {res['map']}):")
+        for h in res["hits"]:
+            print(f"  - {h['file']} ({h['location']}): {h['fake']} -> {h['real']}")
+        for u in res["unresolved"]:
+            print(f"  - [UNRESOLVED] {u['file']} ({u['location']}): {u['fake']}")
+        print(f"Tổng: {res['replacements']} token sẽ giải mã trên {len(res['files_changed'])} file.")
+        return 0
+
+    print(f"[OK] Đã giải mã {res['replacements']} token trên "
+          f"{len(res['files_changed'])}/{res['files_scanned']} file (map: {res['map']})")
+    if res["locked"]:
+        print(f"[WARN] File đang mở Excel (không ghi được): {', '.join(res['locked'])}")
+        return 1
+    if res["unresolved"]:
+        print(f"[WARN] Còn {len(res['unresolved'])} token dạng giả chưa có trong secret_map:")
+        for u in res["unresolved"][:10]:
+            print(f"  - {u['file']} ({u['location']}): {u['fake']}")
     return 0
 
 
@@ -314,12 +352,50 @@ def _pick_sanitized_targets(root: Path = ROOT) -> list[tuple[str, str | None]]:
     return picked
 
 
+def _discover_unmask_targets(root: Path = ROOT) -> list[tuple[str, Path, Path]]:
+    """Quét các dự án trong outputs/ có sẵn secret_map.json trong Masked/.maps/."""
+    out_dir = root / "outputs"
+    if not out_dir.is_dir():
+        return []
+    items: list[tuple[str, Path, Path]] = []
+    subs = sorted(
+        (p for p in out_dir.iterdir()
+         if not p.name.startswith((".", "~$")) and _is_nonempty_dir(p)),
+        key=lambda p: p.name.lower(),
+    )
+    for p in subs:
+        mp = sanitizer.find_secret_map(p, root=root)
+        if mp is not None:
+            items.append((p.name, p, mp))
+    return items
+
+
+def _pick_unmask_targets(root: Path = ROOT) -> list[tuple[str, str | None]]:
+    items = _discover_unmask_targets(root)
+    labels = [f"{name} (map: {mp.name})" for name, _, mp in items]
+    indices, custom = _select_from_menu(
+        labels, "Dự án trong outputs/ có secret_map.json:",
+        "Đường dẫn file/thư mục cần giải mã tại chỗ: ",
+    )
+    if custom:
+        cp = Path(custom)
+        mp = sanitizer.find_secret_map(cp if cp.is_dir() else cp.parent, root=root)
+        return [(custom, str(mp) if mp else None)]
+    picked: list[tuple[str, str | None]] = []
+    for i in indices:
+        _, target_path, map_path = items[i - 1]
+        print(f"  → Chọn: {target_path}")
+        picked.append((str(target_path), str(map_path)))
+    return picked
+
+
 def _interactive_menu() -> int:
     print("\n=== CÔNG CỤ ẨN DANH DỮ LIỆU 2 CHIỀU (OFFLINE) ===")
     print("  1. Mask    — Ẩn danh file/thư mục trước khi đưa AI")
     print("  2. Restore — Khôi phục dữ liệu thật từ bản đã mask")
     print("  3. Check   — Quét chống rò rỉ dữ liệu thật")
-    choice = input("\nChọn chức năng (1/2/3, Enter để thoát): ").strip()
+    print("  4. Unmask  — Giải mã tại chỗ token ẩn danh trên outputs/")
+    choice = input("\nChọn chức năng (1/2/3/4, Enter để thoát): ").strip()
     if not choice:
         return 0
     if choice == "1":
@@ -416,6 +492,38 @@ def _interactive_menu() -> int:
         print(f"\n[TỔNG KẾT] Check: {ok}/{len(picked)} sạch 100%.")
         return 0 if ok == len(picked) else 1
 
+    if choice == "4":
+        picked = _pick_unmask_targets(ROOT)
+        if not picked:
+            return 0
+        if len(picked) == 1:
+            target, auto_map = picked[0]
+            map_file = auto_map or _clean_input("Đường dẫn secret_map.json: ")
+            if not map_file:
+                print("[ERR] Cần đường dẫn file secret_map.json.")
+                return 2
+            if auto_map:
+                print(f"[INFO] Dùng map mặc định: {auto_map}")
+            dry = input("Chạy thử không ghi đè file? (y/N): ").strip().lower() in ("y", "yes")
+            return _run_unmask(target, map_file, dry_run=dry, root=ROOT)
+
+        ok = 0
+        for idx, (target, auto_map) in enumerate(picked, 1):
+            print(f"\n[{idx}/{len(picked)}] Unmask: {target}")
+            map_file = auto_map or _clean_input(
+                f"Đường dẫn secret_map.json cho {Path(target).name} [Enter = bỏ qua]: "
+            )
+            if not map_file:
+                print(f"[SKIP] {target}: thiếu secret_map.json.")
+                continue
+            try:
+                if _run_unmask(target, map_file, dry_run=False, root=ROOT) == 0:
+                    ok += 1
+            except Exception as exc:
+                print(f"[ERR] {target}: {exc}")
+        print(f"\n[TỔNG KẾT] Unmask: {ok}/{len(picked)} thành công.")
+        return 0 if ok == len(picked) else 1
+
     print(f"[ERR] Lựa chọn không hợp lệ: {choice}")
     return 2
 
@@ -450,6 +558,19 @@ def main(argv: list[str] | None = None) -> int:
             return _run_restore(args.target, args.map, args.out)
         if args.cmd == "check":
             return _run_check(args.target, args.map)
+        if args.cmd == "unmask":
+            target = args.target
+            if not target and args.system:
+                resolved = _resolve_system_target(args.system, ROOT)
+                if resolved is None:
+                    print(f"[ERR] Không thấy dự án '{args.system}' trong outputs/ hoặc inputs/.")
+                    return 2
+                target = str(resolved)
+                print(f"[INFO] Chọn nguồn: {target}")
+            if not target:
+                print("[ERR] Cần truyền đường dẫn nguồn hoặc --system <TenDuAn>.")
+                return 2
+            return _run_unmask(target, args.map, dry_run=args.dry_run, root=ROOT)
     except Exception as exc:
         print(f"[ERR] {exc}")
         return 2
