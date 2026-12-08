@@ -1224,21 +1224,6 @@ def main() -> int:
                 or ar_mod._to_result("Cần kiểm tra thủ công") != "WARNING":
             fails.append("audit_read._to_result() ánh xạ sai Cảnh báo / Warning / Thủ công")
 
-        reviewed_crit = ck_mod.Criterion(code="WIN-REVIEW", form="Manual")
-        review_ck = ck_mod.Checklist(by_os={"WIN": [reviewed_crit]})
-        reviewed_host = NesHost(ip="192.0.2.1", os_family="WIN", audits=[
-            NesAudit(code=reviewed_crit.code, result="WARNING"),
-            NesAudit(code=reviewed_crit.code, result="WARNING"),
-        ])
-        pending_host = NesHost(ip="192.0.2.2", os_family="WIN")
-        ar_mod.apply_to_audits(reviewed_host, [{"code": reviewed_crit.code, "result": "Đạt"}])
-        if report._rollup_host(reviewed_host, review_ck) != [(reviewed_crit, "PASSED")]:
-            fails.append("Tổng hợp Audit phải ưu tiên kết quả Đạt đã review ở cấp tiêu chí")
-        if report._crit_overall(reviewed_crit, [reviewed_host]) != ("PASSED", []):
-            fails.append("Phụ lục phải hiển thị Đạt dù còn sub-control thủ công từ Nessus")
-        if report._crit_overall(reviewed_crit, [reviewed_host, pending_host]) != ("WARNING", [pending_host.ip]):
-            fails.append("Kết quả Đạt của một máy không được áp dụng cho máy chưa review")
-
         wb_au = openpyxl.load_workbook(audit_file, data_only=False)
         try:
             ws_au = wb_au["Checklist"]
@@ -1286,8 +1271,24 @@ def main() -> int:
                 if "• 10.1.144.167: Bật chức năng A" not in rec_txt \
                         or "• 10.1.144.168: Bật chức năng B" not in rec_txt:
                     fails.append(f"DOCX Phụ lục không tách khuyến nghị theo IP: {rec_txt!r}")
+                rec_ps = row_c1.cells[4].paragraphs
+                if len(rec_ps) != 2:
+                    fails.append(f"DOCX Phụ lục ô khuyến nghị khác nhau phải tách 2 đoạn <w:p>, có {len(rec_ps)}")
+                else:
+                    if not rec_ps[0].runs or not rec_ps[0].runs[0].bold \
+                            or "• 10.1.144.167:" not in rec_ps[0].runs[0].text \
+                            or rec_ps[0].runs[1].bold:
+                        fails.append("DOCX Phụ lục đoạn 1 ô khuyến nghị sai in đậm tiền tố IP / nội dung thường")
+                    if not rec_ps[1].runs or not rec_ps[1].runs[0].bold \
+                            or "• 10.1.144.168:" not in rec_ps[1].runs[0].text \
+                            or rec_ps[1].runs[1].bold:
+                        fails.append("DOCX Phụ lục đoạn 2 ô khuyến nghị sai in đậm tiền tố IP / nội dung thường")
+                    sp0 = rec_ps[0]._p.find(".//" + qn("w:spacing"))
+                    if sp0 is None or int(sp0.get(qn("w:after")) or 0) <= 0 or rec_ps[0].paragraph_format.line_spacing != 1.15:
+                        fails.append("DOCX Phụ lục đoạn 1 ô khuyến nghị thiếu space_after / line_spacing=1.15")
             if row_c2 is None or row_c2.cells[2].text.strip() != "Cảnh báo" \
                     or "10.1.144.168" not in row_c2.cells[3].text \
+                    or len(row_c2.cells[4].paragraphs) != 1 \
                     or row_c2.cells[4].text.strip() != "Cùng bật chính sách X":
                 fails.append("DOCX Phụ lục sai hiển thị CAUTION / khuyến nghị gộp 1 đoạn")
 

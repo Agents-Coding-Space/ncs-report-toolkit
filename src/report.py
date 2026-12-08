@@ -468,14 +468,10 @@ def _level(g: dict) -> str:
 def _rollup_host(host, checklist) -> list[tuple]:
     """Roll-up kết quả Audit theo từng Mã kiểm tra — khớp Bảng 5.2/5.3 và _Audit.xlsx."""
     fam = getattr(host, "os_family", "") or ""
-    reviewed = getattr(host, "audit_review_results", {})
     crits = checklist.criteria(fam) if checklist else []
     if crits:
         out = []
         for crit in crits:
-            if crit.code in reviewed:
-                out.append((crit, reviewed[crit.code]))
-                continue
             wanted = {crit.code} | set(crit.cis_ids)
             items = [a for a in host.audits if a.code in wanted]
             if not items:
@@ -489,8 +485,7 @@ def _rollup_host(host, checklist) -> list[tuple]:
         by_code[a.code or ""].append(a)
     idx = checklist.index(fam) if checklist else {}
     return [
-        (idx.get(code), reviewed.get(code)
-         or max(items, key=lambda a: RESULT_RANK.get(a.result, 0)).result)
+        (idx.get(code), max(items, key=lambda a: RESULT_RANK.get(a.result, 0)).result)
         for code, items in by_code.items()
     ]
 
@@ -1931,9 +1926,6 @@ _AFFECTED_LABEL = {
 
 
 def _host_crit_status(crit, host, wanted: set[str], fallback: str) -> str:
-    reviewed = getattr(host, "audit_review_results", {}).get(crit.code)
-    if reviewed:
-        return reviewed
     its = [a for a in host.audits if a.code in wanted]
     if not its:
         return fallback
@@ -1961,8 +1953,8 @@ def _crit_overall(crit, fam_hosts) -> tuple[str, list[str]]:
     return overall, [f"{ip} ({_AFFECTED_LABEL[st]})" for ip, st in affected]
 
 
-def _crit_recommend(crit, fam_hosts, overall: str = "") -> str:
-    """Gộp khuyến nghị 1 tiêu chí: chỉ giữ 1 đoạn nếu giống nhau, ngược lại gắn tiền tố IP."""
+def _crit_recommend_groups(crit, fam_hosts, overall: str = "") -> list[tuple[str, str]]:
+    """Gộp khuyến nghị 1 tiêu chí thành danh sách `(ips_str, txt)` theo từng nhóm nội dung."""
     wanted = {crit.code} | set(crit.cis_ids)
     fallback = "WARNING" if crit.is_manual else "UNASSESSED"
     base_raw = (crit.recommend or "").strip()
@@ -1985,11 +1977,67 @@ def _crit_recommend(crit, fam_hosts, overall: str = "") -> str:
         if h.ip and h.ip not in ips:
             ips.append(h.ip)
 
-    if not grouped:
+    return [(", ".join(ips), txt) for txt, ips in grouped.items()]
+
+
+def _crit_recommend(crit, fam_hosts, overall: str = "") -> str:
+    """Gộp khuyến nghị 1 tiêu chí: chỉ giữ 1 đoạn nếu giống nhau, ngược lại gắn tiền tố IP."""
+    groups = _crit_recommend_groups(crit, fam_hosts, overall)
+    if not groups:
         return ""
-    if len(grouped) == 1:
-        return next(iter(grouped))
-    return "\n".join(f"• {', '.join(ips)}: {txt}" for txt, ips in grouped.items())
+    if len(groups) == 1:
+        return groups[0][1]
+    return "\n".join(f"• {ips_str}: {txt}" for ips_str, txt in groups)
+
+
+def _set_recommend_cell(cell, groups: list[tuple[str, str]]) -> None:
+    """Trình bày ô Khuyến nghị: >=2 nhóm tách mỗi ý thành 1 đoạn `<w:p>` riêng + in đậm `• IP:`."""
+    if not groups:
+        set_cell(cell, "")
+        return
+    if len(groups) == 1:
+        set_cell(cell, groups[0][1])
+        return
+
+    proto_rpr = _proto_rpr(cell)
+    if proto_rpr is not None:
+        for hl in proto_rpr.findall(qn("w:highlight")):
+            proto_rpr.remove(hl)
+    raw_ppr = cell.paragraphs[0]._p.find(qn("w:pPr")) if cell.paragraphs else None
+    proto_ppr = copy.deepcopy(raw_ppr) if raw_ppr is not None else None
+    p0 = _clear_cell(cell)
+
+    def _apply_rpr(run, bold: bool) -> None:
+        if proto_rpr is not None:
+            old = run._r.find(qn("w:rPr"))
+            if old is not None:
+                run._r.remove(old)
+            run._r.insert(0, copy.deepcopy(proto_rpr))
+        run.font.bold = bold
+
+    last_idx = len(groups) - 1
+    for idx, (ips_str, txt) in enumerate(groups):
+        if idx == 0:
+            p = p0
+        else:
+            p = cell.add_paragraph()
+            if proto_ppr is not None:
+                old_ppr = p._p.find(qn("w:pPr"))
+                if old_ppr is not None:
+                    p._p.remove(old_ppr)
+                p._p.insert(0, copy.deepcopy(proto_ppr))
+        p.paragraph_format.line_spacing = 1.15
+        p.paragraph_format.space_after = Pt(5) if idx < last_idx else Pt(0)
+
+        r_prefix = p.add_run(f"• {ips_str}: ")
+        _apply_rpr(r_prefix, bold=True)
+        for li, line in enumerate(txt.split("\n")):
+            if li:
+                r_br = p.add_run()
+                r_br.add_break()
+                _apply_rpr(r_br, bold=False)
+            r_txt = p.add_run(line)
+            _apply_rpr(r_txt, bold=False)
 
 
 def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
@@ -2026,12 +2074,13 @@ def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
                 merged_tbl._tbl.append(copy.deepcopy(proto_item))
                 irow = merged_tbl.rows[-1]
                 vals = [f"{gi}.{i}", crit.title, RESULT_VI.get(overall, overall),
-                        "\n".join(fail_ips) if fail_ips else "",
-                        _crit_recommend(crit, fam_hosts, overall)]
+                        "\n".join(fail_ips) if fail_ips else ""]
                 for c, v in enumerate(vals):
                     if c < len(irow.cells):
                         set_cell(irow.cells[c], v,
                                  align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 2) else None)
+                if len(irow.cells) > 4:
+                    _set_recommend_cell(irow.cells[4], _crit_recommend_groups(crit, fam_hosts, overall))
                 style_cell(irow.cells[2], RESULT_STYLE, overall)
     else:
         for gi, tbl in enumerate(blk["tables"]):
@@ -2041,12 +2090,13 @@ def _fill_appendix_block(doc, blk, fam_hosts, checklist, label, os_text):
             for i, (row, crit) in enumerate(zip(rows, items), 1):
                 overall, fail_ips = _crit_overall(crit, fam_hosts)
                 vals = [i, crit.title, RESULT_VI.get(overall, overall),
-                        "\n".join(fail_ips) if fail_ips else "",
-                        _crit_recommend(crit, fam_hosts, overall)]
+                        "\n".join(fail_ips) if fail_ips else ""]
                 for c, v in enumerate(vals):
                     if c < len(row.cells):
                         set_cell(row.cells[c], v,
                                  align=WD_ALIGN_PARAGRAPH.CENTER if c in (0, 2) else None)
+                if len(row.cells) > 4:
+                    _set_recommend_cell(row.cells[4], _crit_recommend_groups(crit, fam_hosts, overall))
                 style_cell(row.cells[2], RESULT_STYLE, overall)
 
     _rewrite_appendix_heading(doc, blk, label, os_text, fam_hosts)
