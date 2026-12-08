@@ -1224,6 +1224,21 @@ def main() -> int:
                 or ar_mod._to_result("Cần kiểm tra thủ công") != "WARNING":
             fails.append("audit_read._to_result() ánh xạ sai Cảnh báo / Warning / Thủ công")
 
+        reviewed_crit = ck_mod.Criterion(code="WIN-REVIEW", form="Manual")
+        review_ck = ck_mod.Checklist(by_os={"WIN": [reviewed_crit]})
+        reviewed_host = NesHost(ip="192.0.2.1", os_family="WIN", audits=[
+            NesAudit(code=reviewed_crit.code, result="WARNING"),
+            NesAudit(code=reviewed_crit.code, result="WARNING"),
+        ])
+        pending_host = NesHost(ip="192.0.2.2", os_family="WIN")
+        ar_mod.apply_to_audits(reviewed_host, [{"code": reviewed_crit.code, "result": "Đạt"}])
+        if report._rollup_host(reviewed_host, review_ck) != [(reviewed_crit, "PASSED")]:
+            fails.append("Tổng hợp Audit phải ưu tiên kết quả Đạt đã review ở cấp tiêu chí")
+        if report._crit_overall(reviewed_crit, [reviewed_host]) != ("PASSED", []):
+            fails.append("Phụ lục phải hiển thị Đạt dù còn sub-control thủ công từ Nessus")
+        if report._crit_overall(reviewed_crit, [reviewed_host, pending_host]) != ("WARNING", [pending_host.ip]):
+            fails.append("Kết quả Đạt của một máy không được áp dụng cho máy chưa review")
+
         wb_au = openpyxl.load_workbook(audit_file, data_only=False)
         try:
             ws_au = wb_au["Checklist"]
