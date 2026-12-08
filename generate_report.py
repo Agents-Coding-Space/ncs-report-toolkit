@@ -204,9 +204,14 @@ def main(argv: list[str] | None = None) -> int:
         if n_vi:
             print(f"  [OK] nạp {n_vi} nhóm tiếng Việt từ va_groups_vi.json")
 
-        n_mg = pipeline.apply_master_va_grouped(ctx, sys_dir, name)
-        if n_mg:
-            print(f"  [OK] đọc lại Ảnh hưởng cho {n_mg} nhóm từ sheet VA_Grouped")
+        mg = pipeline.apply_master_va_grouped(ctx, sys_dir, name)
+        mg_parts = []
+        if mg.get("impact"):
+            mg_parts.append(f"{mg['impact']} Ảnh hưởng")
+        if mg.get("description"):
+            mg_parts.append(f"{mg['description']} Mô tả")
+        if mg_parts:
+            print(f"  [OK] đọc lại từ sheet VA_Grouped: {' · '.join(mg_parts)}")
 
         missing_imp = [g["code"] for g in ctx["groups"] if not (g.get("impact") or "").strip()]
         if missing_imp:

@@ -413,17 +413,17 @@ def main() -> int:
         if "VA_Grouped" in wb.sheetnames:
             ws = wb["VA_Grouped"]
             hdr = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
-            if len(hdr) != 19 or hdr[16] != "Ảnh hưởng":
-                fails.append(f"VA_Grouped phải có 19 cột với cột Q='Ảnh hưởng', có {len(hdr)} cột: {hdr!r}")
+            if len(hdr) != 20 or hdr[15] != "Mô tả" or hdr[16] != "Khuyến nghị khắc phục" or hdr[17] != "Ảnh hưởng":
+                fails.append(f"VA_Grouped phải có 20 cột (A..T) với P='Mô tả', R='Ảnh hưởng', có {len(hdr)} cột: {hdr!r}")
             if "Mức độ (báo cáo)" not in hdr:
                 fails.append("VA_Grouped thiếu cột 'Mức độ (báo cáo)'")
             if ws.max_row >= 2:
-                q2_val = str(ws.cell(2, 17).value or "").strip()
-                q2_rgb = str(ws.cell(2, 17).fill.fgColor.rgb or "").upper()
-                if q2_val or not q2_rgb.endswith("FFF2CC"):
-                    fails.append(f"VA_Grouped ô Ảnh hưởng trống phải để trống + tô vàng FFF2CC: val={q2_val!r}, rgb={q2_rgb!r}")
-            if not str(ws.auto_filter.ref or "").startswith("A1:S"):
-                fails.append(f"VA_Grouped auto_filter phải bắt đầu A1:S, có {ws.auto_filter.ref!r}")
+                r2_val = str(ws.cell(2, 18).value or "").strip()
+                r2_rgb = str(ws.cell(2, 18).fill.fgColor.rgb or "").upper()
+                if r2_val or not r2_rgb.endswith("FFF2CC"):
+                    fails.append(f"VA_Grouped ô Ảnh hưởng trống phải để trống + tô vàng FFF2CC: val={r2_val!r}, rgb={r2_rgb!r}")
+            if not str(ws.auto_filter.ref or "").startswith("A1:T"):
+                fails.append(f"VA_Grouped auto_filter phải bắt đầu A1:T, có {ws.auto_filter.ref!r}")
             if not any("C2" in str(dv.sqref) for dv in ws.data_validations.dataValidation):
                 fails.append("VA_Grouped thiếu dropdown mức độ ở C2:D")
             if not ws.conditional_formatting:
@@ -1410,7 +1410,7 @@ def main() -> int:
                         or not calls.get("toc_pages") or not calls.get("fields") or not calls.get("save"):
                     fails.append(f"export_pdf thiếu bước cập nhật TOC/Repaginate/Save: {calls!r}")
 
-        # 13. Map Hạng mục / Hình thức từ Master + đọc lại cột Ảnh hưởng từ VA_Grouped của _Master.xlsx
+        # 13. Map Hạng mục / Hình thức từ Master + đọc lại cột Ảnh hưởng & Mô tả từ VA_Grouped của _Master.xlsx
         custom_master = out / "Master_Custom.xlsx"
         wb_cm = openpyxl.load_workbook(str(MASTER))
         ws_cm1 = wb_cm["1. Thông tin khách hàng"]
@@ -1427,10 +1427,13 @@ def main() -> int:
         wb_mo = openpyxl.load_workbook(str(proj_master_out))
         ws_vg = wb_mo["VA_Grouped"]
         vg_hdr = [str(ws_vg.cell(1, c).value or "").strip() for c in range(1, ws_vg.max_column + 1)]
+        desc_c = vg_hdr.index("Mô tả") + 1
         imp_c = vg_hdr.index("Ảnh hưởng") + 1
         code_c = vg_hdr.index("Mã nhóm") + 1
         first_mc = str(ws_vg.cell(2, code_c).value or "").strip()
+        expected_desc = "Mô tả tiếng Việt đã chuẩn hoá trực tiếp trong VA_Grouped cho lỗ hổng MC-01."
         expected_imp = "Ảnh hưởng trực tiếp từ VA_Grouped: có thể chiếm quyền quản trị máy chủ."
+        ws_vg.cell(2, desc_c).value = expected_desc
         ws_vg.cell(2, imp_c).value = expected_imp
         wb_mo.save(str(proj_master_out))
         wb_mo.close()
@@ -1439,8 +1442,10 @@ def main() -> int:
                    "--master", str(custom_master), "--nessus", str(FIXTURE), "--no-pdf")
         if p_re.returncode != 0:
             fails.append(f"generate_report lần 2 lỗi rc={p_re.returncode}\n{p_re.stdout}\n{p_re.stderr}")
-        if "đọc lại Ảnh hưởng" not in (p_re.stdout or ""):
-            fails.append(f"generate_report không báo đã đọc lại Ảnh hưởng từ VA_Grouped:\n{p_re.stdout}")
+        if "đọc lại từ sheet VA_Grouped" not in (p_re.stdout or "") \
+                or "Ảnh hưởng" not in (p_re.stdout or "") \
+                or "Mô tả" not in (p_re.stdout or ""):
+            fails.append(f"generate_report không báo đã đọc lại Ảnh hưởng & Mô tả từ VA_Grouped:\n{p_re.stdout}")
 
         doc2 = Document(str(docx))
         t0_2 = [t for t in doc2.tables if "Tên tài liệu" in (t.rows[0].cells[0].text or "")][0]
@@ -1457,6 +1462,8 @@ def main() -> int:
             fails.append(f"Không tìm thấy thẻ {first_mc} sau generate_report lần 2")
         else:
             card_slice = doc2.paragraphs[mc_idx:mc_idx + 8]
+            if not any(expected_desc in (p.text or "") for p in card_slice):
+                fails.append(f"Thẻ {first_mc} trong DOCX không nhận 'Mô tả' từ VA_Grouped")
             if not any(expected_imp in (p.text or "") for p in card_slice):
                 fails.append(f"Thẻ {first_mc} trong DOCX không nhận 'Ảnh hưởng' từ VA_Grouped")
             for p in card_slice:
@@ -1465,10 +1472,40 @@ def main() -> int:
 
         wb_mo2 = openpyxl.load_workbook(str(proj_master_out))
         ws_vg2 = wb_mo2["VA_Grouped"]
+        kept_desc = str(ws_vg2.cell(2, desc_c).value or "").strip()
         kept_imp = str(ws_vg2.cell(2, imp_c).value or "").strip()
         wb_mo2.close()
-        if kept_imp != expected_imp:
-            fails.append(f"Master VA_Grouped làm mất 'Ảnh hưởng' sau khi đồng bộ lại: {kept_imp!r}")
+        if kept_desc != expected_desc or kept_imp != expected_imp:
+            fails.append(f"Master VA_Grouped làm mất Mô tả/Ảnh hưởng sau khi đồng bộ lại: desc={kept_desc!r}, imp={kept_imp!r}")
+
+        # 14. Bảo vệ description tiếng Việt từ va_groups_vi.json khi Master cũ chỉ có synopsis/description tiếng Anh thô
+        import json as _json
+        vi_desc = "Mô tả tiếng Việt từ va_groups_vi.json phải được giữ nguyên, không bị synopsis tiếng Anh cũ ghi đè."
+        vi_ctx = {
+            "project": PROJ,
+            "groups": [{
+                "code": first_mc,
+                "description": "Raw Nessus English description for service XYZ.",
+                "synopsis": "Short English synopsis.",
+                "impact": "",
+            }],
+        }
+        vi_json_dir = out / "vi_guard_test"
+        vi_json_dir.mkdir(parents=True, exist_ok=True)
+        (vi_json_dir / "va_groups_vi.json").write_text(_json.dumps({
+            "groups": {first_mc: {"description": vi_desc}}
+        }, ensure_ascii=False), encoding="utf-8")
+        wb_old_m = openpyxl.Workbook()
+        ws_old = wb_old_m.active
+        ws_old.title = "VA_Grouped"
+        ws_old.append(["STT", "Mã nhóm", "Mô tả", "Ảnh hưởng"])
+        ws_old.append([1, first_mc, "Short English synopsis.", ""])
+        wb_old_m.save(str(vi_json_dir / f"{PROJ}_Master.xlsx"))
+        wb_old_m.close()
+        pipeline.apply_va_groups_vi(vi_ctx, vi_json_dir)
+        pipeline.apply_master_va_grouped(vi_ctx, vi_json_dir, PROJ)
+        if vi_ctx["groups"][0]["description"] != vi_desc:
+            fails.append(f"synopsis tiếng Anh cũ trong Master ghi đè description từ va_groups_vi.json: {vi_ctx['groups'][0]['description']!r}")
 
     shutil.rmtree(out, ignore_errors=True)
 

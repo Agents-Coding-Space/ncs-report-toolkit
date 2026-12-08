@@ -190,10 +190,10 @@ def main() -> int:
                 if "VA_Grouped" in mwb.sheetnames:
                     vws = mwb["VA_Grouped"]
                     vhdr = [vws.cell(1, c).value for c in range(1, vws.max_column + 1)]
-                    if len(vhdr) != 19 or vhdr[16] != "Ảnh hưởng":
-                        fails.append(f"Master/VA_Grouped phải có 19 cột với Q='Ảnh hưởng', có {vhdr!r}")
-                    elif vws.max_row >= 2 and not str(vws.cell(2, 17).value or "").strip():
-                        fails.append("Master/VA_Grouped cột 'Ảnh hưởng' (Q2) phải nạp nội dung từ va_groups_vi.json")
+                    if len(vhdr) != 20 or vhdr[15] != "Mô tả" or vhdr[17] != "Ảnh hưởng":
+                        fails.append(f"Master/VA_Grouped phải có 20 cột với P='Mô tả', R='Ảnh hưởng', có {vhdr!r}")
+                    elif vws.max_row >= 2 and not str(vws.cell(2, 18).value or "").strip():
+                        fails.append("Master/VA_Grouped cột 'Ảnh hưởng' (R2) phải nạp nội dung từ va_groups_vi.json")
             finally:
                 mwb.close()
         if man_path.exists():

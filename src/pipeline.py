@@ -798,8 +798,12 @@ def apply_va_edits(ctx: dict, va_paths: list[Path] | Path,
     return warn
 
 
-def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> int:
-    """Đọc lại cột `Ảnh hưởng` từ sheet `VA_Grouped` của `<DuAn>_Master.xlsx` (nếu có)."""
+def _norm_cell_text(s: str) -> str:
+    return "\n".join(ln.strip() for ln in str(s or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()).strip()
+
+
+def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> dict[str, int]:
+    """Đọc lại cột `Ảnh hưởng` và `Mô tả` từ sheet `VA_Grouped` của `<DuAn>_Master.xlsx` (nếu có)."""
     from openpyxl import load_workbook
 
     base = Path(sys_dir)
@@ -813,9 +817,10 @@ def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> int:
                 if not p.name.startswith("~$") and "_backup_" not in p.name and p not in cands:
                     cands.append(p)
 
+    empty = {"impact": 0, "description": 0}
     by_code = {g.get("code"): g for g in (ctx.get("groups") or []) if g.get("code")}
     if not by_code:
-        return 0
+        return empty
 
     for cand in cands:
         if not cand.is_file():
@@ -829,33 +834,56 @@ def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> int:
             rows_iter = ws.iter_rows(values_only=True)
             hdr = next(rows_iter, None)
             if not hdr:
-                return 0
+                return empty
             cols = {" ".join(str(c or "").strip().lower().split()): i for i, c in enumerate(hdr)}
             code_idx = cols.get("mã nhóm")
             imp_idx = cols.get("ảnh hưởng")
-            if code_idx is None or imp_idx is None:
-                return 0
+            desc_idx = cols.get("mô tả")
+            if code_idx is None or (imp_idx is None and desc_idx is None):
+                return empty
 
-            updated: set[str] = set()
+            updated_imp: set[str] = set()
+            updated_desc: set[str] = set()
             for row in rows_iter:
-                if code_idx >= len(row) or imp_idx >= len(row):
+                if code_idx >= len(row):
                     continue
                 code = str(row[code_idx] or "").strip()
-                imp = str(row[imp_idx] or "").strip()
-                if not code or not imp or imp in ("—", "-") or theme.MISSING_MARK in imp:
+                if not code:
                     continue
                 g = by_code.get(code)
-                if g is not None:
-                    g["impact"] = imp
-                    updated.add(code)
-            return len(updated)
+                if g is None:
+                    continue
+
+                if imp_idx is not None and imp_idx < len(row):
+                    imp = str(row[imp_idx] or "").strip()
+                    if imp and imp not in ("—", "-") and theme.MISSING_MARK not in imp:
+                        g["impact"] = imp
+                        updated_imp.add(code)
+
+                if desc_idx is not None and desc_idx < len(row):
+                    desc = str(row[desc_idx] or "").strip()
+                    if desc and desc not in ("—", "-") and theme.MISSING_MARK not in desc:
+                        raw_orig = (g.get("_raw_description") if "_raw_description" in g
+                                    else g.get("description") or "").strip()
+                        raw_syn = (g.get("synopsis") or "").strip()
+                        raw_norms: set[str] = set()
+                        for raw_s in (raw_orig, raw_syn):
+                            if raw_s:
+                                raw_norms.add(_norm_cell_text(raw_s))
+                                raw_norms.add(_norm_cell_text(str(theme.clip(raw_s) or "")))
+                        ndesc = _norm_cell_text(desc)
+                        ncur = _norm_cell_text(g.get("description") or "")
+                        if ndesc not in raw_norms and ndesc != ncur:
+                            g["description"] = desc
+                            updated_desc.add(code)
+            return {"impact": len(updated_imp), "description": len(updated_desc)}
         except Exception as exc:
             print(f"  [WARN] {cand.name} (VA_Grouped): {exc}")
-            return 0
+            return empty
         finally:
             if wb is not None:
                 wb.close()
-    return 0
+    return empty
 
 
 def apply_va_groups_vi(ctx: dict, system_dir: Path) -> int:
@@ -888,6 +916,7 @@ def apply_va_groups_vi(ctx: dict, system_dir: Path) -> int:
         rec = groups.get(g.get("code"))
         if not rec:
             continue
+        g.setdefault("_raw_description", g.get("description") or "")
         for key in ("title", "description", "impact", "solutions"):
             value = (rec.get(key) or "").strip()
             if value:
