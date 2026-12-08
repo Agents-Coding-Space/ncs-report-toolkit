@@ -546,10 +546,11 @@ def _build_failed_sheet(ws, hosts, checklist):
 GRP_HDR = ["STT", "Mã nhóm", "Mức độ", "Mức độ (báo cáo)", "Nguyên nhân gốc", "Phân rã phát hiện",
            "Số host", "Host ảnh hưởng (IP)", "Số lỗ hổng", "Số điểm phát hiện",
            "CVSS cao nhất", "CVE", "KB / Advisory", "Hệ điều hành / Thiết bị",
-           "Cổng / Dịch vụ", "Khuyến nghị khắc phục", "Plugin tiêu biểu", "Ngày quét"]
+           "Cổng / Dịch vụ", "Khuyến nghị khắc phục", "Ảnh hưởng",
+           "Plugin tiêu biểu", "Ngày quét"]
 GRP_W = {"A": 5, "B": 10, "C": 12, "D": 13, "E": 34, "F": 40, "G": 8, "H": 30, "I": 8, "J": 10,
-         "K": 8, "L": 30, "M": 22, "N": 30, "O": 20, "P": 50, "Q": 32, "R": 12}
-GRP_TEXT_COLS = {5, 6, 8, 12, 13, 14, 15, 16, 17}   # text dài → căn trên, wrap
+         "K": 8, "L": 30, "M": 22, "N": 30, "O": 20, "P": 50, "Q": 42, "R": 32, "S": 12}
+GRP_TEXT_COLS = {5, 6, 8, 12, 13, 14, 15, 16, 17, 18}   # text dài → căn trên, wrap
 
 
 def _build_grouped_sheet(ws, groups):
@@ -565,18 +566,21 @@ def _build_grouped_sheet(ws, groups):
 
     r = 2
     for g in groups:
+        impact = (g.get("impact") or "").strip()
         vals = [r - 1, g["code"], g["severity"], g.get("report_level", g["severity"]),
                 g["title"], g["breakdown"],
                 g["n_hosts"], ", ".join(g["hosts"]), g["n_vulns"], g["n_instances"],
                 round(g["cvss_max"], 1) if g["cvss_max"] else "—",
                 g["cves"], g["mskb"], g["os_list"], g["ports"], g["solutions"],
-                g["plugin_names"], g["dates"]]
+                impact if impact else "", g["plugin_names"], g["dates"]]
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, clip(v))
             cell.font = F(9)
             cell.border = BORDER
             cell.alignment = (AL("left", "top") if c in GRP_TEXT_COLS
                               else AL("center", "center"))
+        if not impact:
+            ws.cell(r, 17).fill = P(YELLOW)
         for col, key in ((3, "severity"), (4, "report_level")):
             sev = g.get(key) or g["severity"]
             if sev in SEV_FILL:
@@ -591,6 +595,6 @@ def _build_grouped_sheet(ws, groups):
     cf_level(ws, f"C2:D{last}", size=9)
 
     ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:R{max(1, r - 1)}"
+    ws.auto_filter.ref = f"A1:S{max(1, r - 1)}"
     ws.sheet_view.showGridLines = False
     ws.sheet_properties.tabColor = "1F3864"

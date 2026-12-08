@@ -20,7 +20,7 @@ cho các lỗ hổng phổ biến.
    Nếu `todo_for_llm.json` rỗng ⇒ **bỏ qua hoàn toàn bước LLM**.
 3. **Không bịa.** Không thêm CVE, KB, USN, số phiên bản, tên gói, lệnh khắc phục không có trong
    dữ liệu gốc của chính nhóm đó. Validator sẽ chặn ở cổng B5.
-4. **Không phá file Excel.** Chỉ ghi 4 ô văn bản (E/P/Y sheet nhóm, C sheet chi tiết). Công thức,
+4. **Không phá file Excel.** Chỉ ghi 4 ô văn bản (D/O/V sheet nhóm — Nguyên nhân gốc, Khuyến nghị khắc phục, Ảnh hưởng; C sheet chi tiết). Công thức,
    dropdown, `_CVSS`, protection, trạng thái khoá ô phải giữ nguyên 100%.
 5. **Học một lần, dùng mãi.** Nhóm mới sau khi PASS được `--learn` vào cache (đã khử IP/hostname/
    CVE/KB/tên khách hàng) để dự án sau không tốn token nữa.
@@ -161,12 +161,12 @@ Ghi đồng bộ vào **mọi** `<Hostname>-<IP>_VA.xlsx`:
 
 | Sheet | Cột ghi | Nội dung |
 |---|---|---|
-| `Tổng hợp theo nhóm` | `E` | `Nguyên nhân gốc` |
-| `Tổng hợp theo nhóm` | `P` | `Khuyến nghị khắc phục` |
-| `Tổng hợp theo nhóm` | `Y` | `Ảnh hưởng` |
+| `Tổng hợp theo nhóm` | `D` | `Nguyên nhân gốc` |
+| `Tổng hợp theo nhóm` | `O` | `Khuyến nghị khắc phục` |
+| `Tổng hợp theo nhóm` | `V` | `Ảnh hưởng` |
 | `Chi tiết lỗ hổng` | `C` | `Nguyên nhân gốc` |
 
-Cơ chế an toàn: chụp `snapshot()` trước khi ghi (số công thức `T..X` / `AD..AI` / `F..K`, số
+Cơ chế an toàn: chụp `snapshot()` trước khi ghi (số công thức `R..U` sheet nhóm, `Z..AA`/`AC..AD` + cột phụ ẩn `AE..AO` sheet chi tiết, `F..K` sheet 1, số
 dropdown, `protection`, trạng thái khoá ô, `_CVSS`), ghi ra `.tmp` rồi `os.replace`, mở lại đối
 soát — lệch bất kỳ mục nào ⇒ **khôi phục bản gốc** và báo lỗi. `fullCalcOnLoad=True` luôn được bật.
 
@@ -195,7 +195,7 @@ python scripts/validate_va_enrichment.py --system-dir <system-dir> `
 Sáu cổng:
 
 1. **Zero-Miss** — mọi `MC-xx` trong Excel và trong `va_extracted.json` phải có trong `va_groups_vi.json`.
-2. **Toàn vẹn Excel** — đủ sheet, `_CVSS` `veryHidden`, `fullCalcOnLoad`, 15 dropdown, cột phụ ẩn,
+2. **Toàn vẹn Excel** — đủ sheet, `_CVSS` `visible` (khoá chỉ đọc), `fullCalcOnLoad`, 11+ dropdown, cột phụ ẩn,
    protection, công thức còn đủ, trạng thái khoá ô không đổi.
 3. **Không còn tiếng Anh thô / placeholder** — chặn `[Ảnh hưởng tới máy chủ....]`, hậu tố
    `— Thiếu bản vá…`, `— Chỉnh cấu hình`, `— Lỗ hổng đặc thù`.

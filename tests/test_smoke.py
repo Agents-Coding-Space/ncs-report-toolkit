@@ -413,8 +413,17 @@ def main() -> int:
         if "VA_Grouped" in wb.sheetnames:
             ws = wb["VA_Grouped"]
             hdr = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
+            if len(hdr) != 19 or hdr[16] != "Ảnh hưởng":
+                fails.append(f"VA_Grouped phải có 19 cột với cột Q='Ảnh hưởng', có {len(hdr)} cột: {hdr!r}")
             if "Mức độ (báo cáo)" not in hdr:
                 fails.append("VA_Grouped thiếu cột 'Mức độ (báo cáo)'")
+            if ws.max_row >= 2:
+                q2_val = str(ws.cell(2, 17).value or "").strip()
+                q2_rgb = str(ws.cell(2, 17).fill.fgColor.rgb or "").upper()
+                if q2_val or not q2_rgb.endswith("FFF2CC"):
+                    fails.append(f"VA_Grouped ô Ảnh hưởng trống phải để trống + tô vàng FFF2CC: val={q2_val!r}, rgb={q2_rgb!r}")
+            if not str(ws.auto_filter.ref or "").startswith("A1:S"):
+                fails.append(f"VA_Grouped auto_filter phải bắt đầu A1:S, có {ws.auto_filter.ref!r}")
             if not any("C2" in str(dv.sqref) for dv in ws.data_validations.dataValidation):
                 fails.append("VA_Grouped thiếu dropdown mức độ ở C2:D")
             if not ws.conditional_formatting:
@@ -1073,8 +1082,11 @@ def main() -> int:
             va_wb = openpyxl.load_workbook(va_file)
             va_ws = va_wb["Tổng hợp theo nhóm"]
             title_col = next(c.column for c in va_ws[6] if c.value == "Nguyên nhân gốc")
+            imp_col = next(c.column for c in va_ws[6] if c.value == "Ảnh hưởng")
             title = "Nguyên nhân gốc đã rà soát trong chế độ master-only"
+            imp_txt = "Ảnh hưởng tới dịch vụ xác thực nội bộ"
             va_ws.cell(7, title_col, title)
+            va_ws.cell(7, imp_col, imp_txt)
             # Sửa metric AV/AC và Khả năng khai thác thực tế trên sheet Chi tiết cho MC-01
             va_det = va_wb["Chi tiết lỗ hổng"]
             dhdr = {c.value: c.column for c in va_det[6] if c.value}
@@ -1100,6 +1112,8 @@ def main() -> int:
                 try:
                     if not any(title in row for row in master_wb["VA_Grouped"].values):
                         fails.append("--master-only không đồng bộ thay đổi VA")
+                    if not any(imp_txt in row for row in master_wb["VA_Grouped"].values):
+                        fails.append("--master-only không đồng bộ cột 'Ảnh hưởng' sang Master VA_Grouped")
                 finally:
                     master_wb.close()
                 if any(not f.exists() or (f.stat().st_mtime_ns, f.read_bytes()) != state

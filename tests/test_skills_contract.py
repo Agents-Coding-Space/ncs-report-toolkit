@@ -182,6 +182,20 @@ def main() -> int:
             f = sd / name
             if not f.exists() or f.stat().st_size < 1000:
                 fails.append(f"thiếu/rỗng: {name}")
+        mfile = sd / f"{PROJ}_Master.xlsx"
+        if mfile.exists():
+            import openpyxl as _ox
+            mwb = _ox.load_workbook(mfile, data_only=True)
+            try:
+                if "VA_Grouped" in mwb.sheetnames:
+                    vws = mwb["VA_Grouped"]
+                    vhdr = [vws.cell(1, c).value for c in range(1, vws.max_column + 1)]
+                    if len(vhdr) != 19 or vhdr[16] != "Ảnh hưởng":
+                        fails.append(f"Master/VA_Grouped phải có 19 cột với Q='Ảnh hưởng', có {vhdr!r}")
+                    elif vws.max_row >= 2 and not str(vws.cell(2, 17).value or "").strip():
+                        fails.append("Master/VA_Grouped cột 'Ảnh hưởng' (Q2) phải nạp nội dung từ va_groups_vi.json")
+            finally:
+                mwb.close()
         if man_path.exists():
             man = json.loads(man_path.read_text(encoding="utf-8"))
             if "report" not in (man.get("stages_done") or []):
