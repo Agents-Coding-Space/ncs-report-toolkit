@@ -161,6 +161,9 @@
   "master": {
     "include_failed_detail": false
   },
+  "report": {
+    "show_warning": false
+  },
   "overrides": {
     "_comment": "Bổ sung 1 dòng ở đây khi QA báo plugin rơi vào 'Khác'/'Specific' — KHÔNG cần sửa Python.",
     "cpe_brand": {},

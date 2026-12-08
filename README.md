@@ -94,6 +94,7 @@ ncs-report-toolkit/
 | Xuất Word/PDF không đọc lại `_Audit.xlsx` | `python generate_report.py --system DEMO --no-audit-read` |
 | Xuất Word/PDF không đồng bộ lại Master | `python generate_report.py --system DEMO --no-master` |
 | Chỉ xuất Word, bỏ qua PDF | `python generate_report.py --system DEMO --no-pdf` |
+| Hiện thêm cột Cảnh báo trong bảng tổng kết Audit | `python generate_report.py --system DEMO --show-warning` |
 
 ## Quy trình Review trên Excel (giữa Bước 1 và Bước 2)
 

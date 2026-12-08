@@ -42,6 +42,7 @@ class Options:
     staff: str = ""
     date: str = ""
     verbose: bool = True
+    show_warning: bool = False
 
 
 @dataclass
@@ -841,7 +842,11 @@ def write_report(ctx: dict, out_dir: Path, opts: Options, no_pdf: bool = False) 
     project = ctx["project"]
     print("[1/2] Sinh DOCX …")
     docx_path = out_dir / f"{project}_Report.docx"
-    outputs = {"report": report.build(ctx, docx_path, Path(opts.template))}
+    show_warn = bool(getattr(opts, "show_warning", False)
+                     or config.get("report", "show_warning", False))
+    outputs = {"report": report.build(
+        ctx, docx_path, Path(opts.template), show_warning=show_warn,
+    )}
     print(f"      {outputs['report']['path']}")
     if not no_pdf:
         print("[2/2] Xuất PDF …")

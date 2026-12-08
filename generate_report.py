@@ -71,6 +71,8 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Chỉ đồng bộ Master từ VA/Audit; không xuất DOCX/PDF.")
     p.add_argument("--no-audit-read", action="store_true",
                    help="Không đọc lại _Audit.xlsx (giữ kết quả từ .nessus).")
+    p.add_argument("--show-warning", action="store_true",
+                   help="Hiển thị thêm cột Cảnh báo trong các bảng tổng kết Audit (2.1, 2.2, 5.2.x).")
     return p
 
 
@@ -117,7 +119,8 @@ def main(argv: list[str] | None = None) -> int:
         template=Path(args.template), config_path=Path(args.config),
         zones=args.zones, assets=args.assets, zone_default=args.zone_default,
         customer=args.customer or "", system=args.system_name or "",
-        period=args.period or "", staff=args.staff or "", date=args.date or "")
+        period=args.period or "", staff=args.staff or "", date=args.date or "",
+        show_warning=bool(args.show_warning or config.get("report", "show_warning", False)))
 
     base = Path(args.out)
     # 1) nhóm file _VA theo hệ thống

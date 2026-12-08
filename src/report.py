@@ -507,6 +507,7 @@ def _host_stats(hosts, checklist, groups=None):
         gc = by_host[h.ip]
         n_pass = res.get("PASSED", 0)
         n_fail = res.get("FAILED", 0) + res.get("ERROR", 0)
+        n_caut = res.get("CAUTION", 0)
         total = n_pass + n_fail
         out[h.ip] = {
             "crit": gc.get("Nghiêm trọng", 0), "high": gc.get("Cao", 0),
@@ -514,7 +515,7 @@ def _host_stats(hosts, checklist, groups=None):
             "info": gc.get("Thông tin", 0),
             "raw_crit": cnt.get(4, 0), "raw_high": cnt.get(3, 0),
             "raw_med": cnt.get(2, 0), "raw_low": cnt.get(1, 0), "raw_info": cnt.get(0, 0),
-            "pass": n_pass, "fail": n_fail, "na": res.get("N/A", 0),
+            "pass": n_pass, "fail": n_fail, "caution": n_caut, "na": res.get("N/A", 0),
             "warn": res.get("WARNING", 0) + res.get("", 0),
             "rate": f"{n_pass / total * 100:.1f}%" if total else "—",
         }
@@ -582,19 +583,21 @@ def _family_of_heading(text: str) -> str:
 
 
 # ---------------------------------------------------------------- main
-def build(ctx: dict, out_docx: Path, template: Path) -> dict:
+def build(ctx: dict, out_docx: Path, template: Path,
+          show_warning: bool | None = None) -> dict:
     project = ctx["project"]
     date = ctx["date"]
     hosts = ctx["hosts"]
     groups = ctx["groups"]
     checklist = ctx["checklist"]
     meta = ctx.get("meta", {})
+    show_warn = bool(ctx.get("show_warning", False)) if show_warning is None else bool(show_warning)
 
     doc = Document(str(template))
     stats = _host_stats(hosts, checklist, groups)
     tot = Counter()
     for s in stats.values():
-        for k in ("pass", "fail", "na", "warn"):
+        for k in ("pass", "fail", "caution", "na", "warn"):
             tot[k] += s[k]
     # VA đếm theo nhóm nguyên nhân (1 nhóm = 1 dòng ở Mục 4.2), không cộng dồn per-host
     for g in groups:
@@ -605,13 +608,13 @@ def build(ctx: dict, out_docx: Path, template: Path) -> dict:
 
     _fill_metadata(doc, meta, project, date, hosts, _cvss_label(groups))
     _fill_scope(doc, hosts)
-    _fill_summary(doc, hosts, stats, tot)
+    _fill_summary(doc, hosts, stats, tot, show_warning=show_warn)
     _fill_va_overview(doc, hosts, stats, tot)
     _fill_va_list(doc, groups)
     _fill_finding_cards(doc, groups)
     _fill_audit_overview(doc, hosts, stats)
     _fill_group_stats(doc, hosts, checklist)
-    _fill_per_host_blocks(doc, hosts, checklist, stats)
+    _fill_per_host_blocks(doc, hosts, checklist, stats, show_warning=show_warn)
     _fill_roadmap(doc, groups)
     _fill_conclusion(doc, meta, hosts, groups, stats, tot)
     _fill_appendix(doc, hosts, checklist)
@@ -776,33 +779,146 @@ def _fill_scope(doc, hosts):
 
 
 # ---------------------------------------------------------------- 3. tóm tắt
-def _fill_summary(doc, hosts, stats, tot):
+def _tc_w(tc) -> int:
+    tcPr = tc.find(qn("w:tcPr"))
+    tcW = tcPr.find(qn("w:tcW")) if tcPr is not None else None
+    if tcW is not None:
+        try:
+            return int(tcW.get(qn("w:w")) or 0)
+        except ValueError:
+            return 0
+    return 0
+
+
+def _set_tc_w(tc, new_w: int) -> None:
+    tcPr = tc.find(qn("w:tcPr"))
+    if tcPr is None:
+        tcPr = OxmlElement("w:tcPr")
+        tc.insert(0, tcPr)
+    tcW = tcPr.find(qn("w:tcW"))
+    if tcW is None:
+        tcW = OxmlElement("w:tcW")
+        tcPr.insert(0, tcW)
+    tcW.set(qn("w:w"), str(max(200, int(new_w))))
+    tcW.set(qn("w:type"), "dxa")
+
+
+def _tc_span(tc) -> int:
+    tcPr = tc.find(qn("w:tcPr"))
+    gs = tcPr.find(qn("w:gridSpan")) if tcPr is not None else None
+    if gs is not None:
+        try:
+            return max(1, int(gs.get(qn("w:val")) or 1))
+        except ValueError:
+            return 1
+    return 1
+
+
+def _insert_table_col(tbl, after_col: int, shrink_col: int, new_w: int,
+                      merge_header_row0: bool = False) -> None:
+    """Chèn 1 cột mới sau `after_col` (0-based logic), trích `new_w` twips từ `shrink_col`."""
+    grid = tbl._tbl.tblGrid
+    grid_cols = grid.findall(qn("w:gridCol")) if grid is not None else []
+    if 0 <= shrink_col < len(grid_cols):
+        old_sw = int(grid_cols[shrink_col].get(qn("w:w")) or 0)
+        if old_sw > new_w + 400:
+            grid_cols[shrink_col].set(qn("w:w"), str(old_sw - new_w))
+    if grid is not None and 0 <= after_col < len(grid_cols):
+        new_gc = OxmlElement("w:gridCol")
+        new_gc.set(qn("w:w"), str(new_w))
+        grid.insert(list(grid).index(grid_cols[after_col]) + 1, new_gc)
+
+    for r_idx, row in enumerate(tbl.rows):
+        tr = row._tr
+        cur = 0
+        shrink_tc = target_tc = None
+        for tc in tr.findall(qn("w:tc")):
+            span = _tc_span(tc)
+            lo, hi = cur, cur + span - 1
+            if lo <= shrink_col <= hi:
+                shrink_tc = tc
+            if lo <= after_col <= hi:
+                target_tc = tc
+            cur += span
+
+        if shrink_tc is not None and shrink_tc is not target_tc:
+            old_w = _tc_w(shrink_tc)
+            if old_w > new_w + 400:
+                _set_tc_w(shrink_tc, old_w - new_w)
+
+        if target_tc is None:
+            continue
+        if r_idx == 0 and merge_header_row0:
+            tcPr = target_tc.find(qn("w:tcPr"))
+            if tcPr is None:
+                tcPr = OxmlElement("w:tcPr")
+                target_tc.insert(0, tcPr)
+            gs = tcPr.find(qn("w:gridSpan"))
+            if gs is None:
+                gs = OxmlElement("w:gridSpan")
+                tcPr.append(gs)
+            gs.set(qn("w:val"), str(_tc_span(target_tc) + 1))
+            old_tw = _tc_w(target_tc)
+            if old_tw:
+                _set_tc_w(target_tc, old_tw + new_w)
+        else:
+            new_tc = copy.deepcopy(target_tc)
+            new_pr = new_tc.find(qn("w:tcPr"))
+            if new_pr is not None:
+                old_gs = new_pr.find(qn("w:gridSpan"))
+                if old_gs is not None:
+                    new_pr.remove(old_gs)
+            _set_tc_w(new_tc, new_w)
+            tr.insert(list(tr).index(target_tc) + 1, new_tc)
+
+
+def _fill_summary(doc, hosts, stats, tot, show_warning: bool = False):
     tbls = find_tables(doc, "Phạm vi tổng hợp")
     if tbls:
         t = tbls[0]
+        if show_warning and len(t.rows) >= 3 and len(t.rows[1].cells) == 6:
+            _insert_table_col(t, after_col=5, shrink_col=0, new_w=950, merge_header_row0=True)
+            set_cell(t.rows[1].cells[6], "Cảnh báo", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
         if len(t.rows) >= 3:
             row = t.rows[2]
             vals = [f"Toàn bộ {len(hosts)} thiết bị/máy chủ", tot["crit"], tot["high"],
                     tot["med"], tot["pass"], tot["fail"]]
+            if show_warning:
+                vals.append(tot["caution"])
             for i, v in enumerate(vals):
                 if i < len(row.cells):
                     set_cell(row.cells[i], v,
                              align=WD_ALIGN_PARAGRAPH.CENTER if i else None)
+            if show_warning and len(row.cells) > 6:
+                set_cell(row.cells[6], tot["caution"], bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+                shade_cell(row.cells[6], "FFE699")
+                _text_color(row.cells[6], "833C00")
 
     tbls = find_tables(doc, "Thiết bị / Máy chủ")
     if tbls:
         t = tbls[0]
+        if show_warning and len(t.rows) >= 2 and len(t.rows[1].cells) == 8:
+            _insert_table_col(t, after_col=6, shrink_col=1, new_w=700, merge_header_row0=True)
+            set_cell(t.rows[1].cells[7], "Cảnh báo", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
         rows = ensure_rows(t, len(hosts), keep=2, template_idx=2)
+        link_col = 8 if show_warning else 7
         for i, (row, h) in enumerate(zip(rows, hosts), 1):
             s = stats[h.ip]
             vals = [i, f"{h.label} / {h.ip}", s["crit"], s["high"], s["med"],
-                    s["pass"], s["fail"], None]
+                    s["pass"], s["fail"]]
+            if show_warning:
+                vals.append(s["caution"])
+            vals.append(None)
             for c, v in enumerate(vals):
                 if c < len(row.cells) and v is not None:
                     set_cell(row.cells[c], v,
                              align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
-            if len(row.cells) > 7:
-                _set_link_cell(row.cells[7], f"Detail_Host_{i:02d}")
+            if show_warning and len(row.cells) > 7:
+                set_cell(row.cells[7], s["caution"], bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+                shade_cell(row.cells[7], "FFE699")
+                _text_color(row.cells[7], "833C00")
+            if len(row.cells) > link_col:
+                _set_link_cell(row.cells[link_col], f"Detail_Host_{i:02d}")
 
 
 # ---------------------------------------------------------------- 4. VA overview
@@ -1215,7 +1331,7 @@ def _fill_group_stats(doc, hosts, checklist):
 
 
 # ---------------------------------------------------------------- 9. per-host 5.3
-def _fill_per_host_blocks(doc, hosts, checklist, stats):
+def _fill_per_host_blocks(doc, hosts, checklist, stats, show_warning: bool = False):
     """§5.2 / §5.3: 3 khối mẫu. Dùng đúng số host, xoá/thêm khối."""
     if not hosts:
         return
@@ -1253,11 +1369,13 @@ def _fill_per_host_blocks(doc, hosts, checklist, stats):
     # bản đồ host → nhãn phụ lục (A.1, A.2, …, B.1, C.1 …)
     appendix_of = _appendix_of(hosts)
 
-    _fill_one_host_block(doc, proto, hosts[0], checklist, group_names, 1, appendix_of, prefix=prefix)
+    _fill_one_host_block(doc, proto, hosts[0], checklist, group_names, 1,
+                         appendix_of, prefix=prefix, show_warning=show_warning)
     cursor = proto[-1]
     for n, h in enumerate(hosts[1:], 2):
         new_els = clone_block(proto, after=cursor)
-        _fill_one_host_block(doc, new_els, h, checklist, group_names, n, appendix_of, prefix=prefix)
+        _fill_one_host_block(doc, new_els, h, checklist, group_names, n,
+                             appendix_of, prefix=prefix, show_warning=show_warning)
         cursor = new_els[-1]
 
 
@@ -1306,7 +1424,8 @@ def _set_appendix_note(p: Paragraph, apx_label: str) -> None:
     p._p.append(hl)
 
 
-def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_of, prefix: str = "5.2"):
+def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_of,
+                         prefix: str = "5.2", show_warning: bool = False):
     p = Paragraph(els[0], doc)
     _set_para_text(p, f"{prefix}.{seq}. Máy chủ ")
     # Không set size: để cả dòng kế thừa style Normal, tránh lệch cỡ chữ với phần tiêu đề
@@ -1322,32 +1441,45 @@ def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_o
             delete_element(els[1])
 
     tbl = Table(els[2], doc)
+    if show_warning and len(tbl.rows) >= 1 and len(tbl.rows[0].cells) == 5:
+        _insert_table_col(tbl, after_col=3, shrink_col=1, new_w=1177, merge_header_row0=False)
+        set_cell(tbl.rows[0].cells[4], "Cảnh báo", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+
     per = defaultdict(Counter)
     for crit, res in _rollup_host(host, checklist):
         grp = (crit.group or "Khác") if crit else "Khác"
         per[grp][res] += 1
     host_groups = [g for g, _ in _ordered_groups(per, [host], checklist)] or list(group_names)
     rows = ensure_rows(tbl, len(host_groups) + 1, keep=1, template_idx=1)
-    tp = tf = 0
+    tp = tf = tc = 0
     for i, (row, grp) in enumerate(zip(rows, host_groups), 1):
         res = per.get(grp, Counter())
         npass = res.get("PASSED", 0)
         nfail = res.get("FAILED", 0) + res.get("ERROR", 0)
+        ncaut = res.get("CAUTION", 0)
         tp += npass
         tf += nfail
+        tc += ncaut
         total = npass + nfail
-        vals = [i, grp, npass, nfail, f"{npass / total * 100:.1f}%" if total else "—"]
+        rate = f"{npass / total * 100:.1f}%" if total else "—"
+        vals = [i, grp, npass, nfail, ncaut, rate] if show_warning else [i, grp, npass, nfail, rate]
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
         shade_cell(row.cells[2], "92D050")
         shade_cell(row.cells[3], "FBE2D5")
-        shade_cell(row.cells[4], "FBE2D5")
+        if show_warning and len(row.cells) > 5:
+            shade_cell(row.cells[4], "FFE699")
+            _text_color(row.cells[4], "833C00")
+            shade_cell(row.cells[5], "FBE2D5")
+        else:
+            shade_cell(row.cells[4], "FBE2D5")
     if len(rows) > len(host_groups):
         row = rows[len(host_groups)]
         total = tp + tf
-        vals = ["", "Tổng cộng", tp, tf, f"{tp / total * 100:.1f}%" if total else "—"]
+        rate_tot = f"{tp / total * 100:.1f}%" if total else "—"
+        vals = ["", "Tổng cộng", tp, tf, tc, rate_tot] if show_warning else ["", "Tổng cộng", tp, tf, rate_tot]
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v, bold=True,

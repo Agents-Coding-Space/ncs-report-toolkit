@@ -1195,6 +1195,61 @@ def main() -> int:
                     or row_c2.cells[4].text.strip() != "Cùng bật chính sách X":
                 fails.append("DOCX Phụ lục sai hiển thị CAUTION / khuyến nghị gộp 1 đoạn")
 
+            # Kiểm tra show_warning=False (mặc định): 2.1 (6 cột), 2.2 (8 cột), 5.2.x (5 cột)
+            def _tbl_by_hdr(d_obj, *keys):
+                return [t for t in d_obj.tables
+                        if all(k in " ".join(c.text for c in t.rows[0].cells) for k in keys)]
+
+            t21_def = _tbl_by_hdr(mdoc, "Phạm vi tổng hợp")
+            t22_def = _tbl_by_hdr(mdoc, "Thiết bị / Máy chủ")
+            t52_def = _tbl_by_hdr(mdoc, "Nhóm nội dung", "Tỉ lệ Pass")
+            if not t21_def or len(t21_def[0].rows[1].cells) != 6:
+                fails.append("Mặc định (--show-warning tắt) bảng 2.1 phải giữ nguyên 6 cột")
+            if not t22_def or len(t22_def[0].rows[1].cells) != 8:
+                fails.append("Mặc định (--show-warning tắt) bảng 2.2 phải giữ nguyên 8 cột")
+            if len(t52_def) != 2 or any(len(t.rows[0].cells) != 5 for t in t52_def):
+                fails.append("Mặc định (--show-warning tắt) bảng 5.2.x phải giữ nguyên 5 cột")
+
+            # Kiểm tra show_warning=True: 2.1 (7 cột), 2.2 (9 cột), 5.2.x (6 cột) + gridCol/gridSpan
+            warn_docx = out / "multi_warn.docx"
+            report.build({"project": PROJ, "date": "07/12/2026", "hosts": [ha, hb],
+                          "groups": [], "checklist": au_ck, "meta": {}},
+                         warn_docx, ROOT / "Assets" / "SAMPLE.docx", show_warning=True)
+            wdoc = Document(str(warn_docx))
+            t21_w = _tbl_by_hdr(wdoc, "Phạm vi tổng hợp")
+            t22_w = _tbl_by_hdr(wdoc, "Thiết bị / Máy chủ")
+            t52_w = _tbl_by_hdr(wdoc, "Nhóm nội dung", "Tỉ lệ Pass")
+            if not t21_w or len(t21_w[0].rows[1].cells) != 7 \
+                    or len(t21_w[0]._tbl.tblGrid.findall(qn("w:gridCol"))) != 7 \
+                    or t21_w[0].rows[1].cells[6].text.strip() != "Cảnh báo" \
+                    or t21_w[0].rows[2].cells[6].text.strip() != "2":
+                fails.append("show_warning=True bảng 2.1 sai cấu trúc 7 cột hoặc số Cảnh báo != 2")
+            else:
+                gs21 = [int(el.get(qn("w:val"))) for el in t21_w[0].rows[0]._tr.findall(".//" + qn("w:gridSpan"))]
+                if gs21 != [3, 3]:
+                    fails.append(f"show_warning=True bảng 2.1 sai gridSpan (cần [3, 3]): {gs21}")
+
+            if not t22_w or len(t22_w[0].rows[1].cells) != 9 \
+                    or len(t22_w[0]._tbl.tblGrid.findall(qn("w:gridCol"))) != 9 \
+                    or t22_w[0].rows[1].cells[7].text.strip() != "Cảnh báo" \
+                    or t22_w[0].rows[2].cells[7].text.strip() != "0" \
+                    or t22_w[0].rows[3].cells[7].text.strip() != "2" \
+                    or not list(t22_w[0].rows[2].cells[8]._tc.iter(qn("w:hyperlink"))):
+                fails.append("show_warning=True bảng 2.2 sai cấu trúc 9 cột, số Cảnh báo, hoặc mất hyperlink")
+            else:
+                gs22 = [int(el.get(qn("w:val"))) for el in t22_w[0].rows[0]._tr.findall(".//" + qn("w:gridSpan"))]
+                if gs22 != [3, 3]:
+                    fails.append(f"show_warning=True bảng 2.2 sai gridSpan (cần [3, 3]): {gs22}")
+
+            if len(t52_w) != 2 or any(
+                    len(t.rows[0].cells) != 6
+                    or len(t._tbl.tblGrid.findall(qn("w:gridCol"))) != 6
+                    or t.rows[0].cells[4].text.strip() != "Cảnh báo"
+                    for t in t52_w):
+                fails.append("show_warning=True bảng 5.2.x sai cấu trúc 6 cột / tblGrid")
+            elif t52_w[1].rows[-1].cells[4].text.strip() != "2":
+                fails.append(f"show_warning=True bảng 5.2.2 Tổng cộng Cảnh báo sai: {t52_w[1].rows[-1].cells[4].text!r}")
+
         # 11. export_pdf & write_report không nuốt lỗi mù + ExportAsFixedFormat
         import contextlib
         import io
