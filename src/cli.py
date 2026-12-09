@@ -159,15 +159,35 @@ def _has_untracked_ai_files(pp: workspace.ProjectPaths) -> bool:
         if isinstance(st, dict) and st.get("ai_rel")
     }
     ai_files = sanitizer._iter_target_files(pp.ai_dir, include_nessus=True)
-    return any(f.relative_to(pp.ai_dir).as_posix() not in tracked for f in ai_files)
+    for f in ai_files:
+        rel = f.relative_to(pp.ai_dir).as_posix()
+        if rel.startswith("input/") and f.suffix.lower() == ".nessus":
+            continue
+        if rel not in tracked:
+            return True
+    return False
+
+
+def _find_nessus_input_dir(pp: workspace.ProjectPaths) -> Path | None:
+    cand_dirs = [pp.input_dir]
+    if pp.base_name and pp.base_name != pp.name:
+        cand_dirs.append(workspace.ProjectPaths(pp.base_name, pp.root_base).input_dir)
+    for d in cand_dirs:
+        if d.is_dir() and any(
+            p.is_file() and not p.name.startswith("~$") for p in d.rglob("*.nessus")
+        ):
+            return d
+    return None
 
 
 def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
                       force: bool = False, include_nessus: bool = False,
                       workers: int | None = None) -> int:
-    if not pp.work_dir.is_dir() or not any(
+    has_work = pp.work_dir.is_dir() and any(
         p.is_file() and not p.name.startswith((".", "~$")) for p in pp.work_dir.rglob("*")
-    ):
+    )
+    nessus_input_dir = _find_nessus_input_dir(pp) if include_nessus else None
+    if not has_work and nessus_input_dir is None:
         print(f"[ERR] {pp.name}: chưa có dữ liệu trong {pp.work_dir} — chạy `ncs.py parse {pp.name}` trước.")
         return 2
     cfg = workspace.read_project_config(pp)
@@ -175,25 +195,52 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
     master = _find_master_for_mask(pp)
     if master:
         print(f"[INFO] {pp.name}: seed từ Master {master}")
-    res = sanitizer.mask_path(
-        pp.work_dir,
-        out_dir=pp.ai_dir,
-        map_path=pp.secret_map_path,
-        master_path=master,
-        keywords=kws,
-        include_nessus=include_nessus,
-        incremental=not force,
-        force=force,
-        track_state=True,
-        workers=workers,
-        check_leaks=True,
-    )
-    if res.get("skipped_nessus"):
-        print(f"[INFO] Đã loại trừ {res['skipped_nessus']} file .nessus (mặc định; dùng --include-nessus nếu cần).")
-    print(f"[OK] Mask {pp.name}: cập nhật {len(res['files'])} file, "
-          f"giữ nguyên {res.get('skipped_unchanged', 0)} file không đổi ({res['entries']} mục ánh xạ)")
-    print(f"     ai_workspace: {res['out']}")
-    print(f"     SecretMap   : {res['map']}")
+    prev_map_entries = len(sanitizer.SecretMap.load(pp.secret_map_path).forward) if pp.secret_map_path.is_file() else 0
+
+    res_nes: dict | None = None
+    if nessus_input_dir is not None:
+        res_nes = sanitizer.mask_path(
+            nessus_input_dir,
+            out_dir=pp.ai_dir / "input",
+            map_path=pp.secret_map_path,
+            master_path=master,
+            keywords=kws,
+            include_nessus=True,
+            only_exts={".nessus"},
+            incremental=False,
+            force=False,
+            track_state=False,
+            workers=workers,
+            check_leaks=True,
+        )
+        print(f"[OK] Mask input .nessus {pp.name}: {len(res_nes['files'])} file -> {res_nes['out']}")
+
+    res_work: dict | None = None
+    if has_work:
+        work_force = bool(force or (res_nes is not None and res_nes["entries"] > prev_map_entries))
+        res_work = sanitizer.mask_path(
+            pp.work_dir,
+            out_dir=pp.ai_dir,
+            map_path=pp.secret_map_path,
+            master_path=master,
+            keywords=kws,
+            include_nessus=include_nessus,
+            incremental=not work_force,
+            force=work_force,
+            track_state=True,
+            workers=workers,
+            check_leaks=True,
+        )
+        if res_work.get("skipped_nessus"):
+            print(f"[INFO] Đã loại trừ {res_work['skipped_nessus']} file .nessus (mặc định; dùng --include-nessus nếu cần).")
+        print(f"[OK] Mask {pp.name}: cập nhật {len(res_work['files'])} file, "
+              f"giữ nguyên {res_work.get('skipped_unchanged', 0)} file không đổi ({res_work['entries']} mục ánh xạ)")
+        print(f"     ai_workspace: {res_work['out']}")
+        print(f"     SecretMap   : {res_work['map']}")
+    elif res_nes is not None:
+        print(f"     ai_workspace: {pp.ai_dir}")
+        print(f"     SecretMap   : {res_nes['map']}")
+
     if pp.ai_dir.exists():
         need_full_check = bool(force or _has_untracked_ai_files(pp))
         if need_full_check:
@@ -201,8 +248,14 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
             leaks = sanitizer.check_path(pp.ai_dir, pp.secret_map_path, workers=workers)
             checked_files = len(all_ai_files)
         else:
-            leaks = list(res.get("leaks") or [])
-            checked_files = int(res.get("checked_files", len(res["files"])))
+            leaks = []
+            checked_files = 0
+            if res_work is not None:
+                leaks.extend(res_work.get("leaks") or [])
+                checked_files += int(res_work.get("checked_files", len(res_work["files"])))
+            if res_nes is not None:
+                leaks.extend(res_nes.get("leaks") or [])
+                checked_files += int(res_nes.get("checked_files", len(res_nes["files"])))
         if leaks:
             print(f"[FAIL] Phát hiện {len(leaks)} nguy cơ rò rỉ trong ai_workspace/{pp.name}/:")
             for lk in leaks[:15]:
@@ -407,6 +460,9 @@ def cmd_review(args, root: Path) -> int:
 
 def cmd_mask(args, root: Path) -> int:
     avail = workspace.discover_work_projects(root, kind="work")
+    if args.include_nessus:
+        nessus_projs = {name for name, _ in workspace.discover_nessus_projects(root)}
+        avail = sorted(set(avail) | nessus_projs)
     targets = _pick_projects(
         avail, args.project, args.all, "DỰ ÁN CẦN MASK SANG ai_workspace/",
         empty_msg=f"[ERR] Không có dự án nào có dữ liệu work/ trong {root / 'projects'}",

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from docx import Document
@@ -411,6 +412,11 @@ def main() -> int:
             pw = run_ncs(tmp, *cmd_args)
             if pw.returncode != 0:
                 fails.append(f"CLI {' '.join(cmd_args)} thất bại: {_out_of(pw)}")
+
+        # 12. mask --include-nessus gói trọn *.nessus từ input/ sang ai_workspace/<DuAn>/input/
+        test_mask_include_nessus_masks_input_dir(
+            tmp, demo_root, ai_dir, smap_path, ip1_fake, ip2_fake, san_mod, fails,
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -421,6 +427,73 @@ def main() -> int:
         return 1
     print("PASS — ncs.py init → parse --mask → review --mask → unmask (--dry-run & sync) → review --apply → status → report → cis OK")
     return 0
+
+
+def test_mask_include_nessus_masks_input_dir(
+    tmp: Path,
+    demo_root: Path,
+    ai_dir: Path,
+    smap_path: Path,
+    ip1_fake: str,
+    ip2_fake: str,
+    san_mod,
+    fails: list[str],
+) -> None:
+    # A. Sau parse: mask DEMO --include-nessus mask cả input/*.nessus sang ai_workspace/DEMO/input/
+    pm = run_ncs(tmp, "mask", "DEMO", "--include-nessus")
+    ai_in = ai_dir / "input"
+    masked_nes = ai_in / "scan.nessus"
+    if pm.returncode != 0 or not masked_nes.is_file():
+        fails.append(f"mask DEMO --include-nessus không sinh ai_workspace/DEMO/input/scan.nessus: {_out_of(pm)}")
+        return
+    if (ai_in / "project.json").exists() or (ai_in / "Master_DEMO.xlsx").exists():
+        fails.append("ai_workspace/DEMO/input/ chỉ được chứa *.nessus, không được copy project.json hay Master*.xlsx")
+
+    nes_txt = masked_nes.read_text(encoding="utf-8", errors="replace")
+    try:
+        ET.fromstring(nes_txt)
+    except ET.ParseError as exc:
+        fails.append(f"scan.nessus sau mask bị lỗi XML: {exc}")
+
+    if ip1_fake not in nes_txt or ip2_fake not in nes_txt:
+        fails.append(f"scan.nessus sau mask không dùng lại IP giả từ .secret_map.json ({ip1_fake}, {ip2_fake})")
+    for real_tok in ("10.0.0.1", "10.0.0.2", "Tập đoàn Alpha"):
+        if real_tok in nes_txt:
+            fails.append(f"scan.nessus sau mask vẫn lộ dữ liệu thật: {real_tok!r}")
+    leaks_nes = san_mod.check_path(ai_in, smap_path)
+    if leaks_nes:
+        fails.append(f"check_path ai_workspace/DEMO/input/ báo rò rỉ: {leaks_nes}")
+
+    pst_after = run_ncs(tmp, "status", "DEMO")
+    if pst_after.returncode != 0 or "ai_workspace có" in (pst_after.stdout or ""):
+        fails.append(f"status DEMO không được coi input/scan.nessus là file AI chỉnh sửa: {_out_of(pst_after)}")
+
+    # Incremental check khi review --mask sau đó phải giữ 1 file, không quét lại toàn bộ vì input/scan.nessus
+    time.sleep(0.05)
+    pr_inc = run_ncs(tmp, "review", "DEMO", "--include-failed", "--mask")
+    if pr_inc.returncode != 0 or "Kiểm tra chống rò rỉ (1 file): 0 rò rỉ." not in (pr_inc.stdout or ""):
+        fails.append(f"review --mask sau --include-nessus phải chỉ check 1 file incremental: {_out_of(pr_inc)}")
+
+    pu_dry = run_ncs(tmp, "unmask", "DEMO", "--include-nessus", "--dry-run")
+    if pu_dry.returncode != 0 or "scan.nessus" in (pu_dry.stdout or "") or (demo_root / "work" / "input").exists():
+        fails.append(f"unmask DEMO --include-nessus không được đồng bộ input/scan.nessus về work/: {_out_of(pu_dry)}")
+
+    # B. Trước parse: chỉ có projects/PREPARSE/input/scan.nessus vẫn chạy được mask PREPARSE --include-nessus
+    p_pre_init = run_ncs(tmp, "init", "PREPARSE")
+    if p_pre_init.returncode != 0:
+        fails.append(f"init PREPARSE thất bại: {_out_of(p_pre_init)}")
+        return
+    pre_root = tmp / "projects" / "PREPARSE"
+    shutil.copy2(FIX / "fixture_small.nessus", pre_root / "input" / "scan.nessus")
+    p_pre_mask = run_ncs(tmp, "mask", "PREPARSE", "--include-nessus")
+    ai_pre_nes = tmp / "ai_workspace" / "PREPARSE" / "input" / "scan.nessus"
+    smap_pre = pre_root / ".secret_map.json"
+    if p_pre_mask.returncode != 0 or not ai_pre_nes.is_file() or not smap_pre.is_file():
+        fails.append(f"mask PREPARSE --include-nessus trước parse thất bại: {_out_of(p_pre_mask)}")
+        return
+    leaks_pre = san_mod.check_path(tmp / "ai_workspace" / "PREPARSE", smap_pre)
+    if leaks_pre:
+        fails.append(f"PREPARSE --include-nessus còn rò rỉ: {leaks_pre}")
 
 
 if __name__ == "__main__":

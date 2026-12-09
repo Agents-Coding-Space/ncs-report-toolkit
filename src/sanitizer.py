@@ -1183,6 +1183,7 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
               master_path: str | Path | None = None,
               keywords: list[str] | None = None,
               *, include_nessus: bool = False,
+              only_exts: set[str] | None = None,
               incremental: bool = False,
               force: bool = False,
               track_state: bool = False,
@@ -1196,7 +1197,10 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
     base_name = src.stem if src.is_file() else src.name
     mpath = Path(map_path) if map_path else (Path("Masked") / ".maps" / f"{base_name}_secret_map.json")
     files, skipped_nessus = _collect_target_files(src, include_nessus=include_nessus)
-    if not files and (src.is_file() or skipped_nessus > 0):
+    if only_exts is not None:
+        allowed = {e.lower() for e in only_exts}
+        files = [f for f in files if f.suffix.lower() in allowed]
+    if not files and (src.is_file() or skipped_nessus > 0 or only_exts is not None):
         out_root = Path(out_dir) if out_dir else (Path("Masked") if src.is_file() else (Path("Masked") / src.name))
         sm_existing = SecretMap.load(mpath)
         return {"out": str(out_root), "map": str(mpath), "files": [],
@@ -1983,6 +1987,8 @@ def find_modified_ai_files(project_paths, *, include_nessus: bool = False) -> li
     for af in files:
         ai_rel = af.relative_to(ai_dir).as_posix()
         rec = by_ai_rel.get(ai_rel)
+        if rec is None and ai_rel.startswith("input/") and af.suffix.lower() == ".nessus":
+            continue
         if rec is not None:
             wrel, st = rec
             work_f = work_dir / wrel
@@ -2035,6 +2041,8 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
         for af in ai_files:
             ai_rel = af.relative_to(ai_dir).as_posix()
             rec = by_ai_rel.get(ai_rel)
+            if rec is None and ai_rel.startswith("input/") and af.suffix.lower() == ".nessus":
+                continue
             if rec is not None:
                 work_rel, st = rec
                 dst = work_dir / work_rel
