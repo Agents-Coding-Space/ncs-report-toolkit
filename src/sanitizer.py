@@ -976,6 +976,7 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
                 "skipped_unchanged": 0}
 
     sm = SecretMap.load(mpath)
+    prev_entries = len(sm.forward)
     known_ips: set[str] = {k for k, c in sm.categories.items() if c == "ip"}
 
     out_root_dir = Path(out_dir) if out_dir else (Path("Masked") if src.is_file() else (Path("Masked") / src.name))
@@ -1022,6 +1023,10 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         seen_masters.add(key)
         _seed_from_master(sm, mp, known_ips)
 
+    if do_incr and unchanged and len(sm.forward) > prev_entries:
+        to_process = files
+        unchanged = []
+
     for f in to_process:
         if f.name.lower() == "manifest.json":
             _seed_from_manifest(sm, f, known_ips)
@@ -1029,6 +1034,16 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
             _seed_from_nessus(sm, f, known_ips)
 
     _seed_from_host_ip_names(sm, src, to_process, known_ips)
+
+    if do_incr and unchanged and len(sm.forward) > prev_entries:
+        to_process = files
+        unchanged = []
+        for f in to_process:
+            if f.name.lower() == "manifest.json":
+                _seed_from_manifest(sm, f, known_ips)
+            elif f.suffix.lower() == ".nessus":
+                _seed_from_nessus(sm, f, known_ips)
+        _seed_from_host_ip_names(sm, src, to_process, known_ips)
 
     # Phase 2: Discover từ tên file/thư mục + nội dung
     for f in to_process:
@@ -1055,12 +1070,22 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         out_root.mkdir(parents=True, exist_ok=True)
         for f in to_process:
             rel_path = f.relative_to(src)
+            rel_key = rel_path.as_posix()
             dst = out_root / _rewrite_rel_path(rel_path, fn)
+            new_ai_rel = dst.relative_to(out_root).as_posix()
+            old_ai_rel = (sm.files.get(rel_key) or {}).get("ai_rel") or ""
+            if record_state and old_ai_rel and old_ai_rel != new_ai_rel:
+                stale = out_root / old_ai_rel
+                if stale.is_file():
+                    try:
+                        stale.unlink()
+                    except OSError:
+                        pass
             _apply_file_transform(f, dst, fn)
             written.append(str(dst))
             if record_state:
-                sm.files[rel_path.as_posix()] = {
-                    "ai_rel": dst.relative_to(out_root).as_posix(),
+                sm.files[rel_key] = {
+                    "ai_rel": new_ai_rel,
                     "src_sha256": src_hashes.get(f) or _sha256_file(f),
                     "src_mtime_ns": f.stat().st_mtime_ns,
                     "ai_sha256": _sha256_file(dst),

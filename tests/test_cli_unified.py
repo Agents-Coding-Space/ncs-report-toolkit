@@ -259,6 +259,48 @@ def main() -> int:
         for label, proc in (("cis seed", pc1), ("cis map", pc2), ("cis learn", pc3)):
             if proc.returncode != 0:
                 fails.append(f"{label} thất bại: {_out_of(proc)}")
+
+        # 9. Edge case: thêm --keywords mới lúc mask lại (không --force) phải re-mask toàn bộ file cũ
+        extra_note = work_dir / "note_extra.txt"
+        extra_note.write_text("Bí mật cũ chưa đổi hash với từ khoá CoreDemoExtraSecret\n", encoding="utf-8")
+        p_m1 = run_ncs(tmp, "mask", "DEMO")
+        if p_m1.returncode != 0:
+            fails.append(f"mask DEMO trước khi thêm keyword thất bại: {_out_of(p_m1)}")
+        p_m2 = run_ncs(tmp, "mask", "DEMO", "--keywords", "CoreDemoExtraSecret")
+        if p_m2.returncode != 0:
+            fails.append(f"mask DEMO --keywords CoreDemoExtraSecret thất bại: {_out_of(p_m2)}")
+        elif "giữ nguyên 0 file không đổi" not in (p_m2.stdout or ""):
+            fails.append(f"mask thêm keyword mới phải bỏ qua incremental và mask lại toàn bộ: {_out_of(p_m2)}")
+        masked_extra = ai_dir / "note_extra.txt"
+        if not masked_extra.is_file() or "CoreDemoExtraSecret" in masked_extra.read_text(encoding="utf-8"):
+            fails.append("note_extra.txt trong ai_workspace chưa được mask từ khoá mới CoreDemoExtraSecret")
+        smap_kw = json.loads(smap_path.read_text(encoding="utf-8"))
+        if smap_kw["forward"].get("10.0.0.1") != ip1_fake:
+            fails.append("mask thêm keyword mới làm đổi ánh xạ IP giả cũ")
+
+        # 10. Menu tương tác: giữ vòng lặp sau mỗi thao tác và hỏi --mask / --pdf
+        sys.path.insert(0, str(ROOT))
+        from unittest.mock import patch
+        from src import cli as cli_mod
+
+        calls: list[tuple[str, object]] = []
+
+        def _fake_parse(ns, _r):
+            calls.append(("parse", ns.mask))
+            return 0
+
+        def _fake_report(ns, _r, interactive=False):
+            calls.append(("report", ns.pdf, interactive))
+            return 0
+
+        # Thứ tự input: chọn dự án 1 -> chọn 1 (parse) -> y (mask) -> chọn 6 (report) -> y (pdf) -> Enter (về DS) -> Enter (thoát)
+        seq = iter(["1", "1", "y", "6", "y", "", ""])
+        with patch("builtins.input", lambda _p="": next(seq)), \
+                patch.object(cli_mod, "cmd_parse", _fake_parse), \
+                patch.object(cli_mod, "cmd_report", _fake_report):
+            rc_menu = cli_mod._interactive_menu(tmp)
+        if rc_menu != 0 or calls != [("parse", True), ("report", True, True)]:
+            fails.append(f"_interactive_menu vòng lặp / hỏi --mask,--pdf sai: rc={rc_menu}, calls={calls}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

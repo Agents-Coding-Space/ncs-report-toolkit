@@ -659,52 +659,57 @@ def _interactive_menu(root: Path) -> int:
             print("[!] Lựa chọn không hợp lệ.")
             continue
         proj = projects[int(raw) - 1]
-        print(f"\n--- Thao tác cho '{proj}' ---")
-        print("  1. parse   — Đọc .nessus -> Excel VA/Audit/Master")
-        print("  2. review  — Xuất Audit_Review.xlsx")
-        print("  3. apply   — Áp ngược Audit_Review.xlsx -> *_Audit.xlsx")
-        print("  4. mask    — Ẩn danh work/ -> ai_workspace/")
-        print("  5. unmask  — Đồng bộ ai_workspace/ + giải mã tại chỗ work/")
-        print("  6. report  — Xuất Master + Word (.docx)")
-        print("  7. status  — Xem trạng thái chi tiết")
-        act = input("Chọn thao tác (1..7, Enter để quay lại): ").strip()
-        if not act:
-            continue
-        if act == "1":
-            return cmd_parse(argparse.Namespace(
-                project=proj, all=False, dry_run=False, force=False, mask=False,
-                nessus=None, checklist=None, master=None, config=str(pipeline.DEFAULT_CONFIG),
-                assets=None, zones=None, zone_default="", date=None, customer=None,
-                system_name=None, period=None, staff=None,
-            ), root)
-        if act == "2":
-            return cmd_review(argparse.Namespace(
-                project=proj, all=False, include_failed=False, apply=None, mask=False, no_unmask=False,
-            ), root)
-        if act == "3":
-            return cmd_review(argparse.Namespace(
-                project=proj, all=False, include_failed=False, apply="__DEFAULT__", mask=False, no_unmask=False,
-            ), root)
-        if act == "4":
-            return cmd_mask(argparse.Namespace(
-                project=proj, all=False, keywords="", force=False, include_nessus=False,
-            ), root)
-        if act == "5":
-            return cmd_unmask(argparse.Namespace(
-                project=proj, all=False, dry_run=False, from_ai=False, in_place=False, include_nessus=False,
-            ), root)
-        if act == "6":
-            return cmd_report(argparse.Namespace(
-                project=proj, all=False, pdf=False, master_only=False, no_master=False,
-                no_audit_read=False, show_warning=False, no_unmask=False, nessus=None,
-                checklist=None, master=None, template=str(pipeline.DEFAULT_TEMPLATE),
-                config=str(pipeline.DEFAULT_CONFIG), assets=None, zones=None, zone_default="",
-                date=None, customer=None, system_name=None, period=None, staff=None,
-            ), root, interactive=True)
-        if act == "7":
-            cmd_status(argparse.Namespace(project=proj, all=False), root)
-        else:
-            print("[!] Lựa chọn không hợp lệ.")
+        while True:
+            print(f"\n--- Thao tác cho '{proj}' ---")
+            print("  1. parse   — Đọc .nessus -> Excel VA/Audit/Master")
+            print("  2. review  — Xuất Audit_Review.xlsx")
+            print("  3. apply   — Áp ngược Audit_Review.xlsx -> *_Audit.xlsx")
+            print("  4. mask    — Ẩn danh work/ -> ai_workspace/")
+            print("  5. unmask  — Đồng bộ ai_workspace/ + giải mã tại chỗ work/")
+            print("  6. report  — Xuất Master + Word (.docx)")
+            print("  7. status  — Xem trạng thái chi tiết")
+            act = input("Chọn thao tác (1..7, Enter để quay lại): ").strip()
+            if not act:
+                break
+            if act == "1":
+                ask_mask = input("Mask luôn sang ai_workspace/ sau khi parse? [y/N]: ").strip().lower()
+                cmd_parse(argparse.Namespace(
+                    project=proj, all=False, dry_run=False, force=False,
+                    mask=ask_mask in ("y", "yes"),
+                    nessus=None, checklist=None, master=None, config=str(pipeline.DEFAULT_CONFIG),
+                    assets=None, zones=None, zone_default="", date=None, customer=None,
+                    system_name=None, period=None, staff=None,
+                ), root)
+            elif act == "2":
+                cmd_review(argparse.Namespace(
+                    project=proj, all=False, include_failed=False, apply=None, mask=False, no_unmask=False,
+                ), root)
+            elif act == "3":
+                cmd_review(argparse.Namespace(
+                    project=proj, all=False, include_failed=False, apply="__DEFAULT__", mask=False, no_unmask=False,
+                ), root)
+            elif act == "4":
+                cmd_mask(argparse.Namespace(
+                    project=proj, all=False, keywords="", force=False, include_nessus=False,
+                ), root)
+            elif act == "5":
+                cmd_unmask(argparse.Namespace(
+                    project=proj, all=False, dry_run=False, from_ai=False, in_place=False, include_nessus=False,
+                ), root)
+            elif act == "6":
+                ask_pdf = input("Xuất thêm file PDF (--pdf)? [y/N]: ").strip().lower()
+                cmd_report(argparse.Namespace(
+                    project=proj, all=False, pdf=ask_pdf in ("y", "yes"),
+                    master_only=False, no_master=False,
+                    no_audit_read=False, show_warning=False, no_unmask=False, nessus=None,
+                    checklist=None, master=None, template=str(pipeline.DEFAULT_TEMPLATE),
+                    config=str(pipeline.DEFAULT_CONFIG), assets=None, zones=None, zone_default="",
+                    date=None, customer=None, system_name=None, period=None, staff=None,
+                ), root, interactive=True)
+            elif act == "7":
+                cmd_status(argparse.Namespace(project=proj, all=False), root)
+            else:
+                print("[!] Lựa chọn không hợp lệ.")
 
 
 # ---------------------------------------------------------------- parser
