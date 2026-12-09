@@ -150,36 +150,50 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     sub = p.add_subparsers(dest="cmd")
 
-    pm = sub.add_parser("mask", help="Ẩn danh file hoặc thư mục và sinh bảng ánh xạ bí mật.")
+    pm = sub.add_parser("mask", help="Ẩn danh file hoặc thư mục và sinh bảng ánh xạ bí mật (mặc định loại trừ .nessus).")
     pm.add_argument("target", nargs="?", help="File hoặc thư mục nguồn cần ẩn danh.")
     pm.add_argument("--system", help="Tên dự án: tự tìm trong outputs/<TenDuAn> hoặc inputs/<TenDuAn>.")
     pm.add_argument("--out", help="Thư mục/file đích (mặc định Masked/<ten_goc>/).")
     pm.add_argument("--map", help="File JSON ánh xạ (mặc định Masked/.maps/<ten_goc>_secret_map.json).")
     pm.add_argument("--master", help="Đường dẫn Master.xlsx để ưu tiên seed thông tin khách hàng/tài sản.")
     pm.add_argument("--keywords", default="", help="Các từ khoá nhạy cảm phân tách bằng dấu phẩy.")
+    pm.add_argument("--include-nessus", action="store_true",
+                    help="Bao gồm cả file .nessus (mặc định luôn loại trừ file .nessus).")
 
-    pr = sub.add_parser("restore", help="Khôi phục dữ liệu thật từ bản đã mask và bảng ánh xạ.")
+    pr = sub.add_parser("restore", help="Khôi phục dữ liệu thật từ bản đã mask và bảng ánh xạ (mặc định loại trừ .nessus).")
     pr.add_argument("target", help="File hoặc thư mục đã mask.")
     pr.add_argument("--map", required=True, help="File secret_map.json đã sinh lúc mask.")
     pr.add_argument("--out", help="Thư mục/file khôi phục đích (mặc định Restored/<ten_du_an>/).")
+    pr.add_argument("--include-nessus", action="store_true",
+                    help="Bao gồm cả file .nessus (mặc định luôn loại trừ file .nessus).")
 
     pc = sub.add_parser("check", help="Kiểm tra chống rò rỉ trên file/thư mục đã mask.")
     pc.add_argument("target", help="File hoặc thư mục đã mask cần kiểm tra.")
     pc.add_argument("--map", help="File secret_map.json để đối chiếu không còn sót chuỗi thật.")
 
-    pu = sub.add_parser("unmask", help="Giải mã tại chỗ token ẩn danh trong outputs/ hoặc file Excel.")
+    pu = sub.add_parser("unmask", help="Giải mã tại chỗ token ẩn danh trong outputs/ hoặc file Excel (mặc định loại trừ .nessus).")
     pu.add_argument("target", nargs="?", help="File hoặc thư mục cần giải mã (vd outputs/<TenDuAn>).")
     pu.add_argument("--system", help="Tên dự án: ưu tiên tìm outputs/<TenDuAn> và tự dò Masked/.maps/.")
     pu.add_argument("--map", help="File secret_map.json (mặc định tự dò Masked/.maps/<TenDuAn>_secret_map.json).")
     pu.add_argument("--dry-run", action="store_true", help="Chỉ liệt kê token phát hiện được, không sửa file.")
+    pu.add_argument("--include-nessus", action="store_true",
+                    help="Bao gồm cả file .nessus (mặc định luôn loại trừ file .nessus).")
     return p
 
 
 def _run_mask(target: str, out: str | None, map_file: str | None,
-              master: str | None, keywords: str) -> int:
+              master: str | None, keywords: str,
+              include_nessus: bool = False) -> int:
     kws = [k.strip() for k in (keywords or "").split(",") if k.strip()]
     res = sanitizer.mask_path(target, out_dir=out, map_path=map_file,
-                              master_path=master, keywords=kws)
+                              master_path=master, keywords=kws,
+                              include_nessus=include_nessus)
+    if res.get("skipped_nessus"):
+        print(f"[INFO] Đã loại trừ {res['skipped_nessus']} file .nessus "
+              "(mặc định; dùng --include-nessus nếu muốn xử lý).")
+    if not res["files"]:
+        print("[INFO] Không có file nào được ẩn danh.")
+        return 0
     print(f"[OK] Đã ẩn danh {len(res['files'])} file ({res['entries']} mục ánh xạ)")
     print(f"     Bản sạch : {res['out']}")
     print(f"     SecretMap: {res['map']}")
@@ -193,8 +207,13 @@ def _run_mask(target: str, out: str | None, map_file: str | None,
     return 0
 
 
-def _run_restore(target: str, map_file: str, out: str | None) -> int:
-    res = sanitizer.restore_path(target, map_path=map_file, out_dir=out)
+def _run_restore(target: str, map_file: str, out: str | None,
+                 include_nessus: bool = False) -> int:
+    res = sanitizer.restore_path(target, map_path=map_file, out_dir=out,
+                                 include_nessus=include_nessus)
+    if res.get("skipped_nessus"):
+        print(f"[INFO] Đã loại trừ {res['skipped_nessus']} file .nessus "
+              "(mặc định; dùng --include-nessus nếu muốn xử lý).")
     print(f"[OK] Đã khôi phục {len(res['files'])} file → {res['out']}")
     return 0
 
@@ -211,14 +230,19 @@ def _run_check(target: str, map_file: str | None) -> int:
 
 
 def _run_unmask(target: str, map_file: str | None, dry_run: bool = False,
-                root: Path = ROOT) -> int:
+                root: Path = ROOT, include_nessus: bool = False) -> int:
     tpath = Path(target)
     mpath = sanitizer._resolve_map_for_target(tpath, map_file, root)
     if mpath is None:
         print(f"[ERR] Không tìm thấy secret_map.json cho '{target}' — truyền thêm --map.")
         return 2
-    exts = {tpath.suffix.lower()} if tpath.is_file() else {".xlsx"}
-    res = sanitizer.unmask_in_place(tpath, mpath, dry_run=dry_run, extensions=exts)
+    exts = ({tpath.suffix.lower()} if tpath.is_file()
+            else ({".xlsx", ".nessus"} if include_nessus else {".xlsx"}))
+    res = sanitizer.unmask_in_place(tpath, mpath, dry_run=dry_run,
+                                    extensions=exts, include_nessus=include_nessus)
+    if res.get("skipped_nessus"):
+        print(f"[INFO] Đã loại trừ {res['skipped_nessus']} file .nessus "
+              "(mặc định; dùng --include-nessus nếu muốn xử lý).")
     if dry_run:
         print(f"[DRY-RUN] Quét {res['files_scanned']} file (map: {res['map']}):")
         for h in res["hits"]:
@@ -553,9 +577,11 @@ def main(argv: list[str] | None = None) -> int:
                 if found:
                     master = str(found)
                     print(f"[INFO] Tự dò Master: {master}")
-            return _run_mask(target, args.out, args.map, master, args.keywords)
+            return _run_mask(target, args.out, args.map, master, args.keywords,
+                             include_nessus=args.include_nessus)
         if args.cmd == "restore":
-            return _run_restore(args.target, args.map, args.out)
+            return _run_restore(args.target, args.map, args.out,
+                                include_nessus=args.include_nessus)
         if args.cmd == "check":
             return _run_check(args.target, args.map)
         if args.cmd == "unmask":
@@ -570,7 +596,8 @@ def main(argv: list[str] | None = None) -> int:
             if not target:
                 print("[ERR] Cần truyền đường dẫn nguồn hoặc --system <TenDuAn>.")
                 return 2
-            return _run_unmask(target, args.map, dry_run=args.dry_run, root=ROOT)
+            return _run_unmask(target, args.map, dry_run=args.dry_run, root=ROOT,
+                               include_nessus=args.include_nessus)
     except Exception as exc:
         print(f"[ERR] {exc}")
         return 2

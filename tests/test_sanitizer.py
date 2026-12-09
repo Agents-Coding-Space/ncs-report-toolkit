@@ -196,10 +196,22 @@ def main() -> int:
             wb.close()
 
         nes_masked = next((f for f in masked.rglob("*.nessus")), None)
-        if nes_masked is None:
-            fails.append("thiếu file .nessus sau mask")
+        if nes_masked is not None:
+            fails.append(f"mask mặc định phải loại trừ file .nessus nhưng lại thấy: {nes_masked}")
+
+        # Chạy riêng 1 bản mask có --include-nessus để kiểm tra round-trip .nessus khi bật cờ
+        masked_inc = tmp / "masked_inc"
+        smap_inc = tmp / "secret_map_inc.json"
+        restored_inc = tmp / "restored_inc"
+        p_inc = run_cli("mask", str(src), "--out", str(masked_inc), "--map", str(smap_inc),
+                        "--keywords", "Tập đoàn Alpha Việt Nam", "--include-nessus")
+        if p_inc.returncode != 0:
+            fails.append(f"mask --include-nessus rc={p_inc.returncode}\n{p_inc.stdout}")
+        nes_masked_inc = next((f for f in masked_inc.rglob("*.nessus")), None)
+        if nes_masked_inc is None:
+            fails.append("mask --include-nessus thiếu file .nessus sau mask")
         else:
-            ntxt = nes_masked.read_text(encoding="utf-8")
+            ntxt = nes_masked_inc.read_text(encoding="utf-8")
             for keep in ("CVE-2026-100201", "KB5122882",
                          "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
                          "18.6.4.2", "Edge 151.0.4129.86",
@@ -277,9 +289,17 @@ def main() -> int:
             if dr.tables[0].rows[0].cells[1].text.strip() != "Tập đoàn Alpha Việt Nam":
                 fails.append("restore DOCX sai bảng")
 
-        nes_res = restored / "IDP-DB01-10.151.166.40.nessus"
+        # Kiểm tra restore mặc định bỏ qua .nessus, còn --include-nessus mới khôi phục .nessus
+        nes_res_default = restored / "IDP-DB01-10.151.166.40.nessus"
+        if nes_res_default.exists():
+            fails.append(f"restore mặc định không được tạo file .nessus: {nes_res_default}")
+        pr_inc = run_cli("restore", str(masked_inc), "--map", str(smap_inc),
+                         "--out", str(restored_inc), "--include-nessus")
+        if pr_inc.returncode != 0:
+            fails.append(f"restore --include-nessus rc={pr_inc.returncode}\n{pr_inc.stdout}")
+        nes_res = restored_inc / "IDP-DB01-10.151.166.40.nessus"
         if not nes_res.is_file() or nes_res.read_text(encoding="utf-8") != (src / "IDP-DB01-10.151.166.40.nessus").read_text(encoding="utf-8"):
-            fails.append("restore .nessus không khớp nguyên bản gốc")
+            fails.append("restore --include-nessus .nessus không khớp nguyên bản gốc")
 
         txt_res = restored / "notes_10.151.166.40.txt"
         if not txt_res.is_file() or txt_res.read_text(encoding="utf-8") != (src / "notes_10.151.166.40.txt").read_text(encoding="utf-8"):
@@ -523,6 +543,7 @@ def main() -> int:
                 fails.append(f"find_secret_map({q!r}) sai: {got_m!r}, cần {dot_map!r}")
 
         fails.extend(test_ipv6_mask_restore_unmask_check(tmp, san_mod))
+        fails.extend(test_nessus_excluded_by_default(tmp, san_mod))
         fails.extend(test_nessus_extended_seed_and_discover(tmp, san_mod))
         fails.extend(test_restore_default_goes_to_restored_dir(tmp, san_mod))
         fails.extend(test_large_nessus_performance(tmp, san_mod))
@@ -594,6 +615,98 @@ def test_ipv6_mask_restore_unmask_check(tmp: Path, san_mod) -> list[str]:
     return fails
 
 
+def test_nessus_excluded_by_default(tmp: Path, san_mod) -> list[str]:
+    import json as _json
+
+    fails: list[str] = []
+    iso = tmp / "nessus_excl"
+    src_dir = iso / "inputs" / "ProjExcl"
+    src_dir.mkdir(parents=True)
+    raw_nessus = (
+        '<?xml version="1.0" ?>\n<NessusClientData_v2><Report name="R">'
+        '<ReportHost name="10.99.1.10"><HostProperties>'
+        '<tag name="host-ip">10.99.1.10</tag>'
+        '</HostProperties></ReportHost></Report></NessusClientData_v2>\n'
+    )
+    nes_in = src_dir / "scan.nessus"
+    txt_in = src_dir / "note.txt"
+    nes_in.write_text(raw_nessus, encoding="utf-8")
+    txt_in.write_text("Host IP 10.99.1.10\n", encoding="utf-8")
+
+    # 1. Mask mặc định loại trừ .nessus (thư mục & file đơn lẻ, API & CLI)
+    m_dir = iso / "masked_dir"
+    m_map = iso / "excl_map.json"
+    res_m = san_mod.mask_path(src_dir, out_dir=m_dir, map_path=m_map)
+    if res_m.get("skipped_nessus") != 1 or list(m_dir.rglob("*.nessus")):
+        fails.append(f"mask_path(dir) mặc định phải bỏ 1 .nessus: {res_m}")
+    if not (m_dir / "note.txt").is_file():
+        fails.append("mask_path(dir) mặc định phải giữ và mask note.txt")
+
+    m_single = iso / "masked_single_nes"
+    res_single = san_mod.mask_path(nes_in, out_dir=m_single, map_path=m_map)
+    if res_single.get("skipped_nessus") != 1 or res_single["files"] or m_single.exists():
+        fails.append(f"mask_path(.nessus đơn) mặc định không được tạo file: {res_single}")
+
+    p_cli_m = run_cli("mask", str(nes_in), "--out", str(m_single), "--map", str(m_map))
+    if p_cli_m.returncode != 0 or m_single.exists() or "loại trừ 1 file .nessus" not in (p_cli_m.stdout or ""):
+        fails.append(f"CLI mask .nessus mặc định sai: rc={p_cli_m.returncode}\n{p_cli_m.stdout}")
+
+    # 2. Unmask mặc định loại trừ .nessus (kể cả khi truyền extensions=None / text+xlsx hoặc file đơn .nessus)
+    um_dir = iso / "unmask_dir"
+    um_dir.mkdir(parents=True)
+    um_map = iso / "um_map.json"
+    um_map.write_text(_json.dumps({
+        "version": 1,
+        "counters": {"ip": 46, "host": 3},
+        "forward": {"10.1.144.46": "192.0.2.46", "WIN-APP03": "HOST-03"},
+        "reverse": {"192.0.2.46": "10.1.144.46", "HOST-03": "WIN-APP03"},
+        "categories": {"10.1.144.46": "ip", "WIN-APP03": "host"},
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    masked_nes_body = '<NessusClientData_v2><ReportHost name="192.0.2.46">HOST-03</ReportHost></NessusClientData_v2>\n'
+    um_nes = um_dir / "masked.nessus"
+    um_nes.write_text(masked_nes_body, encoding="utf-8")
+
+    hits_default = san_mod.detect_masked_tokens(um_dir, map_path=um_map, extensions=None)
+    if hits_default:
+        fails.append(f"detect_masked_tokens mặc định phải bỏ .nessus: {hits_default}")
+
+    res_u = san_mod.unmask_in_place(um_dir, um_map, extensions={".nessus", ".xlsx"})
+    if res_u.get("skipped_nessus") != 1 or res_u["replacements"] != 0 or um_nes.read_text(encoding="utf-8") != masked_nes_body:
+        fails.append(f"unmask_in_place(dir) mặc định không được sửa .nessus: {res_u}")
+
+    res_u_single = san_mod.unmask_in_place(um_nes, um_map, extensions={".nessus"})
+    if res_u_single.get("skipped_nessus") != 1 or res_u_single["replacements"] != 0 or um_nes.read_text(encoding="utf-8") != masked_nes_body:
+        fails.append(f"unmask_in_place(.nessus đơn) mặc định không được sửa .nessus: {res_u_single}")
+
+    p_cli_u = run_cli("unmask", str(um_nes), "--map", str(um_map))
+    if p_cli_u.returncode != 0 or um_nes.read_text(encoding="utf-8") != masked_nes_body:
+        fails.append(f"CLI unmask .nessus mặc định sai: rc={p_cli_u.returncode}\n{p_cli_u.stdout}")
+
+    # 3. Restore mặc định loại trừ .nessus (thư mục & file đơn lẻ, API & CLI)
+    m_nes_in_dir = m_dir / "leaked_inside.nessus"
+    m_nes_in_dir.write_text(masked_nes_body, encoding="utf-8")
+    r_dir = iso / "restored_dir"
+    res_r = san_mod.restore_path(m_dir, m_map, out_dir=r_dir)
+    if res_r.get("skipped_nessus") != 1 or list(r_dir.rglob("*.nessus")):
+        fails.append(f"restore_path(dir) mặc định phải bỏ .nessus: {res_r}")
+
+    r_single = iso / "restored_single_nes"
+    res_r_single = san_mod.restore_path(um_nes, um_map, out_dir=r_single)
+    if res_r_single.get("skipped_nessus") != 1 or res_r_single["files"] or r_single.exists():
+        fails.append(f"restore_path(.nessus đơn) mặc định không được tạo file: {res_r_single}")
+
+    p_cli_r = run_cli("restore", str(um_nes), "--map", str(um_map), "--out", str(r_single))
+    if p_cli_r.returncode != 0 or r_single.exists() or "loại trừ 1 file .nessus" not in (p_cli_r.stdout or ""):
+        fails.append(f"CLI restore .nessus mặc định sai: rc={p_cli_r.returncode}\n{p_cli_r.stdout}")
+
+    # 4. Bật --include-nessus: CLI unmask sửa được .nessus về dữ liệu thật
+    p_cli_u_inc = run_cli("unmask", str(um_nes), "--map", str(um_map), "--include-nessus")
+    if p_cli_u_inc.returncode != 0 or "10.1.144.46" not in um_nes.read_text(encoding="utf-8") \
+            or "WIN-APP03" not in um_nes.read_text(encoding="utf-8"):
+        fails.append(f"CLI unmask --include-nessus thất bại: rc={p_cli_u_inc.returncode}\n{p_cli_u_inc.stdout}")
+    return fails
+
+
 def test_nessus_extended_seed_and_discover(tmp: Path, san_mod) -> list[str]:
     fails: list[str] = []
     ext_in = tmp / "nessus_ext_in"
@@ -626,7 +739,7 @@ def test_nessus_extended_seed_and_discover(tmp: Path, san_mod) -> list[str]:
 
     masked_dir = tmp / "nessus_ext_masked"
     mpath = tmp / "nessus_ext_map.json"
-    san_mod.mask_path(ext_in, out_dir=masked_dir, map_path=mpath)
+    san_mod.mask_path(ext_in, out_dir=masked_dir, map_path=mpath, include_nessus=True)
 
     masked_file = masked_dir / "ext.nessus"
     try:
@@ -650,7 +763,7 @@ def test_nessus_extended_seed_and_discover(tmp: Path, san_mod) -> list[str]:
         fails.append(f"check_path(ext.nessus) còn rò rỉ: {leaks}")
 
     restored_dir = tmp / "nessus_ext_restored"
-    san_mod.restore_path(masked_dir, mpath, out_dir=restored_dir)
+    san_mod.restore_path(masked_dir, mpath, out_dir=restored_dir, include_nessus=True)
     if (restored_dir / "ext.nessus").read_text(encoding="utf-8") != orig_xml:
         fails.append("restore_path(ext.nessus) không khớp 100% XML gốc")
     return fails
@@ -692,7 +805,7 @@ def test_large_nessus_performance(tmp: Path, san_mod) -> list[str]:
     masked_dir = tmp / "perf_masked"
     mpath = tmp / "perf_map.json"
     t0, c0 = time.perf_counter(), time.process_time()
-    san_mod.mask_path(perf_in, out_dir=masked_dir, map_path=mpath)
+    san_mod.mask_path(perf_in, out_dir=masked_dir, map_path=mpath, include_nessus=True)
     t1 = time.perf_counter()
     leaks = san_mod.check_path(masked_dir, mpath)
     t2, c2 = time.perf_counter(), time.process_time()

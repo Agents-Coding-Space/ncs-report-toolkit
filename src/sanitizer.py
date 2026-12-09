@@ -5,8 +5,9 @@ AI bên ngoài / Agent CLI:
   - Seed từ Master*.xlsx, thẻ .nessus và --keywords.
   - Phát hiện thông minh IPv4, MAC, Email, Domain nội bộ/khách hàng (tránh nhầm
     CVE, KB, CVSS, CPE, mã CIS, số phiên bản phần mềm, domain kỹ thuật chuẩn).
-  - Hỗ trợ: .nessus, .xml, .json, .txt, .log, .md, .csv, .audit, .xlsx, .docx
-    cùng tên tệp / thư mục con.
+  - Hỗ trợ: .xml, .json, .txt, .log, .md, .csv, .audit, .xlsx, .docx
+    cùng tên tệp / thư mục con (mặc định loại trừ .nessus ở mask/unmask/restore;
+    bật `include_nessus=True` nếu cần xử lý .nessus).
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from . import master_input
 
 TEXT_EXTS = {".nessus", ".xml", ".json", ".txt", ".log", ".md", ".csv", ".audit"}
 SKIP_PREFIXES = ("~$",)
+SKIP_EXTS_DEFAULT = frozenset({".nessus"})
 
 PUBLIC_DOMAINS = frozenset({
     "first.org", "nvd.nist.gov", "nist.gov", "cve.mitre.org", "mitre.org",
@@ -665,18 +667,30 @@ def _extract_xlsx_texts(path: Path) -> list[tuple[str, str]]:
     return out
 
 
-def _iter_target_files(target: Path) -> list[Path]:
+def _collect_target_files(target: Path, *, include_nessus: bool = False) -> tuple[list[Path], int]:
     if target.is_file():
-        return [target]
-    files = []
+        if not include_nessus and target.suffix.lower() in SKIP_EXTS_DEFAULT:
+            return [], 1
+        return [target], 0
+    files: list[Path] = []
+    skipped_nessus = 0
     for p in sorted(target.rglob("*")):
         if not p.is_file():
             continue
-        if any(part.startswith(SKIP_PREFIXES) for part in p.relative_to(target).parts):
+        rel_parts = p.relative_to(target).parts
+        if any(part.startswith(SKIP_PREFIXES) for part in rel_parts):
             continue
-        if ".maps" in p.relative_to(target).parts:
+        if ".maps" in rel_parts:
+            continue
+        if not include_nessus and p.suffix.lower() in SKIP_EXTS_DEFAULT:
+            skipped_nessus += 1
             continue
         files.append(p)
+    return files, skipped_nessus
+
+
+def _iter_target_files(target: Path, *, include_nessus: bool = False) -> list[Path]:
+    files, _ = _collect_target_files(target, include_nessus=include_nessus)
     return files
 
 
@@ -924,14 +938,22 @@ def _resolve_out_file(target_file: Path, out_arg: str | Path | None,
 def mask_path(target: str | Path, out_dir: str | Path | None = None,
               map_path: str | Path | None = None,
               master_path: str | Path | None = None,
-              keywords: list[str] | None = None) -> dict:
-    """Ẩn danh tệp hoặc thư mục → bản sạch + secret_map.json."""
+              keywords: list[str] | None = None,
+              *, include_nessus: bool = False) -> dict:
+    """Ẩn danh tệp hoặc thư mục → bản sạch + secret_map.json (mặc định loại trừ .nessus)."""
     src = Path(target)
     if not src.exists():
         raise FileNotFoundError(f"Không tìm thấy nguồn: {src}")
 
     base_name = src.stem if src.is_file() else src.name
     mpath = Path(map_path) if map_path else (Path("Masked") / ".maps" / f"{base_name}_secret_map.json")
+    files, skipped_nessus = _collect_target_files(src, include_nessus=include_nessus)
+    if not files and (src.is_file() or skipped_nessus > 0):
+        out_root = Path(out_dir) if out_dir else (Path("Masked") if src.is_file() else (Path("Masked") / src.name))
+        sm_existing = SecretMap.load(mpath)
+        return {"out": str(out_root), "map": str(mpath), "files": [],
+                "entries": len(sm_existing.forward), "skipped_nessus": skipped_nessus}
+
     sm = SecretMap.load(mpath)
     known_ips: set[str] = {k for k, c in sm.categories.items() if c == "ip"}
 
@@ -942,7 +964,6 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
             if tok:
                 sm.get_or_add(tok, "customer")
 
-    files = _iter_target_files(src)
     seen_masters: set[Path] = set()
     master_cands: list[Path] = [Path(master_path)] if master_path else []
     for f in files:
@@ -996,7 +1017,7 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
 
     sm.save(mpath)
     return {"out": str(out_root), "map": str(mpath), "files": written,
-            "entries": len(sm.forward)}
+            "entries": len(sm.forward), "skipped_nessus": skipped_nessus}
 
 
 def _apply_file_transform(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
@@ -1039,8 +1060,9 @@ def _default_restore_target(src: Path, fn: Callable[[str], str]) -> Path:
 
 
 def restore_path(target: str | Path, map_path: str | Path,
-                 out_dir: str | Path | None = None) -> dict:
-    """Khôi phục bản đã mask về giá trị thật từ secret_map.json."""
+                 out_dir: str | Path | None = None,
+                 *, include_nessus: bool = False) -> dict:
+    """Khôi phục bản đã mask về giá trị thật từ secret_map.json (mặc định loại trừ .nessus)."""
     src = Path(target)
     if not src.exists():
         raise FileNotFoundError(f"Không tìm thấy nguồn đã mask: {src}")
@@ -1054,7 +1076,13 @@ def restore_path(target: str | Path, map_path: str | Path,
     sm = SecretMap.load(mpath)
     ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
     fn = _build_replacer(sm.reverse, ci_fakes)
-    files = _iter_target_files(src)
+    files, skipped_nessus = _collect_target_files(src, include_nessus=include_nessus)
+
+    if not files and (src.is_file() or skipped_nessus > 0):
+        out_root = (Path(out_dir) if out_dir is not None
+                    else _default_restore_target(src, fn))
+        return {"out": str(out_root), "map": str(mpath), "files": [],
+                "entries": len(sm.reverse), "skipped_nessus": skipped_nessus}
 
     written: list[str] = []
     if src.is_file():
@@ -1072,7 +1100,7 @@ def restore_path(target: str | Path, map_path: str | Path,
             written.append(str(dst))
 
     return {"out": str(out_root), "map": str(mpath), "files": written,
-            "entries": len(sm.reverse)}
+            "entries": len(sm.reverse), "skipped_nessus": skipped_nessus}
 
 
 def _scan_text_leaks(text: str, rel_label: str, loc: str,
@@ -1146,7 +1174,7 @@ def check_path(target: str | Path, map_path: str | Path | None = None) -> list[d
             secret_regex = re.compile("|".join(_token_pattern(k) for k in secrets))
 
     leaks: list[dict] = []
-    for f in _iter_target_files(src):
+    for f in _iter_target_files(src, include_nessus=True):
         rel = f.name if src.is_file() else f.relative_to(src).as_posix()
         _scan_text_leaks(rel, rel, "filename", secret_regex, leaks)
         ext = f.suffix.lower()
@@ -1231,13 +1259,16 @@ def _scan_masked_text(text: str, rel_label: str, loc: str,
 
 
 def detect_masked_tokens(target: str | Path, map_path: str | Path | None = None,
-                         *, extensions: set[str] | None = None) -> list[dict]:
+                         *, extensions: set[str] | None = None,
+                         include_nessus: bool = False) -> list[dict]:
     """Phát hiện token ẩn danh (`192.0.2.x`, `HOST-xx`, …) trong `.xlsx` / văn bản."""
     src = Path(target)
     if not src.exists():
         raise FileNotFoundError(f"Không tìm thấy nguồn kiểm tra: {src}")
 
     exts = ({".xlsx"} | TEXT_EXTS) if extensions is None else {e.lower() for e in extensions}
+    if not include_nessus:
+        exts -= SKIP_EXTS_DEFAULT
     map_regex: re.Pattern | None = None
     rev_map: dict[str, str] = {}
     ci_rev: dict[str, str] = {}
@@ -1247,7 +1278,7 @@ def detect_masked_tokens(target: str | Path, map_path: str | Path | None = None,
         rev_map = sm.reverse
 
     hits: list[dict] = []
-    for f in _iter_target_files(src):
+    for f in _iter_target_files(src, include_nessus=include_nessus):
         if f.suffix.lower() not in exts:
             continue
         rel = f.name if src.is_file() else f.relative_to(src).as_posix()
@@ -1268,7 +1299,8 @@ def detect_masked_tokens(target: str | Path, map_path: str | Path | None = None,
 
 def unmask_in_place(target: str | Path, map_path: str | Path,
                     *, dry_run: bool = False,
-                    extensions: set[str] | None = None) -> dict:
+                    extensions: set[str] | None = None,
+                    include_nessus: bool = False) -> dict:
     """Giải mã tại chỗ token ẩn danh khớp `secret_map.json` bằng ghi đè nguyên tử (`os.replace`)."""
     src = Path(target)
     if not src.exists():
@@ -1278,11 +1310,14 @@ def unmask_in_place(target: str | Path, map_path: str | Path,
         raise FileNotFoundError(f"Không tìm thấy bảng ánh xạ: {mpath}")
 
     exts = {".xlsx"} if extensions is None else {e.lower() for e in extensions}
+    if not include_nessus:
+        exts -= SKIP_EXTS_DEFAULT
     sm = SecretMap.load(mpath)
     ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
     fn = _build_replacer(sm.reverse, ci_fakes)
 
-    candidates = [f for f in _iter_target_files(src) if f.suffix.lower() in exts]
+    raw_files, skipped_nessus = _collect_target_files(src, include_nessus=include_nessus)
+    candidates = [f for f in raw_files if f.suffix.lower() in exts]
     files_changed: list[str] = []
     hits: list[dict] = []
     unresolved: list[dict] = []
@@ -1291,7 +1326,8 @@ def unmask_in_place(target: str | Path, map_path: str | Path,
 
     for f in candidates:
         rel = f.name if src.is_file() else f.relative_to(src).as_posix()
-        found = detect_masked_tokens(f, map_path=mpath, extensions={f.suffix.lower()})
+        found = detect_masked_tokens(f, map_path=mpath, extensions={f.suffix.lower()},
+                                     include_nessus=include_nessus)
         for rec in found:
             rec["file"] = rel
         resolved = [rec for rec in found if rec.get("real") is not None]
@@ -1331,6 +1367,7 @@ def unmask_in_place(target: str | Path, map_path: str | Path,
         "unresolved": unresolved,
         "locked": locked,
         "map": str(mpath),
+        "skipped_nessus": skipped_nessus,
     }
 
 

@@ -172,9 +172,9 @@ Chạy không tham số (`python sanitize.py`) để mở menu tương tác tự
 
 | Lệnh con / Flag | Mặc định | Giải thích |
 | --- | --- | --- |
-| `mask [target]` | — | Ẩn danh file/thư mục nguồn sang bản sạch và sinh `secret_map.json` |
-| `unmask [target]` | — | Giải mã tại chỗ các token giả khớp `secret_map.json` ngay trên Excel trong `outputs/` |
-| `restore <target>` | — | Khôi phục toàn bộ file/thư mục từ bản đã mask sang `Restored/` (kèm `--map`) |
+| `mask [target]` | — | Ẩn danh file/thư mục nguồn sang bản sạch và sinh `secret_map.json` *(mặc định loại trừ `.nessus`)* |
+| `unmask [target]` | — | Giải mã tại chỗ các token giả khớp `secret_map.json` ngay trên Excel trong `outputs/` *(mặc định loại trừ `.nessus`)* |
+| `restore <target>` | — | Khôi phục toàn bộ file/thư mục từ bản đã mask sang `Restored/` (kèm `--map`; *mặc định loại trừ `.nessus`*) |
 | `check <target>` | — | Quét chống rò rỉ dữ liệu thật (IP nội bộ, MAC, email, tên khách hàng theo `--map`) |
 | `--system NAME` | `None` | Dùng với `mask` / `unmask`: tự chọn `outputs/<NAME>` (ưu tiên) hoặc `inputs/<NAME>` |
 | `--out PATH` | `Masked/<ten>` *(mask)* / `Restored/<ten>` *(restore)* | File/thư mục đích khi `mask` hoặc `restore` |
@@ -182,6 +182,7 @@ Chạy không tham số (`python sanitize.py`) để mở menu tương tác tự
 | `--master XLSX` | Tự dò 3 tầng | Dùng với `mask`: seed trước tên khách hàng, hợp đồng, nhân sự, tài sản từ Master |
 | `--keywords TEXT` | `""` | Dùng với `mask`: các từ khoá nhạy cảm cần ẩn danh bổ sung, phân tách bằng dấu phẩy |
 | `--dry-run` | `False` | Dùng với `unmask`: chỉ liệt kê các token giả phát hiện được (`fake -> real`), không ghi đè file |
+| `--include-nessus` | `False` | Dùng với `mask` / `unmask` / `restore`: xử lý cả file `.nessus` *(mặc định luôn loại trừ)* |
 
 ### 5. `map_cis_checklist.py` — Map Checklist sang bộ CIS đa phiên bản
 
