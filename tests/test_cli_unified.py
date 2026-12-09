@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -231,10 +232,13 @@ def main() -> int:
 
         rep_docx = demo_root / "report" / "DEMO_Report.docx"
         rep_master = demo_root / "report" / "DEMO_Master.xlsx"
+        rep_pdf = demo_root / "report" / "DEMO_Report.pdf"
         if not rep_docx.is_file() or rep_docx.stat().st_size < 1000:
             fails.append("report không sinh DEMO_Report.docx trong projects/DEMO/report/")
-        if not rep_master.is_file():
-            fails.append("report không sinh DEMO_Master.xlsx trong projects/DEMO/report/")
+        if rep_master.exists():
+            fails.append("report mặc định không được sinh bản DEMO_Master.xlsx thứ hai trong report/")
+        if rep_pdf.exists():
+            fails.append("report mặc định không được sinh DEMO_Report.pdf khi không truyền --pdf")
         if rep_docx.is_file():
             doc = Document(str(rep_docx))
             txt_blob = "\n".join(
@@ -296,14 +300,14 @@ def main() -> int:
             calls.append(("report", ns.pdf, interactive))
             return 0
 
-        # Thứ tự input: chọn dự án 1 -> chọn 1 (parse) -> y (mask) -> chọn 6 (report) -> y (pdf) -> Enter (về DS) -> Enter (thoát)
-        seq = iter(["1", "1", "y", "6", "y", "", ""])
+        # Thứ tự input: chọn dự án 1 -> chọn 1 (parse) -> y (mask) -> chọn 6 (report, không hỏi --pdf) -> Enter (về DS) -> Enter (thoát)
+        seq = iter(["1", "1", "y", "6", "", ""])
         with patch("builtins.input", lambda _p="": next(seq)), \
                 patch.object(cli_mod, "cmd_parse", _fake_parse), \
                 patch.object(cli_mod, "cmd_report", _fake_report):
             rc_menu = cli_mod._interactive_menu(tmp)
-        if rc_menu != 0 or calls != [("parse", True), ("report", True, True)]:
-            fails.append(f"_interactive_menu vòng lặp / hỏi --mask,--pdf sai: rc={rc_menu}, calls={calls}")
+        if rc_menu != 0 or calls != [("parse", True), ("report", False, True)]:
+            fails.append(f"_interactive_menu vòng lặp / hỏi --mask / tắt --pdf sai: rc={rc_menu}, calls={calls}")
 
         # 11. Tính tất định (workers=1 vs workers=2) + in-memory leak detection + --workers CLI
         from openpyxl import Workbook
@@ -417,6 +421,9 @@ def main() -> int:
         test_mask_include_nessus_masks_input_dir(
             tmp, demo_root, ai_dir, smap_path, ip1_fake, ip2_fake, san_mod, fails,
         )
+
+        # 13. Bảo toàn Master, Numbers-Only --update-master, tô vàng thiết bị FFFFEB9C, bộ cờ --*-only
+        test_master_safe_update_highlight_and_only_flags(san_mod, fails)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -494,6 +501,243 @@ def test_mask_include_nessus_masks_input_dir(
     leaks_pre = san_mod.check_path(tmp / "ai_workspace" / "PREPARSE", smap_pre)
     if leaks_pre:
         fails.append(f"PREPARSE --include-nessus còn rò rỉ: {leaks_pre}")
+
+
+def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) -> None:
+    ws = Path(tempfile.mkdtemp(prefix="ncs_v2_master_"))
+    try:
+        if run_ncs(ws, "init", "SAFE").returncode != 0:
+            fails.append("init SAFE thất bại")
+            return
+        s_root = ws / "projects" / "SAFE"
+        shutil.copy2(FIX / "fixture_small.nessus", s_root / "input" / "scan.nessus")
+
+        # Master có 5 thiết bị nhưng .nessus chỉ quét 2 host (10.0.0.1, 10.0.0.2)
+        ms_in = s_root / "input" / "Master_SAFE.xlsx"
+        _prepare_master(ms_in)
+        wbm = load_workbook(ms_in)
+        ws2 = wbm["2. Danh mục tài sản"]
+        extra_assets = [
+            (9, "10.0.0.101", "SRV-DB03", "LAN"),
+            (10, "10.0.0.102", "SRV-APP04", "DMZ"),
+            (11, "10.0.0.103", "SRV-BAK05", "LAN"),
+        ]
+        for r_idx, ip_v, hn_v, vlan_v in extra_assets:
+            ws2.cell(r_idx, 1, r_idx - 6)
+            ws2.cell(r_idx, 2, hn_v)
+            ws2.cell(r_idx, 3, ip_v)
+            ws2.cell(r_idx, 11, vlan_v)
+        wbm.save(ms_in)
+        wbm.close()
+
+        # A. parse -> kiểm tra tô vàng đúng 2 dòng thuộc phạm vi báo cáo
+        if run_ncs(ws, "parse", "SAFE").returncode != 0:
+            fails.append("parse SAFE thất bại")
+            return
+        work_master = s_root / "work" / "xlsx" / "SAFE_Master.xlsx"
+        if not work_master.is_file():
+            fails.append("parse SAFE không sinh work/xlsx/SAFE_Master.xlsx")
+            return
+
+        def _check_asset_highlight(mpath: Path, tag: str) -> None:
+            wb_chk = load_workbook(mpath)
+            ws_a = wb_chk["2. Danh mục tài sản"]
+            for r_chk in (7, 8):
+                for c_chk in range(1, 17):
+                    rgb = str(ws_a.cell(r_chk, c_chk).fill.fgColor.rgb or "").upper()
+                    if not rgb.endswith("FFEB9C"):
+                        fails.append(f"{tag}: dòng {r_chk} cột {c_chk} phải tô FFFFEB9C, có {rgb}")
+                        break
+            for r_chk in (9, 10, 11):
+                for c_chk in range(1, 17):
+                    rgb = str(ws_a.cell(r_chk, c_chk).fill.fgColor.rgb or "").upper()
+                    if rgb.endswith("FFEB9C"):
+                        fails.append(f"{tag}: dòng ngoài phạm vi {r_chk} cột {c_chk} không được tô FFFFEB9C")
+                        break
+            for r_chk, ip_v, hn_v, vlan_v in extra_assets:
+                if (str(ws_a.cell(r_chk, 2).value or "").strip() != hn_v
+                        or str(ws_a.cell(r_chk, 3).value or "").strip() != ip_v):
+                    fails.append(f"{tag}: mất giá trị gốc dòng {r_chk}")
+            wb_chk.close()
+
+        _check_asset_highlight(work_master, "after parse")
+
+        # B. Điền tay Master + thêm sheet tùy biến + cột phụ VA_Grouped -> chạy report mặc định
+        wb_ed = load_workbook(work_master)
+        ws1 = wb_ed["1. Thông tin khách hàng"]
+        for rr in range(4, ws1.max_row + 1):
+            if str(ws1.cell(rr, 1).value or "").strip().lower() == "tên khách hàng":
+                ws1.cell(rr, 2, "Ngân hàng An Toàn Test")
+                break
+        ws_custom = wb_ed.create_sheet("Ghi chú khách hàng")
+        ws_custom["A1"] = "Không được mất sheet này"
+
+        ws_vg = wb_ed["VA_Grouped"]
+        vg_hdr = {str(ws_vg.cell(1, c).value or "").strip(): c for c in range(1, ws_vg.max_column + 1)}
+        extra_col = ws_vg.max_column + 1
+        ws_vg.cell(1, extra_col, "Ghi chú nội bộ")
+        edited_code = str(ws_vg.cell(2, vg_hdr["Mã nhóm"]).value or "").strip()
+        ws_vg.cell(2, vg_hdr["Nguyên nhân gốc"], "Nguyên nhân gốc đã biên tập tay")
+        ws_vg.cell(2, vg_hdr["Mô tả"], "Mô tả tiếng Việt đã biên tập tay.")
+        ws_vg.cell(2, vg_hdr["Ảnh hưởng"], "Ảnh hưởng đã biên tập tay.")
+        ws_vg.cell(2, vg_hdr["Khuyến nghị khắc phục"], "Khuyến nghị khắc phục đã biên tập tay.")
+        ws_vg.cell(2, extra_col, "Note riêng của auditor")
+        wb_ed.save(work_master)
+        wb_ed.close()
+
+        master_sha_before = hashlib.sha256(work_master.read_bytes()).hexdigest()
+        pr_def = run_ncs(ws, "report", "SAFE")
+        if pr_def.returncode != 0:
+            fails.append(f"report SAFE mặc định thất bại: {_out_of(pr_def)}")
+            return
+        master_sha_after = hashlib.sha256(work_master.read_bytes()).hexdigest()
+        if master_sha_after != master_sha_before:
+            fails.append("report mặc định đã sửa/ghi đè work/xlsx/SAFE_Master.xlsx!")
+        safe_docx = s_root / "report" / "SAFE_Report.docx"
+        if not safe_docx.is_file():
+            fails.append("report SAFE mặc định không sinh SAFE_Report.docx")
+        if (s_root / "report" / "SAFE_Report.pdf").exists() or (s_root / "report" / "SAFE_Master.xlsx").exists():
+            fails.append("report SAFE mặc định không được sinh PDF hay Master bản thứ hai trong report/")
+        if safe_docx.is_file():
+            doc_s = Document(str(safe_docx))
+            txt_s = "\n".join(
+                [p.text or "" for p in doc_s.paragraphs]
+                + [c.text or "" for t in doc_s.tables for r in t.rows for c in r.cells]
+            )
+            for must in (
+                "Ngân hàng An Toàn Test",
+                "Nguyên nhân gốc đã biên tập tay",
+                "Mô tả tiếng Việt đã biên tập tay.",
+                "Ảnh hưởng đã biên tập tay.",
+                "Khuyến nghị khắc phục đã biên tập tay.",
+            ):
+                if must not in txt_s:
+                    fails.append(f"SAFE_Report.docx thiếu nội dung từ work/xlsx/SAFE_Master.xlsx: {must!r}")
+
+        # C. Sửa *_VA.xlsx & *_Audit.xlsx -> chạy report --update-master --master-only (Numbers-Only)
+        au_f = next((s_root / "work").rglob("*10.0.0.2*_Audit.xlsx"))
+        wb_au = load_workbook(au_f)
+        ws_au = wb_au["Checklist"]
+        au_hdr = {str(ws_au.cell(6, c).value or "").strip(): c for c in range(1, ws_au.max_column + 1)}
+        c_res_au = au_hdr["Kết quả"]
+        for rr in range(7, ws_au.max_row + 1):
+            cur_res = str(ws_au.cell(rr, c_res_au).value or "").strip()
+            if cur_res == "Không đạt":
+                ws_au.cell(rr, c_res_au, "Đạt")
+                break
+        wb_au.save(au_f)
+        wb_au.close()
+
+        va_f = next((s_root / "work").rglob("*10.0.0.1*_VA.xlsx"))
+        wb_va = load_workbook(va_f)
+        ws_vdet = wb_va["Chi tiết lỗ hổng"]
+        vhdr_det = {str(ws_vdet.cell(6, c).value or "").strip(): c for c in range(1, ws_vdet.max_column + 1)}
+        for rr in range(7, ws_vdet.max_row + 1):
+            if str(ws_vdet.cell(rr, vhdr_det["Mã nhóm"]).value or "").strip() == edited_code:
+                ws_vdet.cell(rr, vhdr_det["AV"], "L")
+                ws_vdet.cell(rr, vhdr_det["C"], "H")
+                ws_vdet.cell(rr, vhdr_det["I"], "H")
+                ws_vdet.cell(rr, vhdr_det["A"], "H")
+        wb_va.save(va_f)
+        wb_va.close()
+
+        docx_mtime_before = safe_docx.stat().st_mtime_ns
+        time.sleep(0.05)
+        pu_m = run_ncs(ws, "report", "SAFE", "--update-master", "--master-only")
+        if pu_m.returncode != 0:
+            fails.append(f"report SAFE --update-master --master-only thất bại: {_out_of(pu_m)}")
+            return
+        if safe_docx.stat().st_mtime_ns != docx_mtime_before:
+            fails.append("--master-only không được tạo lại SAFE_Report.docx")
+        if not list((s_root / "work" / "xlsx").glob("SAFE_Master_backup_*.xlsx")):
+            fails.append("--update-master phải tạo backup SAFE_Master_backup_*.xlsx")
+        _check_asset_highlight(work_master, "after --update-master")
+
+        wb_after = load_workbook(work_master, data_only=True)
+        if "Ghi chú khách hàng" not in wb_after.sheetnames or wb_after["Ghi chú khách hàng"]["A1"].value != "Không được mất sheet này":
+            fails.append("--update-master làm mất sheet custom 'Ghi chú khách hàng'")
+        ws1_a = wb_after["1. Thông tin khách hàng"]
+        cust_a = next((ws1_a.cell(rr, 2).value for rr in range(4, ws1_a.max_row + 1)
+                       if str(ws1_a.cell(rr, 1).value or "").strip().lower() == "tên khách hàng"), None)
+        if cust_a != "Ngân hàng An Toàn Test":
+            fails.append(f"--update-master làm đổi Tên khách hàng: {cust_a!r}")
+        ws_vg_a = wb_after["VA_Grouped"]
+        vg_hdr_a = {str(ws_vg_a.cell(1, c).value or "").strip(): c for c in range(1, ws_vg_a.max_column + 1)}
+        if (ws_vg_a.cell(2, vg_hdr_a["Nguyên nhân gốc"]).value != "Nguyên nhân gốc đã biên tập tay"
+                or ws_vg_a.cell(2, vg_hdr_a["Mô tả"]).value != "Mô tả tiếng Việt đã biên tập tay."
+                or ws_vg_a.cell(2, vg_hdr_a["Ảnh hưởng"]).value != "Ảnh hưởng đã biên tập tay."
+                or ws_vg_a.cell(2, vg_hdr_a["Khuyến nghị khắc phục"]).value != "Khuyến nghị khắc phục đã biên tập tay."
+                or ws_vg_a.cell(2, vg_hdr_a["Ghi chú nội bộ"]).value != "Note riêng của auditor"):
+            fails.append("--update-master đã ghi đè cột biên tập tay hoặc cột phụ trong VA_Grouped")
+        new_cvss = ws_vg_a.cell(2, vg_hdr_a["CVSS cao nhất"]).value
+        if float(new_cvss) != 8.4:
+            fails.append(f"--update-master chưa cập nhật CVSS cao nhất mới (kỳ vọng 8.4, nhận {new_cvss!r})")
+        ws_aud_a = wb_after["Audit"]
+        pass_10_2 = next((ws_aud_a.cell(rr, 7).value for rr in range(3, ws_aud_a.max_row + 1)
+                          if str(ws_aud_a.cell(rr, 3).value or "").strip() == "10.0.0.2"), None)
+        if not pass_10_2 or int(pass_10_2) < 1:
+            fails.append(f"--update-master chưa cập nhật Audit Pass cho 10.0.0.2: {pass_10_2!r}")
+        wb_after.close()
+
+        # D. Bộ cờ --*-only cho parse / mask / report
+        va_f_mtime = va_f.stat().st_mtime_ns
+        au_f_mtime = au_f.stat().st_mtime_ns
+        ms_f_mtime = work_master.stat().st_mtime_ns
+        time.sleep(0.05)
+        if run_ncs(ws, "parse", "SAFE", "--va-only").returncode != 0:
+            fails.append("parse SAFE --va-only thất bại")
+        if (ws / "projects" / "SAFE_v2").exists():
+            fails.append("parse --va-only không được tạo SAFE_v2")
+        if va_f.stat().st_mtime_ns == va_f_mtime or au_f.stat().st_mtime_ns != au_f_mtime or work_master.stat().st_mtime_ns != ms_f_mtime:
+            fails.append("parse --va-only không được đụng *_Audit.xlsx hay *_Master.xlsx")
+
+        va_f_mtime = va_f.stat().st_mtime_ns
+        time.sleep(0.05)
+        if run_ncs(ws, "parse", "SAFE", "--audit-only").returncode != 0:
+            fails.append("parse SAFE --audit-only thất bại")
+        if au_f.stat().st_mtime_ns == au_f_mtime or va_f.stat().st_mtime_ns != va_f_mtime or work_master.stat().st_mtime_ns != ms_f_mtime:
+            fails.append("parse --audit-only không được đụng *_VA.xlsx hay *_Master.xlsx")
+
+        au_f_mtime = au_f.stat().st_mtime_ns
+        time.sleep(0.05)
+        if run_ncs(ws, "parse", "SAFE", "--master-only").returncode != 0:
+            fails.append("parse SAFE --master-only thất bại")
+        if work_master.stat().st_mtime_ns == ms_f_mtime or va_f.stat().st_mtime_ns != va_f_mtime or au_f.stat().st_mtime_ns != au_f_mtime:
+            fails.append("parse --master-only không được đụng *_VA.xlsx hay *_Audit.xlsx")
+
+        # mask --*-only
+        if run_ncs(ws, "review", "SAFE").returncode != 0:
+            fails.append("review SAFE thất bại")
+        if run_ncs(ws, "mask", "SAFE", "--master-only").returncode != 0:
+            fails.append("mask SAFE --master-only thất bại")
+        ai_safe = ws / "ai_workspace" / "SAFE"
+        if not list((ai_safe / "xlsx").glob("*_Master.xlsx")) or list(ai_safe.rglob("*_VA.xlsx")) or list(ai_safe.glob("*_Audit_Review.xlsx")):
+            fails.append("mask SAFE --master-only chỉ được sinh *_Master.xlsx trong ai_workspace/SAFE/")
+        if run_ncs(ws, "mask", "SAFE", "--review-only").returncode != 0:
+            fails.append("mask SAFE --review-only thất bại")
+        if not list(ai_safe.glob("*_Audit_Review.xlsx")) or list(ai_safe.rglob("*_VA.xlsx")):
+            fails.append("mask SAFE --review-only chỉ được thêm *_Audit_Review.xlsx")
+        if run_ncs(ws, "mask", "SAFE", "--va-only").returncode != 0 or not list(ai_safe.rglob("*_VA.xlsx")):
+            fails.append("mask SAFE --va-only thất bại")
+        if run_ncs(ws, "mask", "SAFE", "--audit-only").returncode != 0 or not list(ai_safe.rglob("*_Audit.xlsx")):
+            fails.append("mask SAFE --audit-only thất bại")
+        leaks_safe = san_mod.check_path(ai_safe, s_root / ".secret_map.json")
+        if leaks_safe:
+            fails.append(f"ai_workspace/SAFE sau các lần mask --*-only còn rò rỉ: {leaks_safe[:5]}")
+
+        # report --docx-only & --pdf-only
+        ms_before_dx = work_master.stat().st_mtime_ns
+        time.sleep(0.05)
+        pr_dx = run_ncs(ws, "report", "SAFE", "--docx-only")
+        if pr_dx.returncode != 0 or work_master.stat().st_mtime_ns != ms_before_dx or (s_root / "report" / "SAFE_Report.pdf").exists():
+            fails.append(f"report --docx-only sai: {_out_of(pr_dx)}")
+
+        if run_ncs(ws, "init", "NO_DOCX").returncode == 0:
+            p_pdf_miss = run_ncs(ws, "report", "NO_DOCX", "--pdf-only")
+            if p_pdf_miss.returncode == 0:
+                fails.append("report --pdf-only khi thiếu _Report.docx phải trả về exit code != 0")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
 
 
 if __name__ == "__main__":

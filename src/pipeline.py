@@ -44,6 +44,7 @@ class Options:
     verbose: bool = True
     show_warning: bool = False
     explicit_master: bool = False
+    fallback_meta: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -309,7 +310,8 @@ def update_manifest(system_dir: Path | str, stages: list[str] | None = None,
 
 
 def write_manifest(ctx: dict, out_dir: Path, nessus_paths: list[Path],
-                   outputs: dict, opts: Options) -> Path:
+                   outputs: dict, opts: Options,
+                   *, preserve_va_vi: bool = False) -> Path:
     """Manifest sau Bước 1 — đủ để Bước 2 chạy lại mà không cần nhập tham số."""
     by_ip = {h.ip: h for h in ctx.get("hosts") or []}
     hosts = []
@@ -322,11 +324,12 @@ def write_manifest(ctx: dict, out_dir: Path, nessus_paths: list[Path],
             "va": rel_path(rec.get("va", "")),
             "audit": rel_path(rec.get("audit", "")),
         })
+    va_vi = bool(read_manifest(out_dir).get("va_groups_vi", False)) if preserve_va_vi else False
     return update_manifest(
         out_dir, stages=["parse"], project=ctx.get("project") or out_dir.name,
         nessus_paths=[rel_path(p) for p in nessus_paths],
         checklist=rel_path(opts.checklist), master=rel_path(opts.master),
-        config=rel_path(opts.config_path), hosts=hosts, va_groups_vi=False)
+        config=rel_path(opts.config_path), hosts=hosts, va_groups_vi=va_vi)
 
 
 def next_output_dir(base: Path, name: str) -> Path:
@@ -451,12 +454,13 @@ def period_of(info: dict) -> str:
 
 
 def meta_from(opts: Options, info: dict, has_nessus: bool = False) -> dict:
-    """CLI ghi đè Master; Master ghi đè mặc định."""
+    """CLI ghi đè Master; Master ghi đè project.json / mặc định."""
+    fb = getattr(opts, "fallback_meta", None) or {}
     return {
-        "customer": opts.customer or info.get("customer", ""),
-        "system": opts.system or info.get("system", ""),
-        "staff": opts.staff or info.get("staff", ""),
-        "period": opts.period or period_of(info),
+        "customer": opts.customer or info.get("customer", "") or fb.get("customer", ""),
+        "system": opts.system or info.get("system", "") or fb.get("system", ""),
+        "staff": opts.staff or info.get("staff", "") or fb.get("staff", ""),
+        "period": opts.period or period_of(info) or fb.get("period", ""),
         "contract_no": info.get("contract_no", ""),
         "contract_date": info.get("contract_date", ""),
         "contract": info.get("contract", "") or info.get("basis", ""),
@@ -705,44 +709,54 @@ def print_qa(ctx: dict, opts: Options) -> int:
 
 
 # ---------------------------------------------------------------- xuất file
-def write_workbooks(ctx: dict, out_dir: Path, opts: Options) -> dict:
+def write_workbooks(ctx: dict, out_dir: Path, opts: Options, *, only: str | None = None) -> dict:
     """Ghi VA/Audit theo TỪNG MÁY + Master tổng hợp ở gốc thư mục.
 
-    outputs/<TenHeThong>/
-      <Hostname>-<IP>/<Hostname>-<IP>_VA.xlsx
-      <Hostname>-<IP>/<Hostname>-<IP>_Audit.xlsx
-      <TenHeThong>_Master.xlsx
+    `only` hỗ trợ: `None` (full), `"va"`, `"audit"`, `"master"`.
     """
+    if only not in (None, "va", "audit", "master"):
+        raise ValueError(f"Chế độ only không hợp lệ: {only!r}")
     project = ctx["project"]
     hosts = ctx["hosts"]
     groups = ctx["groups"]
     rows = ctx["rows"]
     outputs: dict = {"hosts": []}
 
-    print(f"[1/3] Xuất VA + Audit theo từng máy ({len(hosts)}) …")
+    do_va = only in (None, "va")
+    do_audit = only in (None, "audit")
+    do_master = only in (None, "master")
+
+    if do_va or do_audit:
+        tag = "VA" if (do_va and not do_audit) else ("Audit" if (do_audit and not do_va) else "VA + Audit")
+        print(f"[1/3] Xuất {tag} theo từng máy ({len(hosts)}) …")
     for h in hosts:
         h_rows = [r for r in rows if r.get("host") is h]
         h_groups = grouping.project_groups(groups, h_rows)
         sub = ctx.copy()
         sub.update({"hosts": [h], "rows": h_rows, "groups": h_groups})
         folder = out_dir / naming.host_dir(h)
-        folder.mkdir(parents=True, exist_ok=True)
-        va = build_va.build(sub, folder / naming.host_file(h, "VA.xlsx"))
-        au = build_audit.build(sub, folder / naming.host_file(h, "Audit.xlsx"))
+        if do_va or do_audit:
+            folder.mkdir(parents=True, exist_ok=True)
+        va_target = folder / naming.host_file(h, "VA.xlsx")
+        au_target = folder / naming.host_file(h, "Audit.xlsx")
+        va_path = str(build_va.build(sub, va_target)["path"]) if do_va else (str(va_target) if va_target.is_file() else "")
+        au_path = str(build_audit.build(sub, au_target)["path"]) if do_audit else (str(au_target) if au_target.is_file() else "")
         outputs["hosts"].append({"host": h.ip, "dir": str(folder),
-                                 "va": va["path"], "audit": au["path"],
+                                 "va": va_path, "audit": au_path,
                                  "groups": len(h_groups), "rows": len(h_rows)})
-        print(f"      {folder.name}: {len(h_groups)} nhóm · {len(h_rows)} dòng")
+        if do_va or do_audit:
+            print(f"      {folder.name}: {len(h_groups)} nhóm · {len(h_rows)} dòng")
 
-    print("[2/3] Xuất Master …")
-    outputs["master"] = build_master.build(ctx, out_dir / f"{project}_Master.xlsx",
-                                           template=Path(opts.master))
-    rec = outputs["master"]["matched"]
-    print(f"      {outputs['master']['path']}")
-    print(f"      Matched {len(rec['matched'])} · Missing {len(rec['missing'])} · "
-          f"Unmatched {len(rec['unmatched'])}")
-    if outputs["master"].get("backup"):
-        print(f"      Backup: {outputs['master']['backup']}")
+    if do_master:
+        print("[2/3] Xuất Master …")
+        outputs["master"] = build_master.build(ctx, out_dir / f"{project}_Master.xlsx",
+                                               template=Path(opts.master))
+        rec = outputs["master"]["matched"]
+        print(f"      {outputs['master']['path']}")
+        print(f"      Matched {len(rec['matched'])} · Missing {len(rec['missing'])} · "
+              f"Unmatched {len(rec['unmatched'])}")
+        if outputs["master"].get("backup"):
+            print(f"      Backup: {outputs['master']['backup']}")
     return outputs
 
 
@@ -855,7 +869,8 @@ def _norm_cell_text(s: str) -> str:
 
 
 def _find_output_masters(sys_dir: Path, project: str = "",
-                         explicit_master: Path | None = None) -> list[Path]:
+                         explicit_master: Path | None = None,
+                         *, prefer_explicit: bool = False) -> list[Path]:
     """Liệt kê các file `*_Master.xlsx` hợp lệ theo độ mới giảm dần (`mtime` mới nhất trước)."""
     base = Path(sys_dir)
     proj = (project or base.name).strip()
@@ -880,6 +895,16 @@ def _find_output_masters(sys_dir: Path, project: str = "",
             mtime = 0.0
         ranked.append((mtime, prio, p))
 
+    exp_path: Path | None = None
+    if prefer_explicit and explicit_master is not None:
+        cand_exp = Path(explicit_master)
+        if cand_exp.is_file() and not cand_exp.name.startswith("~$") and "_backup_" not in cand_exp.name:
+            exp_path = cand_exp
+            try:
+                seen.add(cand_exp.resolve())
+            except OSError:
+                seen.add(cand_exp)
+
     if proj:
         if base.name == "work":
             _add(base.parent / "report" / f"{proj}_Master.xlsx", 4)
@@ -892,11 +917,14 @@ def _find_output_masters(sys_dir: Path, project: str = "",
         if folder.is_dir():
             for p in sorted(folder.glob("*_Master.xlsx")):
                 _add(p, prio)
-    if explicit_master is not None:
+    if explicit_master is not None and not prefer_explicit:
         _add(Path(explicit_master), -1)
 
     ranked.sort(key=lambda it: (it[0], it[1]), reverse=True)
-    return [it[2] for it in ranked]
+    out = [it[2] for it in ranked]
+    if exp_path is not None:
+        out.insert(0, exp_path)
+    return out
 
 
 def _is_raw_nessus_text(val: str, g: dict, field_key: str,
@@ -920,7 +948,8 @@ def _is_edited_master_text(val: str, g: dict, field_key: str,
 
 
 def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "",
-                            master_path: Path | None = None) -> dict[str, int]:
+                            master_path: Path | None = None,
+                            *, prefer_explicit: bool = False) -> dict[str, int]:
     """Đọc lại `Ảnh hưởng`, `Mô tả`, `Khuyến nghị khắc phục`, `Nguyên nhân gốc` từ `VA_Grouped`.
 
     Ưu tiên bảo toàn tuyệt đối các giá trị đã được người dùng chỉnh tay trong Master
@@ -930,7 +959,9 @@ def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "",
 
     base = Path(sys_dir)
     proj = (name or ctx.get("project") or base.name).strip()
-    cands = _find_output_masters(base, proj, explicit_master=master_path)
+    cands = _find_output_masters(
+        base, proj, explicit_master=master_path, prefer_explicit=prefer_explicit,
+    )
 
     empty = {"impact": 0, "description": 0, "solutions": 0, "title": 0}
     groups = list(ctx.get("groups") or [])

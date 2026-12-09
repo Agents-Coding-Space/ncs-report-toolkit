@@ -377,9 +377,9 @@ def main() -> int:
                 if str(wsa.cell(r, 2).value or "").strip().lower() == "test" and not wsa.cell(r, 3).value:
                     fails.append(f"Master/2. Danh mục tài sản còn dòng rác 'Test' không có IP ở dòng {r}")
             if wsa.cell(7, 3).value:
-                stt_fill = str(wsa.cell(7, 1).fill.fgColor.rgb or "") if wsa.cell(7, 1).fill else ""
-                if not stt_fill.endswith("E8F4FD"):
-                    fails.append(f"Master STT dòng 7 phải đồng màu E8F4FD, có {stt_fill}")
+                stt_fill = str(wsa.cell(7, 1).fill.fgColor.rgb or "").upper() if wsa.cell(7, 1).fill else ""
+                if not stt_fill.endswith("FFEB9C"):
+                    fails.append(f"Master STT dòng 7 (thiết bị trong phạm vi báo cáo) phải tô vàng FFEB9C, có {stt_fill}")
             if not any("FFFFC7CE" in str(r.dxf.fill.bgColor.rgb or "")
                        for cf in wsa.conditional_formatting for r in cf.rules
                        if r.dxf and r.dxf.fill and r.dxf.fill.bgColor):

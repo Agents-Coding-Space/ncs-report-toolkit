@@ -14,7 +14,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
 
-from . import audit_review, config, pipeline, sanitizer, workspace  # noqa: E402
+from . import audit_review, build_master, config, pipeline, report, sanitizer, workspace  # noqa: E402
 from .menu import select  # noqa: E402
 
 
@@ -73,13 +73,19 @@ def _build_opts(args, pp: workspace.ProjectPaths, cfg: dict) -> pipeline.Options
         zones=zones_val,
         assets=assets_val,
         zone_default=getattr(args, "zone_default", "") or str(cfg.get("zone_default") or ""),
-        customer=getattr(args, "customer", None) or str(cfg.get("customer") or ""),
-        system=getattr(args, "system_name", None) or str(cfg.get("system_name") or ""),
-        period=getattr(args, "period", None) or str(cfg.get("period") or ""),
-        staff=getattr(args, "staff", None) or str(cfg.get("staff") or ""),
+        customer=getattr(args, "customer", None) or "",
+        system=getattr(args, "system_name", None) or "",
+        period=getattr(args, "period", None) or "",
+        staff=getattr(args, "staff", None) or "",
         date=getattr(args, "date", None) or str(cfg.get("date") or ""),
         show_warning=bool(getattr(args, "show_warning", False)
                           or config.get("report", "show_warning", False)),
+        fallback_meta={
+            "customer": str(cfg.get("customer") or ""),
+            "system": str(cfg.get("system_name") or ""),
+            "period": str(cfg.get("period") or ""),
+            "staff": str(cfg.get("staff") or ""),
+        },
     )
 
 
@@ -182,14 +188,34 @@ def _find_nessus_input_dir(pp: workspace.ProjectPaths) -> Path | None:
 
 def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
                       force: bool = False, include_nessus: bool = False,
-                      workers: int | None = None) -> int:
+                      workers: int | None = None, mask_only: str | None = None) -> int:
     has_work = pp.work_dir.is_dir() and any(
         p.is_file() and not p.name.startswith((".", "~$")) for p in pp.work_dir.rglob("*")
     )
-    nessus_input_dir = _find_nessus_input_dir(pp) if include_nessus else None
+    nessus_input_dir = _find_nessus_input_dir(pp) if (include_nessus and mask_only is None) else None
     if not has_work and nessus_input_dir is None:
         print(f"[ERR] {pp.name}: chưa có dữ liệu trong {pp.work_dir} — chạy `ncs.py parse {pp.name}` trước.")
         return 2
+
+    file_pred = None
+    if mask_only == "review":
+        file_pred = lambda f, _n=pp.name: f.name == f"{_n}_Audit_Review.xlsx"
+    elif mask_only == "master":
+        file_pred = lambda f, _d=pp.xlsx_dir, _n=pp.name: f.parent == _d and f.name == f"{_n}_Master.xlsx"
+    elif mask_only == "va":
+        file_pred = lambda f: f.name.endswith("_VA.xlsx")
+    elif mask_only == "audit":
+        file_pred = lambda f: f.name.endswith("_Audit.xlsx") and not f.name.endswith("_Audit_Review.xlsx")
+
+    if file_pred is not None:
+        matched_work = [
+            p for p in pp.work_dir.rglob("*")
+            if p.is_file() and not p.name.startswith((".", "~$")) and file_pred(p)
+        ]
+        if not matched_work:
+            print(f"[ERR] {pp.name}: không thấy file khớp chế độ --{mask_only}-only trong {pp.work_dir}")
+            return 2
+
     cfg = workspace.read_project_config(pp)
     kws = _project_keywords(cfg, keywords_csv)
     master = _find_master_for_mask(pp)
@@ -225,6 +251,7 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
             master_path=master,
             keywords=kws,
             include_nessus=include_nessus,
+            file_filter=file_pred,
             incremental=not work_force,
             force=work_force,
             track_state=True,
@@ -242,7 +269,7 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
         print(f"     SecretMap   : {res_nes['map']}")
 
     if pp.ai_dir.exists():
-        need_full_check = bool(force or _has_untracked_ai_files(pp))
+        need_full_check = bool((mask_only is None) and (force or _has_untracked_ai_files(pp)))
         if need_full_check:
             all_ai_files = sanitizer._iter_target_files(pp.ai_dir, include_nessus=True)
             leaks = sanitizer.check_path(pp.ai_dir, pp.secret_map_path, workers=workers)
@@ -338,7 +365,13 @@ def cmd_parse(args, root: Path) -> int:
             rc = 2
             continue
 
-        pp = pp_orig if (args.force or args.dry_run) else workspace.next_project_version(proj_name, root)
+        parse_only = (
+            "va" if getattr(args, "va_only", False)
+            else "audit" if getattr(args, "audit_only", False)
+            else "master" if getattr(args, "master_only", False)
+            else None
+        )
+        pp = pp_orig if (args.force or args.dry_run or parse_only is not None) else workspace.next_project_version(proj_name, root)
         pp.work_dir.mkdir(parents=True, exist_ok=True)
         pp.report_dir.mkdir(parents=True, exist_ok=True)
         print(f"\n{'=' * 70}\n### {pp.name}\n{'=' * 70}")
@@ -349,7 +382,8 @@ def cmd_parse(args, root: Path) -> int:
         print(f"[INFO] dùng checklist: {ck_path}  ({ck_src})")
         print(f"[INFO] dùng master   : {ms_path}  ({ms_src})")
 
-        opts = replace(_build_opts(args, pp, cfg), checklist=ck_path, master=ms_path)
+        opts = replace(_build_opts(args, pp, cfg), checklist=ck_path, master=ms_path,
+                       explicit_master=bool(args.master))
         try:
             ctx = pipeline.load_system(pipeline.System(pp.name, nessus_paths), opts, pp.work_dir)
         except Exception as exc:
@@ -363,8 +397,11 @@ def cmd_parse(args, root: Path) -> int:
             continue
 
         pp.xlsx_dir.mkdir(parents=True, exist_ok=True)
-        outputs = pipeline.write_workbooks(ctx, pp.xlsx_dir, opts)
-        manifest = pipeline.write_manifest(ctx, pp.work_dir, nessus_paths, outputs, opts)
+        outputs = pipeline.write_workbooks(ctx, pp.xlsx_dir, opts, only=parse_only)
+        manifest = pipeline.write_manifest(
+            ctx, pp.work_dir, nessus_paths, outputs, opts,
+            preserve_va_vi=(parse_only in ("audit", "master")),
+        )
         print(f"[INFO] manifest: {manifest}")
         print(f"\nXong: {pp.work_dir}")
         rc |= pipeline.print_qa(ctx, opts)
@@ -469,6 +506,13 @@ def cmd_mask(args, root: Path) -> int:
     )
     if not targets:
         return 2 if (args.project or not avail) else 0
+    mask_only = (
+        "review" if getattr(args, "review_only", False)
+        else "master" if getattr(args, "master_only", False)
+        else "va" if getattr(args, "va_only", False)
+        else "audit" if getattr(args, "audit_only", False)
+        else None
+    )
     rc = 0
     for name in targets:
         pp = workspace.ProjectPaths(name, root)
@@ -476,6 +520,7 @@ def cmd_mask(args, root: Path) -> int:
             pp, keywords_csv=args.keywords or "",
             force=args.force, include_nessus=args.include_nessus,
             workers=getattr(args, "workers", None),
+            mask_only=mask_only,
         )
     return rc
 
@@ -531,6 +576,38 @@ def cmd_unmask(args, root: Path) -> int:
 
 def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
     _load_config(args.config)
+    if getattr(args, "pdf_only", False):
+        docx_projs = [
+            name for name in workspace.discover_projects(root)
+            if (workspace.ProjectPaths(name, root).report_dir / f"{name}_Report.docx").is_file()
+        ]
+        if args.project:
+            targets = [args.project]
+        else:
+            targets = _pick_projects(
+                docx_projs, None, args.all, "DỰ ÁN CẦN XUẤT PDF (--pdf-only)",
+                empty_msg=f"[ERR] Không thấy *_Report.docx nào trong {root / 'projects'}/<DuAn>/report/ — chạy `ncs.py report` trước.",
+            )
+            if not targets:
+                return 0 if docx_projs else 2
+        rc = 0
+        for name in targets:
+            pp = workspace.ProjectPaths(name, root)
+            docx_path = pp.report_dir / f"{name}_Report.docx"
+            if not docx_path.is_file():
+                print(f"[ERR] {name}: chưa có file {docx_path} — chạy `python ncs.py report {name}` trước.")
+                rc |= 2
+                continue
+            print(f"[PDF] Đang xuất {docx_path} -> PDF …")
+            pdf_out, reason = report.export_pdf_with_reason(docx_path)
+            if pdf_out:
+                print(f"[OK] {pdf_out}")
+            else:
+                reason = reason or getattr(report, "LAST_PDF_ERROR", "") or "không rõ nguyên nhân"
+                print(f"[ERR] {name}: không xuất được PDF ({reason})")
+                rc |= 1
+        return rc
+
     avail = workspace.discover_work_projects(root, kind="va")
     targets = _pick_projects(
         avail, args.project, args.all, "DỰ ÁN CẦN XUẤT BÁO CÁO",
@@ -576,7 +653,15 @@ def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
             continue
 
         ck_path, ck_src = workspace.resolve_checklist(pp, args.checklist, cfg, manifest)
-        ms_path, ms_src = workspace.resolve_master(pp, args.master, cfg, manifest)
+        if args.master:
+            ms_path, ms_src = Path(args.master), "CLI"
+            explicit_master = True
+        elif pp.work_master_path.is_file():
+            ms_path, ms_src = pp.work_master_path, f"work/xlsx ({pp.work_master_path.name})"
+            explicit_master = False
+        else:
+            ms_path, ms_src = workspace.resolve_master(pp, None, cfg, manifest)
+            explicit_master = False
         print(f"  [INFO] checklist: {ck_path}  ({ck_src})")
         print(f"  [INFO] master   : {ms_path}  ({ms_src})")
 
@@ -584,7 +669,7 @@ def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
             _build_opts(args, pp, cfg),
             checklist=ck_path,
             master=ms_path,
-            explicit_master=bool(args.master),
+            explicit_master=explicit_master,
         )
         try:
             ctx = pipeline.load_system(pipeline.System(name, paths), sys_opts, pp.work_dir)
@@ -600,7 +685,9 @@ def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
         if n_vi:
             print(f"  [OK] nạp {n_vi} nhóm tiếng Việt từ va_groups_vi.json")
 
-        mg = pipeline.apply_master_va_grouped(ctx, pp.work_dir, name, master_path=ms_path)
+        mg = pipeline.apply_master_va_grouped(
+            ctx, pp.work_dir, name, master_path=ms_path, prefer_explicit=True,
+        )
         mg_parts = [
             f"{mg[k]} {lbl}"
             for k, lbl in (
@@ -623,21 +710,33 @@ def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
             if n:
                 print(f"  [OK] đọc lại Checklist từ {n} file _Audit.xlsx")
 
-        pp.report_dir.mkdir(parents=True, exist_ok=True)
-        if not args.no_master:
-            print("[1/3] Đồng bộ Master …")
-            from . import build_master
-            res = build_master.build(
-                ctx, pp.report_dir / f"{name}_Master.xlsx",
-                template=ms_path, preserve_existing=not bool(args.master),
-            )
+        do_update_master = (
+            (bool(getattr(args, "update_master", False)) or bool(getattr(args, "master_only", False)))
+            and not bool(getattr(args, "docx_only", False))
+            and not bool(getattr(args, "no_master", False))
+        )
+        if do_update_master:
+            print("[1/3] Cập nhật số liệu Master (Numbers-Only) …")
+            try:
+                if pp.work_master_path.is_file():
+                    res = build_master.update_metrics_only(ctx, pp.work_master_path)
+                else:
+                    res = build_master.build(ctx, pp.work_master_path, template=ms_path)
+            except PermissionError as exc:
+                print(f"[ERR] {exc}")
+                rc = 1
+                continue
             print(f"      {res['path']}")
+            if res.get("backup"):
+                print(f"      Backup: {res['backup']}")
 
-        if args.master_only:
-            print(f"\nXong: {pp.report_dir} (chỉ đồng bộ Master)")
+        if getattr(args, "master_only", False):
+            print(f"\nXong: {pp.work_master_path} (chỉ cập nhật Master)")
             continue
 
-        pipeline.write_report(ctx, pp.report_dir, sys_opts, export_pdf=bool(args.pdf))
+        pp.report_dir.mkdir(parents=True, exist_ok=True)
+        do_pdf = bool(getattr(args, "pdf", False)) and not bool(getattr(args, "docx_only", False))
+        pipeline.write_report(ctx, pp.report_dir, sys_opts, export_pdf=do_pdf)
         rel_rep = pipeline.rel_path(pp.report_dir / f"{name}_Report.docx", pp.root)
         manifest_out = pipeline.update_manifest(
             pp.work_dir, stages=["report"], report=rel_rep, project=name,
@@ -759,7 +858,7 @@ def _interactive_menu(root: Path) -> int:
             print("  3. apply   — Áp ngược Audit_Review.xlsx -> *_Audit.xlsx")
             print("  4. mask    — Ẩn danh work/ -> ai_workspace/")
             print("  5. unmask  — Đồng bộ ai_workspace/ + giải mã tại chỗ work/")
-            print("  6. report  — Xuất Master + Word (.docx)")
+            print("  6. report  — Xuất báo cáo Word (.docx)")
             print("  7. status  — Xem trạng thái chi tiết")
             act = input("Chọn thao tác (1..7, Enter để quay lại): ").strip()
             if not act:
@@ -769,6 +868,7 @@ def _interactive_menu(root: Path) -> int:
                 cmd_parse(argparse.Namespace(
                     project=proj, all=False, dry_run=False, force=False,
                     mask=ask_mask in ("y", "yes"),
+                    va_only=False, audit_only=False, master_only=False,
                     nessus=None, checklist=None, master=None, config=str(pipeline.DEFAULT_CONFIG),
                     assets=None, zones=None, zone_default="", date=None, customer=None,
                     system_name=None, period=None, staff=None,
@@ -784,18 +884,18 @@ def _interactive_menu(root: Path) -> int:
             elif act == "4":
                 cmd_mask(argparse.Namespace(
                     project=proj, all=False, keywords="", force=False, include_nessus=False,
+                    review_only=False, master_only=False, va_only=False, audit_only=False,
                 ), root)
             elif act == "5":
                 cmd_unmask(argparse.Namespace(
                     project=proj, all=False, dry_run=False, from_ai=False, in_place=False, include_nessus=False,
                 ), root)
             elif act == "6":
-                ask_pdf = input("Xuất thêm file PDF (--pdf)? [y/N]: ").strip().lower()
                 cmd_report(argparse.Namespace(
-                    project=proj, all=False, pdf=ask_pdf in ("y", "yes"),
-                    master_only=False, no_master=False,
-                    no_audit_read=False, show_warning=False, no_unmask=False, nessus=None,
-                    checklist=None, master=None, template=str(pipeline.DEFAULT_TEMPLATE),
+                    project=proj, all=False, pdf=False,
+                    update_master=False, master_only=False, docx_only=False, pdf_only=False,
+                    no_master=False, no_audit_read=False, show_warning=False, no_unmask=False,
+                    nessus=None, checklist=None, master=None, template=str(pipeline.DEFAULT_TEMPLATE),
                     config=str(pipeline.DEFAULT_CONFIG), assets=None, zones=None, zone_default="",
                     date=None, customer=None, system_name=None, period=None, staff=None,
                 ), root, interactive=True)
@@ -824,6 +924,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_parse.add_argument("--force", action="store_true", help="Ghi đè thẳng vào work/ hiện có (không tạo _v2).")
     p_parse.add_argument("--mask", action="store_true", help="Tự động mask sang ai_workspace/ ngay sau khi parse.")
     p_parse.add_argument("--nessus", action="append", metavar="PATH", help="Nguồn .nessus lẻ ngoài projects/.")
+    parse_only_grp = p_parse.add_mutually_exclusive_group()
+    parse_only_grp.add_argument("--va-only", action="store_true", help="Chỉ sinh lại *_VA.xlsx vào work/ hiện tại.")
+    parse_only_grp.add_argument("--audit-only", action="store_true", help="Chỉ sinh lại *_Audit.xlsx vào work/ hiện tại.")
+    parse_only_grp.add_argument("--master-only", action="store_true", help="Chỉ sinh lại <DuAn>_Master.xlsx vào work/ hiện tại.")
     _add_advanced_meta_args(p_parse)
 
     p_rev = sub.add_parser("review", help="Xuất hoặc áp ngược *_Audit_Review.xlsx.")
@@ -842,6 +946,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_mask.add_argument("--keywords", default="", help="Từ khoá nhạy cảm bổ sung, cách nhau bởi dấu phẩy.")
     p_mask.add_argument("--force", action="store_true", help="Mask lại toàn bộ thay vì incremental.")
     p_mask.add_argument("--include-nessus", action="store_true", help="Bao gồm cả file .nessus (mặc định loại trừ).")
+    mask_only_grp = p_mask.add_mutually_exclusive_group()
+    mask_only_grp.add_argument("--review-only", action="store_true", help="Chỉ mask work/<DuAn>_Audit_Review.xlsx.")
+    mask_only_grp.add_argument("--master-only", action="store_true", help="Chỉ mask work/xlsx/<DuAn>_Master.xlsx.")
+    mask_only_grp.add_argument("--va-only", action="store_true", help="Chỉ mask các file *_VA.xlsx.")
+    mask_only_grp.add_argument("--audit-only", action="store_true", help="Chỉ mask các file *_Audit.xlsx (trừ Audit_Review).")
     _add_workers_arg(p_mask)
 
     p_um = sub.add_parser("unmask", help="Đồng bộ từ ai_workspace/ về work/ và giải mã tại chỗ token giả.")
@@ -853,13 +962,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_um.add_argument("--include-nessus", action="store_true", help="Bao gồm cả file .nessus (mặc định loại trừ).")
     _add_workers_arg(p_um)
 
-    p_rep = sub.add_parser("report", help="Tổng hợp Master + xuất Word (.docx) / PDF vào report/.")
+    p_rep = sub.add_parser("report", help="Xuất báo cáo Word (.docx) (mặc định không sửa Master, tạm tắt PDF).")
     p_rep.add_argument("project", nargs="?", help="Tên dự án.")
     p_rep.add_argument("--all", action="store_true", help="Xuất báo cáo cho toàn bộ dự án.")
-    p_rep.add_argument("--pdf", action="store_true", help="Xuất thêm file .pdf.")
-    master_grp = p_rep.add_mutually_exclusive_group()
-    master_grp.add_argument("--master-only", action="store_true", help="Chỉ đồng bộ Master, không xuất DOCX/PDF.")
-    master_grp.add_argument("--no-master", action="store_true", help="Không đồng bộ Master.")
+    p_rep.add_argument("--pdf", action="store_true", help="Xuất thêm file .pdf (mặc định tắt).")
+    p_rep.add_argument("--update-master", action="store_true",
+                       help="Cập nhật chỉ số liệu + CVE + tô vàng thiết bị vào work/xlsx/<DuAn>_Master.xlsx.")
+    p_rep.add_argument("--no-master", action="store_true", help="Không đụng Master.")
+    rep_mode_grp = p_rep.add_mutually_exclusive_group()
+    rep_mode_grp.add_argument("--master-only", action="store_true",
+                              help="Chỉ cập nhật số liệu (Numbers-Only) vào work/xlsx/<DuAn>_Master.xlsx, không xuất DOCX/PDF.")
+    rep_mode_grp.add_argument("--docx-only", action="store_true",
+                              help="Chỉ xuất _Report.docx (bỏ qua update Master và PDF).")
+    rep_mode_grp.add_argument("--pdf-only", action="store_true",
+                              help="Chỉ chuyển _Report.docx hiện có sang .pdf.")
     p_rep.add_argument("--no-audit-read", action="store_true", help="Không đọc lại chỉnh sửa từ *_Audit.xlsx.")
     p_rep.add_argument("--show-warning", action="store_true", help="Hiện cột Cảnh báo trong các bảng tổng kết Audit.")
     p_rep.add_argument("--no-unmask", action="store_true", help="Tắt tự giải mã token giả trong work/.")

@@ -1184,6 +1184,7 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
               keywords: list[str] | None = None,
               *, include_nessus: bool = False,
               only_exts: set[str] | None = None,
+              file_filter: Callable[[Path], bool] | None = None,
               incremental: bool = False,
               force: bool = False,
               track_state: bool = False,
@@ -1200,7 +1201,9 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
     if only_exts is not None:
         allowed = {e.lower() for e in only_exts}
         files = [f for f in files if f.suffix.lower() in allowed]
-    if not files and (src.is_file() or skipped_nessus > 0 or only_exts is not None):
+    if file_filter is not None:
+        files = [f for f in files if file_filter(f)]
+    if not files and (src.is_file() or skipped_nessus > 0 or only_exts is not None or file_filter is not None):
         out_root = Path(out_dir) if out_dir else (Path("Masked") if src.is_file() else (Path("Masked") / src.name))
         sm_existing = SecretMap.load(mpath)
         return {"out": str(out_root), "map": str(mpath), "files": [],
@@ -1260,6 +1263,9 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         to_process = files
         unchanged = []
 
+    if src.is_dir() and (src / "manifest.json").is_file():
+        _seed_from_manifest(sm, src / "manifest.json", known_ips)
+
     for f in to_process:
         if f.name.lower() == "manifest.json":
             _seed_from_manifest(sm, f, known_ips)
@@ -1271,6 +1277,8 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
     if do_incr and unchanged and len(sm.forward) > prev_entries:
         to_process = files
         unchanged = []
+        if src.is_dir() and (src / "manifest.json").is_file():
+            _seed_from_manifest(sm, src / "manifest.json", known_ips)
         for f in to_process:
             if f.name.lower() == "manifest.json":
                 _seed_from_manifest(sm, f, known_ips)

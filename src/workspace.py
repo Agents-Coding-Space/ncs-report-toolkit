@@ -93,6 +93,10 @@ class ProjectPaths:
         return self.work_dir / "xlsx"
 
     @property
+    def work_master_path(self) -> Path:
+        return self.xlsx_dir / f"{self.name}_Master.xlsx"
+
+    @property
     def report_dir(self) -> Path:
         return self.root / "report"
 

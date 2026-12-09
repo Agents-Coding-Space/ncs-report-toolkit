@@ -20,8 +20,8 @@ from openpyxl.styles import PatternFill
 from openpyxl.utils import get_column_letter
 
 from .theme import (AUTOFILL, BORDER, F, NAVY, P, P_CF, RESULT_FILL, RESULT_RANK,
-                    RESULT_VI, ROW_CAP, SEV_FILL, SEV_FONT, WHITE, AL, clip, is_missing,
-                    need, sev_levels, YELLOW, MISSING_MARK)
+                    RESULT_VI, ROW_CAP, SEV_FILL, SEV_FONT, SEV_ORDER, WHITE, AL, clip,
+                    is_missing, need, sev_levels, YELLOW, MISSING_MARK)
 from .xlsx_util import add_dropdown, cf_level, fit_header_block, fit_height
 from . import config, master_input
 
@@ -32,6 +32,7 @@ ASSET_HDR_ROW = master_input.ASSET_HDR_ROW
 ASSET_FIRST = master_input.ASSET_FIRST
 ASSET_COL = master_input.ASSET_COL
 ASSET_ID_COL = master_input.ASSET_ID_COL
+HIGHLIGHT_ASSET_FILL = "FFFFEB9C"
 
 
 def _norm_txt(s: str) -> str:
@@ -199,6 +200,7 @@ def build(ctx: dict, out_path: Path, template: Path | None = None,
     _autofill_info(wb["1. Thông tin khách hàng"], hosts)
     _apply_survey_cf(wb)
     _apply_survey_dropdowns(wb)
+    highlighted = highlight_reported_assets(ws_asset, hosts)
 
     _build_va_sheet(wb.create_sheet("VA"), hosts, rows, groups, benchmark)
     _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist, benchmark)
@@ -212,7 +214,125 @@ def build(ctx: dict, out_path: Path, template: Path | None = None,
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out_path)
     return {"path": str(out_path), "backup": str(backup) if backup else "",
-            "matched": matched, "hosts": len(hosts)}
+            "matched": matched, "hosts": len(hosts), "highlighted": highlighted}
+
+
+def highlight_reported_assets(ws_asset, hosts) -> int:
+    """Tô nền vàng (FFFFEB9C) các dòng thiết bị thuộc phạm vi báo cáo trong sheet 2."""
+    hdr_map: dict[str, int] = {}
+    last_col = 0
+    for c in range(1, max(ws_asset.max_column, ASSET_ID_COL) + 1):
+        val = ws_asset.cell(ASSET_HDR_ROW, c).value
+        if val is not None and str(val).strip():
+            last_col = c
+            hdr_map.setdefault(master_input._asset_header(val), c)
+    if last_col <= 0:
+        last_col = ASSET_ID_COL
+
+    ip_col = ASSET_COL["ip"]
+    for alias in master_input.ASSET_HEADERS["ip"]:
+        hit = hdr_map.get(master_input._asset_header(alias))
+        if hit is not None:
+            ip_col = hit
+            break
+
+    hn_col = ASSET_COL["hostname"]
+    for alias in master_input.ASSET_HEADERS["hostname"]:
+        hit = hdr_map.get(master_input._asset_header(alias))
+        if hit is not None:
+            hn_col = hit
+            break
+
+    host_ips = {
+        str(getattr(h, "ip", "") or "").strip()
+        for h in hosts
+        if str(getattr(h, "ip", "") or "").strip()
+    }
+    host_names = {
+        master_input.norm_name(getattr(h, "label", "") or "")
+        for h in hosts
+        if str(getattr(h, "label", "") or "").strip()
+    }
+    if not host_ips and not host_names:
+        return 0
+
+    hi_fill = PatternFill("solid", fgColor=HIGHLIGHT_ASSET_FILL)
+    count = 0
+    for r in range(ASSET_FIRST, ws_asset.max_row + 1):
+        stt = str(ws_asset.cell(r, 1).value or "").strip().casefold()
+        if stt in ("vd", "ví dụ", "vi du"):
+            continue
+        ip_val = str(ws_asset.cell(r, ip_col).value or "").strip()
+        hn_val = master_input.norm_name(str(ws_asset.cell(r, hn_col).value or ""))
+        if (ip_val and ip_val in host_ips) or (hn_val and hn_val in host_names):
+            for c in range(1, last_col + 1):
+                ws_asset.cell(r, c).fill = hi_fill
+            count += 1
+    return count
+
+
+def update_metrics_only(ctx: dict, master_path: Path) -> dict:
+    """Cập nhật CHỈ số liệu + CVE + highlight thiết bị trên file Master hiện có.
+
+    Tuyệt đối không sửa nội dung/công thức/dropdown ở sheet 0..5 hay ghi đè các
+    cột biên tập tay trong VA_Grouped. Luôn kiểm tra khoá ghi và tạo backup trước.
+    """
+    mpath = Path(master_path)
+    if not mpath.is_file():
+        raise FileNotFoundError(f"Không tìm thấy file Master: {mpath}")
+    try:
+        with mpath.open("r+b"):
+            pass
+    except PermissionError as exc:
+        raise PermissionError(
+            f"File Master đang mở trong Excel, không thể ghi: {mpath} — hãy đóng file này rồi chạy lại."
+        ) from exc
+
+    backup = mpath.with_name(f"{mpath.stem}_backup_{datetime.now():%Y%m%d_%H%M%S}.xlsx")
+    shutil.copy2(mpath, backup)
+
+    wb = load_workbook(str(mpath))
+    hosts = ctx["hosts"]
+    groups = ctx["groups"]
+    rows = ctx["rows"]
+    checklist = ctx["checklist"]
+    benchmark = ((ctx.get("meta") or {}).get("benchmark") or "").strip()
+
+    highlighted = (
+        highlight_reported_assets(wb["2. Danh mục tài sản"], hosts)
+        if "2. Danh mục tài sản" in wb.sheetnames
+        else 0
+    )
+
+    if "VA_Grouped" in wb.sheetnames:
+        vg_stats = _update_grouped_metrics_only(wb["VA_Grouped"], groups)
+    else:
+        _build_grouped_sheet(wb.create_sheet("VA_Grouped"), groups)
+        vg_stats = {"updated": 0, "inserted": len(groups), "zeroed": 0}
+
+    if "Audit" in wb.sheetnames:
+        _update_audit_sheet_inplace(wb["Audit"], hosts, checklist, benchmark)
+    else:
+        _build_audit_sheet(wb.create_sheet("Audit"), hosts, checklist, benchmark)
+
+    if "VA" in wb.sheetnames:
+        _update_va_sheet_inplace(wb["VA"], hosts, rows, groups, benchmark)
+    else:
+        _build_va_sheet(wb.create_sheet("VA"), hosts, rows, groups, benchmark)
+
+    if config.get("master", "include_failed_detail", False):
+        if "Audit_Failed_Detail" in wb.sheetnames:
+            del wb["Audit_Failed_Detail"]
+        _build_failed_sheet(wb.create_sheet("Audit_Failed_Detail"), hosts, checklist)
+
+    wb.save(str(mpath))
+    return {
+        "path": str(mpath),
+        "backup": str(backup),
+        "highlighted": highlighted,
+        "hosts": len(hosts),
+        "va_grouped": vg_stats,
+    }
 
 
 # ---------------------------------------------------------------- assets
@@ -818,3 +938,280 @@ def _sync_grouped_sheet(ws, groups,
 
 def _build_grouped_sheet(ws, groups):
     _sync_grouped_sheet(ws, groups, prev_vg=None, inplace=False)
+
+
+def _norm_hdr(val) -> str:
+    return " ".join(str(val or "").strip().lower().split())
+
+
+def _two_row_header_map(ws) -> dict[str, int]:
+    """Lập map tiêu đề chuẩn hoá (ưu tiên dòng 2 nếu có, sau đó dòng 1) → số cột."""
+    out: dict[str, int] = {}
+    for c in range(1, ws.max_column + 1):
+        h2 = _norm_hdr(ws.cell(2, c).value)
+        h1 = _norm_hdr(ws.cell(1, c).value)
+        if h2:
+            out.setdefault(h2, c)
+        elif h1:
+            out.setdefault(h1, c)
+    return out
+
+
+def _apply_sev_cell_style(cell, sev: str) -> None:
+    if sev in SEV_FILL:
+        cell.fill = P(SEV_FILL[sev])
+        cell.font = F(9, True, SEV_FONT[sev])
+
+
+def _update_grouped_metrics_only(ws, groups) -> dict[str, int]:
+    """Khớp theo `Mã nhóm`, CHỈ cập nhật 9 cột số liệu + CVE trên `VA_Grouped`."""
+    hdr_map = {_norm_hdr(ws.cell(1, c).value): c for c in range(1, ws.max_column + 1)
+               if _norm_hdr(ws.cell(1, c).value)}
+    code_col = hdr_map.get("mã nhóm")
+    if code_col is None:
+        return {"updated": 0, "inserted": 0, "zeroed": 0}
+
+    by_code = {str(g.get("code") or "").strip(): g for g in groups if g.get("code")}
+    seen_codes: set[str] = set()
+    last_data_row = 1
+    updated = 0
+    zeroed = 0
+
+    for r in range(2, ws.max_row + 1):
+        code = str(ws.cell(r, code_col).value or "").strip()
+        if not code:
+            continue
+        last_data_row = r
+        g = by_code.get(code)
+        if g is None:
+            for col_name in ("số host", "số lỗ hổng", "số điểm phát hiện"):
+                col = hdr_map.get(col_name)
+                if col is not None:
+                    ws.cell(r, col).value = 0
+            print(f"  [WARN] VA_Grouped: Mã nhóm '{code}' không còn trong dữ liệu mới "
+                  f"— đã đặt số đếm về 0 (giữ nguyên dòng).")
+            zeroed += 1
+            continue
+
+        seen_codes.add(code)
+        rep_lvl = g.get("report_level") or g["severity"]
+        updates = {
+            "mức độ": g["severity"],
+            "mức độ (báo cáo)": rep_lvl,
+            "phân rã phát hiện": g["breakdown"],
+            "số host": g["n_hosts"],
+            "host ảnh hưởng (ip)": ", ".join(g["hosts"]),
+            "số lỗ hổng": g["n_vulns"],
+            "số điểm phát hiện": g["n_instances"],
+            "cvss cao nhất": round(g["cvss_max"], 1) if g.get("cvss_max") else "—",
+            "cve": g["cves"],
+        }
+        for key, val in updates.items():
+            col = hdr_map.get(key)
+            if col is None:
+                continue
+            ws.cell(r, col).value = clip(val)
+            if key in ("mức độ", "mức độ (báo cáo)"):
+                _apply_sev_cell_style(ws.cell(r, col), rep_lvl if key == "mức độ (báo cáo)" else g["severity"])
+        updated += 1
+
+    inserted = 0
+    cur_r = last_data_row + 1
+    for g in groups:
+        code = str(g.get("code") or "").strip()
+        if not code or code in seen_codes:
+            continue
+        rep_lvl = g.get("report_level") or g["severity"]
+        desc_v = (g.get("description") or g.get("synopsis") or "").strip()
+        impact_v = (g.get("impact") or "").strip()
+        sol_v = (g.get("solutions") or "").strip() or "—"
+        title_v = (g.get("title") or "").strip()
+        full_vals = {
+            "stt": cur_r - 1,
+            "mã nhóm": code,
+            "mức độ": g["severity"],
+            "mức độ (báo cáo)": rep_lvl,
+            "nguyên nhân gốc": title_v,
+            "phân rã phát hiện": g["breakdown"],
+            "số host": g["n_hosts"],
+            "host ảnh hưởng (ip)": ", ".join(g["hosts"]),
+            "số lỗ hổng": g["n_vulns"],
+            "số điểm phát hiện": g["n_instances"],
+            "cvss cao nhất": round(g["cvss_max"], 1) if g.get("cvss_max") else "—",
+            "cve": g["cves"],
+            "kb / advisory": g["mskb"],
+            "hệ điều hành / thiết bị": g["os_list"],
+            "cổng / dịch vụ": g["ports"],
+            "mô tả": desc_v,
+            "khuyến nghị khắc phục": sol_v,
+            "ảnh hưởng": impact_v,
+            "plugin tiêu biểu": g["plugin_names"],
+            "ngày quét": g["dates"],
+        }
+        for hdr_key, val in full_vals.items():
+            col = hdr_map.get(hdr_key)
+            if col is None:
+                continue
+            cell = ws.cell(cur_r, col, clip(val))
+            cell.font = F(9)
+            cell.border = BORDER
+            cell.alignment = AL("left", "top") if col in GRP_TEXT_COLS else AL("center", "center")
+            if hdr_key == "mức độ":
+                _apply_sev_cell_style(cell, g["severity"])
+            elif hdr_key == "mức độ (báo cáo)":
+                _apply_sev_cell_style(cell, rep_lvl)
+            elif hdr_key == "ảnh hưởng" and not impact_v:
+                cell.fill = P(YELLOW)
+        cur_r += 1
+        inserted += 1
+
+    return {"updated": updated, "inserted": inserted, "zeroed": zeroed}
+
+
+def _update_audit_sheet_inplace(ws, hosts, checklist, benchmark="") -> None:
+    """Cập nhật số liệu tuân thủ trên sheet `Audit` hiện có, giữ nguyên cột người dùng."""
+    hdr = _two_row_header_map(ws)
+    ip_col = hdr.get("ip") or 3
+    hn_col = hdr.get("hostname") or 2
+    by_ip_row: dict[str, int] = {}
+    by_hn_row: dict[str, int] = {}
+    last_row = 2
+    for r in range(3, ws.max_row + 1):
+        ip_v = str(ws.cell(r, ip_col).value or "").strip()
+        hn_v = _norm(str(ws.cell(r, hn_col).value or ""))
+        if ip_v or hn_v:
+            last_row = r
+        if ip_v:
+            by_ip_row.setdefault(ip_v, r)
+        if hn_v:
+            by_hn_row.setdefault(hn_v, r)
+
+    has_err_col = "lỗi thực thi" in hdr
+    has_warn_col = "cảnh báo" in hdr
+    has_manual_col = "cần kiểm tra thủ công" in hdr
+
+    for i, h in enumerate(hosts):
+        res = Counter(a.result for a in h.audits)
+        n_pass = res.get("PASSED", 0)
+        n_err = res.get("ERROR", 0)
+        n_fail = res.get("FAILED", 0) + (0 if has_err_col else n_err)
+        n_warn = res.get("CAUTION", 0) + res.get("WARNING", 0)
+        n_manual = res.get("MANUAL", 0)
+        n_na = res.get("N/A", 0)
+        n_unass = (
+            (0 if has_warn_col else n_warn)
+            + (0 if has_manual_col else n_manual)
+            + res.get("UNASSESSED", 0)
+            + res.get("", 0)
+        )
+        total = len(h.audits)
+        denom = max(total - n_na, 0)
+        pct = round(n_pass / denom * 100, 1) if denom > 0 else 0.0
+
+        r = by_ip_row.get(h.ip) or by_hn_row.get(_norm(h.label))
+        if r is None:
+            last_row += 1
+            r = last_row
+            bench = benchmark or (h.benchmark_name or "").strip()
+            init_vals = {
+                "stt": i + 1, "hostname": h.label, "ip": h.ip,
+                "mac": _mac_cell(h.mac), "hệ điều hành & phiên bản": h.os or "—",
+                "tiêu chuẩn đánh giá": bench or need("Tiêu chuẩn đánh giá"),
+            }
+            for k, val in init_vals.items():
+                col = hdr.get(k)
+                if col is not None:
+                    cell = ws.cell(r, col, val)
+                    cell.font = F(11)
+                    cell.border = BORDER
+                    cell.alignment = AL("left" if k in ("hostname", "hệ điều hành & phiên bản", "tiêu chuẩn đánh giá") else "center", "center")
+
+        metrics = {
+            "pass": n_pass,
+            "đạt": n_pass,
+            "failed": n_fail,
+            "không đạt": n_fail,
+            "lỗi thực thi": n_err,
+            "cảnh báo": n_warn,
+            "cần kiểm tra thủ công": n_manual,
+            "n/a": n_na,
+            "chưa đánh giá": n_unass,
+            "tổng tiêu chí": total,
+            "% tuân thủ": pct,
+        }
+        for k, val in metrics.items():
+            col = hdr.get(k)
+            if col is not None:
+                ws.cell(r, col).value = val
+
+
+def _update_va_sheet_inplace(ws, hosts, rows, groups=(), benchmark="") -> None:
+    """Cập nhật số liệu VA trên sheet `VA` hiện có, giữ nguyên cột ghi chú/người dùng."""
+    hdr = _two_row_header_map(ws)
+    ip_col = hdr.get("ip") or 3
+    hn_col = hdr.get("hostname") or 2
+    by_ip_row: dict[str, int] = {}
+    by_hn_row: dict[str, int] = {}
+    last_row = 2
+    for r in range(3, ws.max_row + 1):
+        ip_v = str(ws.cell(r, ip_col).value or "").strip()
+        hn_v = _norm(str(ws.cell(r, hn_col).value or ""))
+        if ip_v or hn_v:
+            last_row = r
+        if ip_v:
+            by_ip_row.setdefault(ip_v, r)
+        if hn_v:
+            by_hn_row.setdefault(hn_v, r)
+
+    for i, h in enumerate(hosts):
+        host_groups = [g for g in groups if h.ip in (g.get("hosts") or [])]
+        gc = Counter(_level(g) for g in host_groups)
+        max_cvss = max((float(g.get("cvss_max") or 0) for g in host_groups), default=0.0)
+        worst_lvl = min((_level(g) for g in host_groups if _level(g)),
+                        key=lambda s: SEV_ORDER.get(s, 9), default="")
+        prios = [str(g.get("priority") or "").strip() for g in host_groups if g.get("priority")]
+        best_prio = min(prios, key=lambda s: {"P1": 1, "P2": 2, "P3": 3, "P4": 4}.get(s, 9), default="")
+        cves = sorted({
+            tok.strip()
+            for g in host_groups
+            for tok in str(g.get("cves") or "").split(",")
+            if tok.strip() and tok.strip() != "—"
+        })
+
+        r = by_ip_row.get(h.ip) or by_hn_row.get(_norm(h.label))
+        if r is None:
+            last_row += 1
+            r = last_row
+            bench = benchmark or (h.benchmark_name or "").strip()
+            init_vals = {
+                "stt": i + 1, "hostname": h.label, "ip": h.ip,
+                "mac": _mac_cell(h.mac), "hệ điều hành & phiên bản": h.os or "—",
+                "tiêu chuẩn đánh giá": bench or need("Tiêu chuẩn đánh giá"),
+            }
+            for k, val in init_vals.items():
+                col = hdr.get(k)
+                if col is not None:
+                    cell = ws.cell(r, col, val)
+                    cell.font = F(11)
+                    cell.border = BORDER
+                    cell.alignment = AL("left" if k in ("hostname", "hệ điều hành & phiên bản", "tiêu chuẩn đánh giá") else "center", "center")
+
+        metrics = {
+            "nghiêm trọng": gc.get("Nghiêm trọng", 0),
+            "cao": gc.get("Cao", 0),
+            "trung bình": gc.get("Trung bình", 0),
+            "thấp": gc.get("Thấp", 0),
+            "thông tin": gc.get("Thông tin", 0),
+            "số lỗ hổng": sum(gc.values()),
+            "điểm cvss sau review": round(max_cvss, 1) if max_cvss else "—",
+            "cvss cao nhất": round(max_cvss, 1) if max_cvss else "—",
+            "mức độ sau review": worst_lvl or "—",
+            "mức độ (báo cáo)": worst_lvl or "—",
+            "ưu tiên": best_prio or "—",
+            "ưu tiên khắc phục": best_prio or "—",
+            "cve": ", ".join(cves) if cves else "—",
+        }
+        for k, val in metrics.items():
+            col = hdr.get(k)
+            if col is not None:
+                ws.cell(r, col).value = clip(val)

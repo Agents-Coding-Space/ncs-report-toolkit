@@ -9,8 +9,8 @@ flowchart LR
     A["projects/&lt;DuAn&gt;/input/<br/>*.nessus · project.json · Master/Checklist"] --> B["python ncs.py parse &lt;DuAn&gt;"]
     B --> C["projects/&lt;DuAn&gt;/work/xlsx/<br/>_VA.xlsx · _Audit.xlsx · _Master.xlsx"]
     C --> D["Review Excel hoặc ncs.py review<br/>(Dropdown · Ảnh hưởng · Ctrl+S)"]
-    D --> E["python ncs.py report &lt;DuAn&gt;<br/>(Tự giải mã + Đồng bộ Master)"]
-    E --> F["projects/&lt;DuAn&gt;/report/<br/>_Master.xlsx · _Report.docx · _Report.pdf"]
+    D --> E["python ncs.py report &lt;DuAn&gt;<br/>(Đọc Master tại work/xlsx · Xuất DOCX)"]
+    E --> F["projects/&lt;DuAn&gt;/report/<br/>_Report.docx (--pdf / --pdf-only nếu cần PDF)"]
 
     C -. "ncs.py mask &lt;DuAn&gt;" .-> M["ai_workspace/&lt;DuAn&gt;/<br/>(Vùng sạch duy nhất cho AI)"]
     M -. "ncs.py unmask &lt;DuAn&gt;" .-> C
@@ -45,8 +45,9 @@ python ncs.py review DEMO --mask
 python ncs.py unmask DEMO
 python ncs.py review DEMO --apply
 
-# 3. Xuất báo cáo cuối (DOCX mặc định, thêm --pdf nếu cần PDF)
-python ncs.py report DEMO --pdf
+# 3. Xuất báo cáo cuối (mặc định chỉ xuất .docx và giữ nguyên work/xlsx/<DuAn>_Master.xlsx)
+#    Thêm --update-master nếu muốn cập nhật số liệu + CVE vào Master; thêm --pdf nếu cần PDF
+python ncs.py report DEMO
 ```
 
 Chạy `python ncs.py` không tham số để mở **menu tương tác tổng**.
@@ -67,8 +68,8 @@ ncs-report-toolkit/
 │   └── <DuAn>/
 │       ├── input/                   # *.nessus, Master*.xlsx, Checklist*.xlsx, project.json
 │       ├── work/                    # manifest.json, <DuAn>_Audit_Review.xlsx, va_groups_vi.json
-│       │   └── xlsx/                # <Hostname>-<IP>/*_{VA,Audit}.xlsx, <DuAn>_Master.xlsx
-│       ├── report/                  # Thành phẩm cuối: <DuAn>_Master.xlsx, _Report.docx, _Report.pdf
+│       │   └── xlsx/                # <Hostname>-<IP>/*_{VA,Audit}.xlsx, <DuAn>_Master.xlsx (nguồn chuẩn)
+│       ├── report/                  # Thành phẩm cuối: <DuAn>_Report.docx (thêm .pdf khi dùng --pdf/--pdf-only)
 │       └── .secret_map.json         # Bảng ánh xạ 2 chiều nằm ngay trong vùng thật
 │
 └── ai_workspace/                    # [VÙNG SẠCH DUY NHẤT AI ĐƯỢC ĐỌC]
@@ -104,11 +105,11 @@ Cú pháp chung: `python ncs.py <lệnh> [TenDuAn] [flags]` (bỏ trống `TenDu
 | Lệnh | Chức năng | Cờ chính |
 | --- | --- | --- |
 | `init [DuAn]` | Tạo `projects/_shared/` + `ai_workspace/`, hoặc khung `projects/<DuAn>/` + `project.json` | `--force` |
-| `parse [DuAn]` | Đọc `.nessus` → Excel VA/Audit/Master trong `work/xlsx/` + `work/manifest.json` | `--all`, `--dry-run`, `--force`, `--mask`, `--nessus PATH` |
+| `parse [DuAn]` | Đọc `.nessus` → Excel VA/Audit/Master trong `work/xlsx/` (tô vàng `FFFFEB9C` dòng thiết bị thuộc phạm vi trong Master) + `work/manifest.json` | `--all`, `--dry-run`, `--force`, `--mask`, `--va-only`, `--audit-only`, `--master-only`, `--nessus PATH` |
 | `review [DuAn]` | Xuất `work/<DuAn>_Audit_Review.xlsx` hoặc áp ngược về `*_Audit.xlsx` | `--all`, `--include-failed`, `--apply [XLSX]`, `--mask`, `--no-unmask` |
-| `mask [DuAn]` | Ẩn danh `work/` → `ai_workspace/<DuAn>/`, giữ map cũ, tự kiểm tra chống rò rỉ | `--all`, `--keywords "A,B"`, `--force`, `--include-nessus` |
+| `mask [DuAn]` | Ẩn danh `work/` → `ai_workspace/<DuAn>/`, giữ map cũ, tự kiểm tra chống rò rỉ | `--all`, `--keywords "A,B"`, `--force`, `--include-nessus`, `--review-only`, `--master-only`, `--va-only`, `--audit-only` |
 | `unmask [DuAn]` | Đồng bộ & giải mã file sửa từ `ai_workspace/` về `work/` + giải mã tại chỗ `work/` | `--all`, `--dry-run`, `--from-ai`, `--in-place`, `--include-nessus` |
-| `report [DuAn]` | Tự giải mã `work/` → đọc review → đồng bộ Master → xuất Word/PDF vào `report/` | `--all`, `--pdf`, `--master-only`, `--no-master`, `--no-audit-read`, `--show-warning`, `--no-unmask` |
+| `report [DuAn]` | Đọc `work/xlsx/<DuAn>_Master.xlsx` + review → xuất `.docx` vào `report/` (tạm tắt PDF mặc định, không ghi đè Master trừ khi dùng `--update-master`) | `--all`, `--update-master`, `--master-only`, `--docx-only`, `--pdf`, `--pdf-only`, `--no-master`, `--no-audit-read`, `--show-warning`, `--no-unmask` |
 | `status [DuAn]` | Bảng trạng thái: số `.nessus`, stages, mask, file AI mới, Review chưa `--apply`, token giả sót | `--all` |
 | `cis <seed\|map\|learn>` | Map Checklist tiếng Việt sang CIS ID đa phiên bản | `seed --checklist ...`, `map --source ...`, `learn <MAPPED_XLSX>` |
 
