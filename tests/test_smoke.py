@@ -1760,6 +1760,92 @@ def main() -> int:
             if got_sub != (sub_desc, sub_sol):
                 fails.append(f"Không nhận nội dung mới hơn từ xlsx/_Master.xlsx: {got_sub!r}")
 
+        # 16. Thẻ MC-xx nhiều đoạn (\n / \n\n) phải tách thành từng <w:p> riêng, không dùng <w:br/> trong Justify
+        mp_docx = out / "multi_para_cards.docx"
+        mp_groups = [
+            {
+                "code": "MC-01",
+                "title": "Lỗ hổng nhiều đoạn",
+                "severity": "Cao",
+                "report_level": "Cao",
+                "cvss_max": 7.5,
+                "cvss_version": "3.1",
+                "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                "exposure": "Cao",
+                "hosts": ["10.0.0.1", "10.0.0.2"],
+                "host_names": ["SRV-01", "SRV-02"],
+                "n_hosts": 2,
+                "cves": "CVE-2024-0001",
+                "mskb": "—",
+                "breakdown": "2 phát hiện (2 Cao)",
+                "description": "Đoạn mô tả 1 có câu dài.\n\nĐoạn mô tả 2 có câu tiếp.",
+                "impact": "Máy 10.0.0.1: Lộ dữ liệu nhạy cảm.\n\nMáy 10.0.0.2: Gián đoạn dịch vụ.\nMáy 10.0.0.3: Leo thang đặc quyền.",
+                "solutions": "- Bước 1: Vá bản cập nhật mới nhất.\n- Bước 2: Giới hạn truy cập mạng.",
+                "n_solution": 0,
+                "_master_locked": {"description", "solutions", "impact"},
+            },
+            {
+                "code": "MC-02",
+                "title": "Lỗ hổng kế tiếp",
+                "severity": "Trung bình",
+                "report_level": "Trung bình",
+                "cvss_max": 5.3,
+                "cvss_version": "3.1",
+                "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                "exposure": "Thấp",
+                "hosts": ["10.0.0.2"],
+                "host_names": ["SRV-02"],
+                "n_hosts": 1,
+                "cves": "CVE-2024-0002",
+                "mskb": "—",
+                "breakdown": "1 phát hiện (1 Trung bình)",
+                "description": "Mô tả MC-02 đơn giản.",
+                "impact": "Ảnh hưởng mức trung bình.",
+                "solutions": "Cập nhật cấu hình an toàn.",
+                "n_solution": 0,
+            },
+        ]
+        mp_host = NesHost(ip="10.0.0.1", hostname="SRV-01", os="Windows Server 2022", os_family="WIN")
+        report.build({"project": PROJ, "date": "09/12/2026", "hosts": [mp_host],
+                      "groups": mp_groups, "checklist": au_ck, "meta": {}},
+                     mp_docx, ROOT / "Assets" / "SAMPLE.docx")
+        mp_doc = Document(str(mp_docx))
+        mp_paras = [p for p in mp_doc.paragraphs
+                    if not (p.style is not None and (p.style.name or "").lower().startswith("toc"))]
+        p_mc1 = next((i for i, p in enumerate(mp_paras) if p.text.strip().startswith("MC-01.")), None)
+        p_mc2 = next((i for i, p in enumerate(mp_paras) if p.text.strip().startswith("MC-02.")), None)
+        if p_mc1 is None or p_mc2 is None or p_mc2 <= p_mc1:
+            fails.append(f"Thứ tự thẻ MC-01 / MC-02 sai khi có nhiều đoạn: mc1={p_mc1}, mc2={p_mc2}")
+        else:
+            mc1_slice = mp_paras[p_mc1:p_mc2]
+            lbl_idx = {}
+            for off, p in enumerate(mc1_slice):
+                tx = p.text.strip()
+                if tx in ("Mô tả", "Ảnh hưởng", "Khuyến nghị") and tx not in lbl_idx:
+                    lbl_idx[tx] = off
+            if set(lbl_idx) != {"Mô tả", "Ảnh hưởng", "Khuyến nghị"}:
+                fails.append(f"MC-01 thiếu mini-title trong đoạn slice: {[p.text.strip() for p in mc1_slice]!r}")
+            else:
+                desc_ps = mc1_slice[lbl_idx["Mô tả"] + 1:lbl_idx["Ảnh hưởng"]]
+                imp_ps = mc1_slice[lbl_idx["Ảnh hưởng"] + 1:lbl_idx["Khuyến nghị"]]
+                rec_ps = mc1_slice[lbl_idx["Khuyến nghị"] + 1:]
+                if len(desc_ps) < 3 or len(imp_ps) != 3 or len(rec_ps) != 2:
+                    fails.append(
+                        f"Số đoạn <w:p> MC-01 sai: desc={len(desc_ps)}, imp={len(imp_ps)}, rec={len(rec_ps)}"
+                    )
+                for sec_name, sec_ps in (("Mô tả", desc_ps), ("Ảnh hưởng", imp_ps), ("Khuyến nghị", rec_ps)):
+                    for sp_idx, p in enumerate(sec_ps):
+                        if list(p._p.iter(qn("w:br"))):
+                            fails.append(f"MC-01 mục {sec_name} đoạn {sp_idx} vẫn còn <w:br/> làm giãn Justify")
+                    if len(sec_ps) >= 2:
+                        sp0 = sec_ps[0]._p.find(".//" + qn("w:spacing"))
+                        if sp0 is None or int(sp0.get(qn("w:after")) or 0) <= 0:
+                            fails.append(f"MC-01 mục {sec_name} thiếu spacing w:after giữa các đoạn tách")
+                for p in imp_ps:
+                    jc = p._p.find(".//" + qn("w:jc"))
+                    if jc is None or jc.get(qn("w:val")) != "both":
+                        fails.append("MC-01 Ảnh hưởng mất pPr căn đều Justify (w:jc=both) trên đoạn tách")
+
     shutil.rmtree(out, ignore_errors=True)
 
     if fails:

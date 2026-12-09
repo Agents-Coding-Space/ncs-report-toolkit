@@ -1054,14 +1054,15 @@ def _fill_finding_cards(doc, groups):
         for ch in children[start + 9:end]:
             delete_element(ch)
 
-    # điền bản gốc
-    _fill_one_card(doc, proto, groups[0])
-    # nhân bản tuần tự: mỗi bản chèn sau bản trước để giữ đúng thứ tự nhóm
+    # Nhân bản hết khung trống trước khi fill (tránh _set_multi_para thêm <w:p> làm lệch proto/cursor)
+    cards = [proto]
     cursor = proto[-1]
-    for g in groups[1:]:
+    for _ in groups[1:]:
         new_els = clone_block(proto, after=cursor)
-        _fill_one_card(doc, new_els, g)
+        cards.append(new_els)
         cursor = new_els[-1]
+    for els, g in zip(cards, groups):
+        _fill_one_card(doc, els, g)
 
 
 def _fill_one_card(doc, els, g):
@@ -1117,8 +1118,14 @@ def _fill_one_card(doc, els, g):
             _text_color(rows[4].cells[1], None)
 
     # Mô tả
-    desc = (g.get("description") or g.get("synopsis") or "").strip()
-    desc = _squash(desc) or g["breakdown"]
+    locked = g.get("_master_locked") or set()
+    raw_desc = (g.get("description") or g.get("synopsis") or "").strip()
+    if "description" in locked and "\n" in raw_desc:
+        desc_lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw_desc.replace("\r\n", "\n").splitlines()]
+        desc_lines = [ln for ln in desc_lines if ln]
+        desc = "\n".join(desc_lines) if desc_lines else g["breakdown"]
+    else:
+        desc = _squash(raw_desc) or g["breakdown"]
     if desc and desc[-1] not in ".!?…":
         desc += "."
     extra = []
@@ -1126,21 +1133,27 @@ def _fill_one_card(doc, els, g):
         extra.append(f"Bản vá/Advisory liên quan: {_kb_list(g['mskb'])}.")
     extra.append(f"Phân bố mức độ: {g['breakdown']}; ảnh hưởng "
                  f"{g['n_hosts']} máy chủ.")
-    _set_para_text(Paragraph(els[4], doc), " ".join([desc] + extra))
+    desc_full = (desc + ("\n" if "\n" in desc else " ") + " ".join(extra)) if extra else desc
+    _set_multi_para(Paragraph(els[4], doc), desc_full)
     _keep_with_next(Paragraph(els[3], doc))
 
-    _set_para_text(Paragraph(els[6], doc), _impact_text(g),
-                   highlight=not (g.get("impact") or "").strip())
+    _set_multi_para(Paragraph(els[6], doc), _impact_text(g),
+                    highlight=not (g.get("impact") or "").strip())
     _keep_with_next(Paragraph(els[5], doc))
 
-    rec = _squash(g["solutions"])
+    raw_sol = str(g.get("solutions") or "").strip()
+    if "solutions" in locked and "\n" in raw_sol:
+        sol_lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw_sol.replace("\r\n", "\n").splitlines()]
+        rec = "\n".join(ln for ln in sol_lines if ln)
+    else:
+        rec = _squash(raw_sol)
     if rec and rec != "—":
         if g["n_solution"]:
             rec += f" (còn {g['n_solution']} khuyến nghị khác trong tệp đính kèm)."
-        _set_para_text(Paragraph(els[8], doc), rec)
+        _set_multi_para(Paragraph(els[8], doc), rec)
     else:
-        _set_para_text(Paragraph(els[8], doc), _need("Khuyến nghị khắc phục"),
-                       highlight=True)
+        _set_multi_para(Paragraph(els[8], doc), _need("Khuyến nghị khắc phục"),
+                        highlight=True)
     _keep_with_next(Paragraph(els[7], doc))
 
 
@@ -1173,6 +1186,69 @@ def _set_para_text(p: Paragraph, text: str, highlight: bool = False):
     if highlight:
         _highlight_run(run)
     return run
+
+
+def _ensure_min_space_after(p_el, after_twips: str = "80") -> None:
+    pPr = p_el.find(qn("w:pPr"))
+    if pPr is None:
+        pPr = OxmlElement("w:pPr")
+        p_el.insert(0, pPr)
+    sp = pPr.find(qn("w:spacing"))
+    if sp is None:
+        sp = OxmlElement("w:spacing")
+        pPr.append(sp)
+    cur = sp.get(qn("w:after"))
+    if cur is None or cur == "0":
+        sp.set(qn("w:after"), after_twips)
+
+
+def _set_multi_para(p: Paragraph, text: str, highlight: bool = False) -> list:
+    """Tách mọi dòng xuống hàng (`\\n`) thành từng `<w:p>` riêng để tránh `<w:br/>` làm giãn chữ Justify."""
+    norm = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in norm.split("\n")]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        _set_para_text(p, "", highlight=highlight)
+        return [p._p]
+
+    orig_ppr = p._p.find(qn("w:pPr"))
+    proto_ppr = copy.deepcopy(orig_ppr) if orig_ppr is not None else None
+    proto_rpr = None
+    if p.runs:
+        rpr = p.runs[0]._r.find(qn("w:rPr"))
+        if rpr is not None:
+            proto_rpr = copy.deepcopy(rpr)
+            for hl in proto_rpr.findall(qn("w:highlight")):
+                proto_rpr.remove(hl)
+
+    _set_para_text(p, lines[0], highlight=highlight)
+    if len(lines) == 1:
+        return [p._p]
+
+    _ensure_min_space_after(p._p)
+    created = [p._p]
+    cursor = p._p
+    for idx, line in enumerate(lines[1:], 1):
+        new_p = OxmlElement("w:p")
+        if proto_ppr is not None:
+            new_p.append(copy.deepcopy(proto_ppr))
+        if idx < len(lines) - 1:
+            _ensure_min_space_after(new_p)
+        new_r = OxmlElement("w:r")
+        if proto_rpr is not None:
+            new_r.append(copy.deepcopy(proto_rpr))
+        if highlight:
+            _highlight_run(new_r)
+        wt = OxmlElement("w:t")
+        if line.startswith(" ") or line.endswith(" "):
+            wt.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        wt.text = line
+        new_r.append(wt)
+        new_p.append(new_r)
+        cursor.addnext(new_p)
+        cursor = new_p
+        created.append(new_p)
+    return created
 
 
 def _keep_with_next(p: Paragraph) -> None:
