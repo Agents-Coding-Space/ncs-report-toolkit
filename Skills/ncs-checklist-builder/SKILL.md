@@ -8,9 +8,9 @@ description: "Dựng Checklist đánh giá cấu hình an toàn (NCS) cho một 
 Sinh `Checklist_<DuAn>.xlsx` **đúng schema, đúng nguồn, không bịa dữ liệu** để
 `ncs-report-toolkit` đọc được ngay mà không cần sửa tay.
 
-> **Vị trí lưu chuẩn:** `inputs/<DuAn>/Checklist_<DuAn>.xlsx` (cùng chỗ với `*.nessus`
-> và `Master.xlsx` của dự án). `parse_nessus.py` tự dò file này khi chạy
-> `--system <DuAn>` mà không cần truyền `--checklist`.
+> **Vị trí lưu chuẩn:** `projects/<DuAn>/input/Checklist_<DuAn>.xlsx` (cùng chỗ với `*.nessus`,
+> `Master.xlsx` và `project.json` của dự án; hoặc legacy `inputs/<DuAn>/`). `ncs.py parse <DuAn>`
+> tự dò file này mà không cần truyền `--checklist`.
 
 - Quy chuẩn cứng về file đầu ra: [`references/checklist_schema.md`](references/checklist_schema.md)
 - Bộ câu hỏi phỏng vấn bắt buộc: [`references/intake_questions.md`](references/intake_questions.md)

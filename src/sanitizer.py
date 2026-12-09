@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import bisect
 import functools
+import hashlib
 import ipaddress
 import json
 import os
@@ -279,6 +280,7 @@ class SecretMap:
         self.categories: dict[str, str] = {}
         self._ci_forward: dict[str, str] = {}
         self._rejected: set[tuple[str, str]] = set()
+        self.files: dict[str, dict] = {}
 
     @classmethod
     def load(cls, path: str | Path) -> "SecretMap":
@@ -292,6 +294,11 @@ class SecretMap:
         sm.forward = {str(k): str(v) for k, v in (data.get("forward") or {}).items()}
         sm.reverse = {str(k): str(v) for k, v in (data.get("reverse") or {}).items()}
         sm.categories = {str(k): str(v) for k, v in (data.get("categories") or {}).items()}
+        sm.files = {
+            str(k): dict(v)
+            for k, v in (data.get("files") or {}).items()
+            if isinstance(v, dict)
+        }
         if not sm.reverse and sm.forward:
             sm.reverse = {v: k for k, v in sm.forward.items()}
         for real, _ in sm.forward.items():
@@ -310,6 +317,8 @@ class SecretMap:
             "reverse": self.reverse,
             "categories": self.categories,
         }
+        if self.files:
+            payload["files"] = self.files
         p.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return p
 
@@ -935,11 +944,22 @@ def _resolve_out_file(target_file: Path, out_arg: str | Path | None,
     return out / new_name
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def mask_path(target: str | Path, out_dir: str | Path | None = None,
               map_path: str | Path | None = None,
               master_path: str | Path | None = None,
               keywords: list[str] | None = None,
-              *, include_nessus: bool = False) -> dict:
+              *, include_nessus: bool = False,
+              incremental: bool = False,
+              force: bool = False,
+              track_state: bool = False) -> dict:
     """Ẩn danh tệp hoặc thư mục → bản sạch + secret_map.json (mặc định loại trừ .nessus)."""
     src = Path(target)
     if not src.exists():
@@ -952,10 +972,33 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         out_root = Path(out_dir) if out_dir else (Path("Masked") if src.is_file() else (Path("Masked") / src.name))
         sm_existing = SecretMap.load(mpath)
         return {"out": str(out_root), "map": str(mpath), "files": [],
-                "entries": len(sm_existing.forward), "skipped_nessus": skipped_nessus}
+                "entries": len(sm_existing.forward), "skipped_nessus": skipped_nessus,
+                "skipped_unchanged": 0}
 
     sm = SecretMap.load(mpath)
     known_ips: set[str] = {k for k, c in sm.categories.items() if c == "ip"}
+
+    out_root_dir = Path(out_dir) if out_dir else (Path("Masked") if src.is_file() else (Path("Masked") / src.name))
+    do_incr = bool(src.is_dir() and incremental and not force)
+    record_state = bool(track_state or incremental or force)
+    src_hashes: dict[Path, str] = {}
+    to_process = files
+    unchanged: list[Path] = []
+    if do_incr or record_state:
+        for f in files:
+            src_hashes[f] = _sha256_file(f)
+    if do_incr:
+        changed: list[Path] = []
+        for f in files:
+            rel = f.relative_to(src).as_posix()
+            st = sm.files.get(rel) or {}
+            ai_rel = st.get("ai_rel") or ""
+            ai_file = (out_root_dir / ai_rel) if ai_rel else None
+            if st.get("src_sha256") == src_hashes[f] and ai_file is not None and ai_file.is_file():
+                unchanged.append(f)
+            else:
+                changed.append(f)
+        to_process = changed
 
     # Phase 1: Seed từ --keywords, Master*.xlsx và .nessus
     for kw in keywords or ():
@@ -979,16 +1022,16 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         seen_masters.add(key)
         _seed_from_master(sm, mp, known_ips)
 
-    for f in files:
+    for f in to_process:
         if f.name.lower() == "manifest.json":
             _seed_from_manifest(sm, f, known_ips)
         elif f.suffix.lower() == ".nessus":
             _seed_from_nessus(sm, f, known_ips)
 
-    _seed_from_host_ip_names(sm, src, files, known_ips)
+    _seed_from_host_ip_names(sm, src, to_process, known_ips)
 
     # Phase 2: Discover từ tên file/thư mục + nội dung
-    for f in files:
+    for f in to_process:
         if src.is_dir():
             rel = f.relative_to(src)
             for part in rel.parts:
@@ -1008,16 +1051,26 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         written.append(str(dst))
         out_root = dst
     else:
-        out_root = Path(out_dir) if out_dir else (Path("Masked") / src.name)
+        out_root = out_root_dir
         out_root.mkdir(parents=True, exist_ok=True)
-        for f in files:
-            dst = out_root / _rewrite_rel_path(f.relative_to(src), fn)
+        for f in to_process:
+            rel_path = f.relative_to(src)
+            dst = out_root / _rewrite_rel_path(rel_path, fn)
             _apply_file_transform(f, dst, fn)
             written.append(str(dst))
+            if record_state:
+                sm.files[rel_path.as_posix()] = {
+                    "ai_rel": dst.relative_to(out_root).as_posix(),
+                    "src_sha256": src_hashes.get(f) or _sha256_file(f),
+                    "src_mtime_ns": f.stat().st_mtime_ns,
+                    "ai_sha256": _sha256_file(dst),
+                    "ai_mtime_ns": dst.stat().st_mtime_ns,
+                }
 
     sm.save(mpath)
     return {"out": str(out_root), "map": str(mpath), "files": written,
-            "entries": len(sm.forward), "skipped_nessus": skipped_nessus}
+            "entries": len(sm.forward), "skipped_nessus": skipped_nessus,
+            "skipped_unchanged": len(unchanged)}
 
 
 def _apply_file_transform(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
@@ -1193,20 +1246,31 @@ def check_path(target: str | Path, map_path: str | Path | None = None) -> list[d
 
 # ---------------------------------------------------------------- giải mã tại chỗ trên outputs/
 def find_secret_map(project_name_or_dir: str | Path, root: Path | None = None) -> Path | None:
-    """Tìm `<TenDuAn>_secret_map.json` trong `Masked/.maps/` (hỗ trợ bỏ hậu tố `_vN`)."""
+    """Tìm `.secret_map.json` trong `projects/<DuAn>/` hoặc fallback `Masked/.maps/` (hỗ trợ bỏ `_vN`)."""
     base = Path(root) if root is not None else Path(".")
     p = Path(project_name_or_dir)
     is_file_hint = p.is_file() or (not p.is_dir() and p.suffix.lower() in (TEXT_EXTS | {".xlsx", ".docx", ".pdf"}))
-    name = (p.parent.name if is_file_hint else p.name).strip()
+    if is_file_hint:
+        name = (p.parent.parent.name if p.parent.name == "work" else p.parent.name).strip()
+    else:
+        name = (p.parent.name if p.name == "work" else p.name).strip()
     if not name:
-        return None
-    maps_dir = base / "Masked" / ".maps"
-    if not maps_dir.is_dir():
         return None
     candidates = [name]
     stripped = re.sub(r"_v\d+$", "", name)
     if stripped and stripped not in candidates:
         candidates.append(stripped)
+
+    proj_root = base / "projects"
+    if proj_root.is_dir():
+        for cand_name in candidates:
+            cand = proj_root / cand_name / ".secret_map.json"
+            if cand.is_file():
+                return cand
+
+    maps_dir = base / "Masked" / ".maps"
+    if not maps_dir.is_dir():
+        return None
     for cand_name in candidates:
         cand = maps_dir / f"{cand_name}_secret_map.json"
         if cand.is_file():
@@ -1371,7 +1435,7 @@ def unmask_in_place(target: str | Path, map_path: str | Path,
     }
 
 
-def _resolve_map_for_target(target: Path, map_arg: str | None, root: Path | None) -> Path | None:
+def _resolve_map_for_target(target: Path, map_arg: str | Path | None, root: Path | None) -> Path | None:
     if map_arg:
         cand = Path(map_arg)
         if cand.is_file():
@@ -1379,6 +1443,14 @@ def _resolve_map_for_target(target: Path, map_arg: str | None, root: Path | None
         print(f"  [WARN] không thấy secret_map: {cand}")
         return None
     search_dir = target.parent if target.is_file() else target
+    cur = search_dir
+    for _ in range(4):
+        cand = cur / ".secret_map.json"
+        if cand.is_file():
+            return cand
+        if cur.parent == cur:
+            break
+        cur = cur.parent
     roots: list[Path] = [search_dir.parent.parent, search_dir.parent]
     if root is not None:
         roots.append(Path(root))
@@ -1389,7 +1461,7 @@ def _resolve_map_for_target(target: Path, map_arg: str | None, root: Path | None
     return None
 
 
-def auto_unmask_xlsx(target: str | Path, map_arg: str | None = None,
+def auto_unmask_xlsx(target: str | Path, map_arg: str | Path | None = None,
                      no_unmask: bool = False, root: Path | None = None) -> dict | None:
     """Tự giải mã token ẩn danh trên file/thư mục Excel trước bước tổng hợp; cảnh báo khi thiếu map."""
     tpath = Path(target)
@@ -1420,3 +1492,162 @@ def auto_unmask_xlsx(target: str | Path, map_arg: str | None = None,
         print(f"  [WARN] Phát hiện {len(found)} token dạng ẩn danh trong Excel "
               f"(vd: {samples}) — kiểm tra tránh lọt vào báo cáo.")
     return None
+
+
+def find_modified_ai_files(project_paths, *, include_nessus: bool = False) -> list[str]:
+    """Liệt kê các file trong `ai_workspace/<DuAn>/` có thay đổi sau lần mask gần nhất."""
+    ai_dir = Path(project_paths.ai_dir)
+    if not ai_dir.is_dir():
+        return []
+    mpath = Path(project_paths.secret_map_path)
+    sm = SecretMap.load(mpath) if mpath.is_file() else SecretMap()
+    by_ai_rel: dict[str, tuple[str, dict]] = {}
+    for wrel, st in sm.files.items():
+        if isinstance(st, dict) and st.get("ai_rel"):
+            by_ai_rel[str(st["ai_rel"])] = (wrel, st)
+
+    work_dir = Path(project_paths.work_dir)
+    ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
+    fn = _build_replacer(sm.reverse, ci_fakes) if sm.reverse else (lambda s: s)
+
+    files, _ = _collect_target_files(ai_dir, include_nessus=include_nessus)
+    changed: list[str] = []
+    for af in files:
+        ai_rel = af.relative_to(ai_dir).as_posix()
+        rec = by_ai_rel.get(ai_rel)
+        if rec is not None:
+            wrel, st = rec
+            work_f = work_dir / wrel
+            if _sha256_file(af) != st.get("ai_sha256") or not work_f.is_file():
+                changed.append(ai_rel)
+        else:
+            dst = work_dir / _rewrite_rel_path(Path(ai_rel), fn)
+            if not dst.exists() or af.stat().st_mtime_ns > dst.stat().st_mtime_ns:
+                changed.append(ai_rel)
+    return sorted(changed)
+
+
+def sync_unmask_project(project_paths, *, dry_run: bool = False,
+                        from_ai: bool = True, in_place: bool = True,
+                        include_nessus: bool = False) -> dict:
+    """Đồng bộ & giải mã từ `ai_workspace/<DuAn>/` về `work/` và/hoặc giải mã tại chỗ trên `work/`."""
+    mpath = Path(project_paths.secret_map_path)
+    if not mpath.is_file():
+        raise FileNotFoundError(
+            f"Không tìm thấy {mpath.name} cho dự án '{project_paths.name}' — hãy chạy `ncs.py mask {project_paths.name}` trước."
+        )
+
+    sm = SecretMap.load(mpath)
+    ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
+    fn = _build_replacer(sm.reverse, ci_fakes)
+
+    ai_dir = Path(project_paths.ai_dir)
+    work_dir = Path(project_paths.work_dir)
+    synced_files: list[str] = []
+    sync_hits: list[dict] = []
+    unresolved: list[dict] = []
+    locked: list[str] = []
+    skipped_nessus = 0
+
+    if from_ai and ai_dir.is_dir():
+        by_ai_rel: dict[str, tuple[str, dict]] = {
+            str(st["ai_rel"]): (wrel, st)
+            for wrel, st in sm.files.items()
+            if isinstance(st, dict) and st.get("ai_rel")
+        }
+        ai_files, sk_ai = _collect_target_files(ai_dir, include_nessus=include_nessus)
+        skipped_nessus += sk_ai
+
+        for af in ai_files:
+            ai_rel = af.relative_to(ai_dir).as_posix()
+            rec = by_ai_rel.get(ai_rel)
+            if rec is not None:
+                work_rel, st = rec
+                dst = work_dir / work_rel
+                needs_sync = (_sha256_file(af) != st.get("ai_sha256")) or (not dst.is_file())
+            else:
+                work_rel = _rewrite_rel_path(Path(ai_rel), fn).as_posix()
+                dst = work_dir / work_rel
+                needs_sync = (not dst.exists()) or (af.stat().st_mtime_ns > dst.stat().st_mtime_ns)
+
+            if not needs_sync:
+                continue
+
+            ext = af.suffix.lower()
+            found: list[dict] = []
+            if ext in (TEXT_EXTS | {".xlsx", ".docx"}):
+                found = detect_masked_tokens(af, map_path=mpath, extensions={ext},
+                                             include_nessus=include_nessus)
+            resolved = [h for h in found if h.get("real") is not None]
+            unres = [h for h in found if h.get("real") is None]
+            for h in resolved:
+                h["file"] = work_rel
+            for h in unres:
+                h["file"] = ai_rel
+            unresolved.extend(unres)
+
+            if dry_run:
+                synced_files.append(work_rel)
+                sync_hits.extend(resolved)
+                continue
+
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp_f = dst.with_name(f".~sync_{dst.stem}_{os.getpid()}{dst.suffix}")
+            try:
+                _apply_file_transform(af, tmp_f, fn)
+                os.replace(tmp_f, dst)
+            except PermissionError:
+                locked.append(work_rel)
+                continue
+            finally:
+                if tmp_f.exists():
+                    try:
+                        tmp_f.unlink()
+                    except OSError:
+                        pass
+
+            synced_files.append(work_rel)
+            sync_hits.extend(resolved)
+            sm.files[work_rel] = {
+                "ai_rel": ai_rel,
+                "src_sha256": _sha256_file(dst),
+                "src_mtime_ns": dst.stat().st_mtime_ns,
+                "ai_sha256": _sha256_file(af),
+                "ai_mtime_ns": af.stat().st_mtime_ns,
+            }
+
+        if not dry_run and synced_files:
+            sm.save(mpath)
+
+    in_place_res = {
+        "files_scanned": 0,
+        "files_changed": [],
+        "replacements": 0,
+        "hits": [],
+        "unresolved": [],
+        "locked": [],
+        "skipped_nessus": 0,
+    }
+    if in_place and work_dir.is_dir():
+        exts = {".xlsx", ".nessus"} if include_nessus else {".xlsx"}
+        in_place_res = unmask_in_place(
+            work_dir, mpath, dry_run=dry_run, extensions=exts, include_nessus=include_nessus,
+        )
+        skipped_nessus += int(in_place_res.get("skipped_nessus") or 0)
+        for lk in in_place_res.get("locked") or []:
+            if lk not in locked:
+                locked.append(lk)
+        unresolved.extend(in_place_res.get("unresolved") or [])
+
+    return {
+        "map": str(mpath),
+        "synced_files": synced_files,
+        "sync_hits": sync_hits,
+        "in_place_files": in_place_res["files_changed"],
+        "in_place_replacements": in_place_res["replacements"],
+        "in_place_hits": in_place_res["hits"],
+        "files_scanned": in_place_res["files_scanned"],
+        "locked": locked,
+        "unresolved": unresolved,
+        "skipped_nessus": skipped_nessus,
+    }

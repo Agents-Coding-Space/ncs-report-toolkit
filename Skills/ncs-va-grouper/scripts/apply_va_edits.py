@@ -258,8 +258,11 @@ def learn(cache_path: Path, groups: dict[str, dict], llm_codes: set[str]) -> tup
 
 
 def update_manifest(system_dir: Path, payload: dict) -> Path | None:
-    """Cập nhật `outputs/<DuAn>/manifest.json`: va_groups_vi=true + stage 'va_enrich'."""
-    path = Path(system_dir) / "manifest.json"
+    """Cập nhật `manifest.json` (ở `system_dir` hoặc thư mục cha `work/`): va_groups_vi=true + stage 'va_enrich'."""
+    base = Path(system_dir)
+    path = base / "manifest.json"
+    if not path.exists() and (base.parent / "manifest.json").exists():
+        path = base.parent / "manifest.json"
     if not path.exists():
         return None
     try:

@@ -15,6 +15,9 @@ credentials*
 # Dữ liệu khách hàng & sản phẩm (chỉ giữ file hướng dẫn)
 # Lưu ý: Windows git so khớp KHÔNG phân biệt hoa/thường → không khai báo riêng "Outputs/"
 Evidence/
+projects/*
+!projects/README.md
+ai_workspace/
 inputs/*
 !inputs/README.md
 outputs/*

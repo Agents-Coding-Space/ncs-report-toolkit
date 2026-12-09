@@ -1,0 +1,275 @@
+"""Integration test toàn vòng đời CLI thống nhất (`ncs.py`) — chạy OFFLINE.
+
+    python tests/test_cli_unified.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from docx import Document
+from openpyxl import load_workbook
+
+ROOT = Path(__file__).resolve().parent.parent
+PY = sys.executable
+FIX = ROOT / "tests" / "fixtures"
+MASTER_TPL = ROOT / "Assets" / "Master.xlsx"
+
+
+def run_ncs(ws_root: Path, *args: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env["NCS_ROOT"] = str(ws_root)
+    return subprocess.run(
+        [PY, "ncs.py", *args],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def _out_of(p: subprocess.CompletedProcess) -> str:
+    return f"rc={p.returncode}\nSTDOUT:\n{p.stdout}\nSTDERR:\n{p.stderr}"
+
+
+def _prepare_master(dst: Path) -> None:
+    shutil.copy2(MASTER_TPL, dst)
+    wb = load_workbook(dst)
+    ws1 = wb["1. Thông tin khách hàng"]
+    ws1["B4"] = "Tập đoàn Alpha"
+    ws1["B5"] = "Hệ thống Core Demo"
+    ws1["B6"] = "HD-2026/ALPHA-01"
+    ws1["B7"] = "Nguyễn Văn An"
+    ws2 = wb["2. Danh mục tài sản"]
+    ws2["B7"] = "SRV-LNX01"
+    ws2["C7"] = "10.0.0.1"
+    ws2["K7"] = "DMZ"
+    ws2["B8"] = "SRV-WIN02"
+    ws2["C8"] = "10.0.0.2"
+    ws2["K8"] = "LAN"
+    wb.save(dst)
+    wb.close()
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="ncs_v2_cli_"))
+    fails: list[str] = []
+    try:
+        # 1. init chung + init DEMO
+        p0 = run_ncs(tmp, "init")
+        if p0.returncode != 0 or not (tmp / "projects" / "_shared").is_dir() or not (tmp / "ai_workspace").is_dir():
+            fails.append(f"ncs.py init thất bại: {_out_of(p0)}")
+
+        p1 = run_ncs(tmp, "init", "DEMO")
+        demo_root = tmp / "projects" / "DEMO"
+        pjson = demo_root / "input" / "project.json"
+        if p1.returncode != 0 or not pjson.is_file():
+            fails.append(f"ncs.py init DEMO thất bại: {_out_of(p1)}")
+        for sub in ("input", "work", "report"):
+            if not (demo_root / sub).is_dir():
+                fails.append(f"init DEMO thiếu thư mục {sub}/")
+
+        cfg = json.loads(pjson.read_text(encoding="utf-8"))
+        for key in ("customer", "system_name", "period", "staff", "date",
+                    "zone_default", "zones", "checklist", "master", "assets", "keywords"):
+            if key not in cfg:
+                fails.append(f"project.json thiếu trường '{key}'")
+        cfg["customer"] = "Tập đoàn Alpha"
+        cfg["keywords"] = ["Tập đoàn Alpha", "Core Demo Secret"]
+        cfg["zones"] = {"10.0.0.1": "DMZ", "10.0.0.2": "LAN"}
+        pjson.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        shutil.copy2(FIX / "fixture_small.nessus", demo_root / "input" / "scan.nessus")
+        _prepare_master(demo_root / "input" / "Master_DEMO.xlsx")
+
+        # 2. parse DEMO --mask
+        p2 = run_ncs(tmp, "parse", "DEMO", "--mask")
+        if p2.returncode != 0:
+            fails.append(f"ncs.py parse DEMO --mask thất bại: {_out_of(p2)}")
+
+        work_dir = demo_root / "work"
+        ai_dir = tmp / "ai_workspace" / "DEMO"
+        smap_path = demo_root / ".secret_map.json"
+        if not (work_dir / "manifest.json").is_file():
+            fails.append("parse không tạo work/manifest.json")
+        if not list((work_dir / "xlsx").rglob("*_VA.xlsx")):
+            fails.append("parse không tạo *_VA.xlsx trong work/xlsx/")
+        if not ai_dir.is_dir() or not list(ai_dir.rglob("*_VA.xlsx")):
+            fails.append("parse --mask không tạo file sạch trong ai_workspace/DEMO/")
+        if not smap_path.is_file():
+            fails.append("parse --mask không tạo projects/DEMO/.secret_map.json")
+        if list(ai_dir.rglob("*.nessus")):
+            fails.append("ai_workspace/DEMO/ không được chứa .nessus")
+        if (tmp / "Restored").exists() or (tmp / "Masked").exists():
+            fails.append("Luồng mới không được tạo Restored/ hay Masked/")
+
+        smap_before = json.loads(smap_path.read_text(encoding="utf-8"))
+        ip1_fake = smap_before["forward"].get("10.0.0.1")
+        ip2_fake = smap_before["forward"].get("10.0.0.2")
+        if not ip1_fake or not ip2_fake:
+            fails.append(f".secret_map.json thiếu IP thật: {smap_before['forward']}")
+
+        va_ai = next(ai_dir.rglob("*_VA.xlsx"))
+        va_ai_mtime_before = va_ai.stat().st_mtime_ns
+
+        # parse lại không --force phải tạo DEMO_v2 (không ghi đè DEMO/work/)
+        p2_v2 = run_ncs(tmp, "parse", "DEMO")
+        if p2_v2.returncode != 0 or not (tmp / "projects" / "DEMO_v2" / "work" / "manifest.json").is_file():
+            fails.append(f"parse lại không --force phải tạo DEMO_v2: {_out_of(p2_v2)}")
+        shutil.rmtree(tmp / "projects" / "DEMO_v2", ignore_errors=True)
+
+        # 3. review DEMO --mask (incremental + giữ nguyên ánh xạ cũ)
+        time.sleep(0.05)
+        p3 = run_ncs(tmp, "review", "DEMO", "--mask")
+        if p3.returncode != 0:
+            fails.append(f"ncs.py review DEMO --mask thất bại: {_out_of(p3)}")
+        rev_work = work_dir / "DEMO_Audit_Review.xlsx"
+        if not rev_work.is_file():
+            fails.append(f"review không tạo {rev_work}")
+        rev_ai = next((f for f in ai_dir.glob("*_Audit_Review.xlsx")), None)
+        if rev_ai is None:
+            fails.append("review --mask không đẩy Audit_Review.xlsx sang ai_workspace/DEMO/")
+
+        smap_after_rev = json.loads(smap_path.read_text(encoding="utf-8"))
+        if smap_after_rev["forward"].get("10.0.0.1") != ip1_fake or smap_after_rev["forward"].get("10.0.0.2") != ip2_fake:
+            fails.append("mask lần 2 làm đổi ánh xạ IP giả cũ")
+        if va_ai.stat().st_mtime_ns != va_ai_mtime_before:
+            fails.append("incremental mask đã ghi đè lại *_VA.xlsx không thay đổi trong ai_workspace/")
+
+        # 4. Sửa bản masked trong ai_workspace + dán token giả vào *_Audit.xlsx trong work/
+        if rev_ai is not None:
+            wb_ai = load_workbook(rev_ai)
+            ws_det = wb_ai["Chi tiết từng máy"]
+            edited_code = ""
+            for rr in range(7, ws_det.max_row + 1):
+                cval = str(ws_det.cell(rr, 5).value or "").strip()
+                if cval:
+                    edited_code = cval
+                    ws_det.cell(rr, 13, "Cảnh báo")
+                    ws_det.cell(rr, 16, f"AI kiểm tra trên {ip1_fake} thuộc KHACH_HANG_01")
+                    break
+            wb_ai.save(rev_ai)
+            wb_ai.close()
+        else:
+            edited_code = ""
+
+        real_audit = next(work_dir.rglob("*10.0.0.2*_Audit.xlsx"))
+        wb_au = load_workbook(real_audit)
+        ws_au = wb_au["Checklist"]
+        for rr in range(7, ws_au.max_row + 1):
+            if str(ws_au.cell(rr, 2).value or "").strip():
+                ws_au.cell(rr, 10, f"Tham chiếu từ {ip2_fake}")
+                break
+        wb_au.save(real_audit)
+        wb_au.close()
+
+        # 5. status DEMO cảnh báo ai_workspace mới + token giả trong work/
+        pst = run_ncs(tmp, "status", "DEMO")
+        if pst.returncode != 0 or "ai_workspace có" not in (pst.stdout or "") or "token giả" not in (pst.stdout or ""):
+            fails.append(f"status DEMO thiếu cảnh báo: {_out_of(pst)}")
+
+        # 6. unmask DEMO --dry-run (không sửa file) -> unmask DEMO
+        rev_bytes_before = rev_work.read_bytes()
+        au_bytes_before = real_audit.read_bytes()
+        p_dry = run_ncs(tmp, "unmask", "DEMO", "--dry-run")
+        if p_dry.returncode != 0 or f"{ip2_fake} -> 10.0.0.2" not in (p_dry.stdout or ""):
+            fails.append(f"unmask --dry-run sai: {_out_of(p_dry)}")
+        if rev_work.read_bytes() != rev_bytes_before or real_audit.read_bytes() != au_bytes_before:
+            fails.append("unmask --dry-run đã sửa file trên đĩa")
+
+        p_um = run_ncs(tmp, "unmask", "DEMO")
+        if p_um.returncode != 0:
+            fails.append(f"unmask DEMO thất bại: {_out_of(p_um)}")
+        if (tmp / "Restored").exists():
+            fails.append("unmask không được tạo Restored/")
+
+        wb_rev_chk = load_workbook(rev_work, data_only=True)
+        ws_det_chk = wb_rev_chk["Chi tiết từng máy"]
+        synced_txt = next(
+            (str(ws_det_chk.cell(rr, 16).value or "")
+             for rr in range(7, ws_det_chk.max_row + 1)
+             if str(ws_det_chk.cell(rr, 5).value or "").strip() == edited_code),
+            "",
+        )
+        wb_rev_chk.close()
+        if "10.0.0.1" not in synced_txt or "Tập đoàn Alpha" not in synced_txt or ip1_fake in synced_txt:
+            fails.append(f"unmask đồng bộ Audit_Review từ ai_workspace sai: {synced_txt!r}")
+
+        wb_au_chk = load_workbook(real_audit, data_only=False)
+        in_place_txt = str(wb_au_chk["Checklist"].cell(7, 10).value or "")
+        wb_au_chk.close()
+        if "10.0.0.2" not in in_place_txt or ip2_fake in in_place_txt:
+            fails.append(f"unmask giải mã tại chỗ *_Audit.xlsx sai: {in_place_txt!r}")
+
+        # 7. review DEMO --apply -> touch Audit_Review mới hơn -> status + report DEMO
+        p_app = run_ncs(tmp, "review", "DEMO", "--apply")
+        if p_app.returncode != 0:
+            fails.append(f"review DEMO --apply thất bại: {_out_of(p_app)}")
+
+        time.sleep(0.05)
+        os.utime(rev_work, None)
+        pst2 = run_ncs(tmp, "status", "DEMO")
+        if pst2.returncode != 0 or "chưa --apply" not in (pst2.stdout or ""):
+            fails.append(f"status DEMO phải cảnh báo Audit_Review mới hơn *_Audit.xlsx: {_out_of(pst2)}")
+
+        p_rep = run_ncs(tmp, "report", "DEMO")
+        if p_rep.returncode != 0:
+            fails.append(f"report DEMO thất bại: {_out_of(p_rep)}")
+        if "chưa --apply" not in (p_rep.stdout or ""):
+            fails.append(f"report DEMO phải in [WARN] Audit_Review chưa --apply: {_out_of(p_rep)}")
+
+        rep_docx = demo_root / "report" / "DEMO_Report.docx"
+        rep_master = demo_root / "report" / "DEMO_Master.xlsx"
+        if not rep_docx.is_file() or rep_docx.stat().st_size < 1000:
+            fails.append("report không sinh DEMO_Report.docx trong projects/DEMO/report/")
+        if not rep_master.is_file():
+            fails.append("report không sinh DEMO_Master.xlsx trong projects/DEMO/report/")
+        if rep_docx.is_file():
+            doc = Document(str(rep_docx))
+            txt_blob = "\n".join(
+                [pa.text or "" for pa in doc.paragraphs]
+                + [c.text or "" for t in doc.tables for r in t.rows for c in r.cells]
+            )
+            for fake in (ip1_fake, ip2_fake, "KHACH_HANG_01"):
+                if fake in txt_blob:
+                    fails.append(f"DEMO_Report.docx vẫn còn token giả '{fake}'")
+            if "Tập đoàn Alpha" not in txt_blob or "10.0.0.1" not in txt_blob:
+                fails.append("DEMO_Report.docx thiếu dữ liệu thật từ project.json / Master")
+
+        man = json.loads((work_dir / "manifest.json").read_text(encoding="utf-8"))
+        if "report" not in (man.get("stages_done") or []):
+            fails.append(f"manifest.json thiếu stage 'report': {man.get('stages_done')}")
+
+        # 8. cis subcommands
+        cis_seed = tmp / "ck_seed.xlsx"
+        cis_map = tmp / "ck_mapped.xlsx"
+        cis_cache = tmp / "cis_cache.json"
+        pc1 = run_ncs(tmp, "cis", "seed", "--checklist", str(FIX / "checklist_cis.xlsx"), "--out", str(cis_seed))
+        pc2 = run_ncs(tmp, "cis", "map", "--checklist", str(cis_seed),
+                      "--source", str(FIX / "cis_v2.audit"), "--out", str(cis_map), "--cache", str(cis_cache))
+        pc3 = run_ncs(tmp, "cis", "learn", str(cis_map), "--cache", str(cis_cache))
+        for label, proc in (("cis seed", pc1), ("cis map", pc2), ("cis learn", pc3)):
+            if proc.returncode != 0:
+                fails.append(f"{label} thất bại: {_out_of(proc)}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if fails:
+        print("FAIL")
+        for f in fails:
+            print(" -", f)
+        return 1
+    print("PASS — ncs.py init → parse --mask → review --mask → unmask (--dry-run & sync) → review --apply → status → report → cis OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

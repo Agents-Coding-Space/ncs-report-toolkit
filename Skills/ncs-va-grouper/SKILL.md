@@ -52,10 +52,10 @@ cd Skills\ncs-va-grouper
 
 `catalog/` là thư mục làm việc tạm (JSON trung gian) — **không commit**, dọn sau khi bàn giao.
 
-`--system-dir` là thư mục **chứa các thư mục máy** (nơi `parse_nessus.py` đổ ra), ví dụ
-`outputs/<DuAn>/xlsx`. Script tự quét `*/*_VA.xlsx` bên trong.
+`--system-dir` là thư mục **chứa các thư mục máy** (nơi `ncs.py parse` đổ ra), ví dụ
+`projects/<DuAn>/work/xlsx` (hoặc legacy `outputs/<DuAn>/xlsx`). Script tự quét `*/*_VA.xlsx` bên trong.
 
-> **Hợp đồng với toolkit:** `outputs/<DuAn>/manifest.json` do `parse_nessus.py` sinh.
+> **Hợp đồng với toolkit:** `projects/<DuAn>/work/manifest.json` do `ncs.py parse` sinh.
 > `apply_va_edits.py` tự bật `va_groups_vi = true` + thêm stage `va_enrich` vào manifest.
 
 ---
@@ -217,8 +217,8 @@ FAIL ⇒ sửa `va_enriched.json` (hoặc cache nếu lỗi cache) rồi chạy 
 
 ```powershell
 cd ..\..
-python generate_report.py --system <TenHeThong> --no-pdf
-# không cần --nessus/--checklist/--master: generate_report.py đọc manifest.json của Bước 1
+python ncs.py report <TenHeThong>
+# không cần --nessus/--checklist/--master: ncs.py report tự đọc work/manifest.json
 ```
 
 Phải thấy `[OK] nạp <n> nhóm tiếng Việt từ va_groups_vi.json`. Nếu số này = 0 ⇒ kiểm tra lại

@@ -157,8 +157,25 @@ def _manifest_hosts(sys_dir: Path) -> dict[str, dict]:
         return {}
 
 
+def _project_name(sdir: Path, project_name: str | None = None) -> str:
+    if project_name:
+        return project_name
+    man_p = sdir / "manifest.json"
+    if man_p.is_file():
+        try:
+            data = json.loads(man_p.read_text(encoding="utf-8-sig"))
+            proj = str(data.get("project") or "").strip() if isinstance(data, dict) else ""
+            if proj:
+                return proj
+        except Exception:
+            pass
+    if sdir.name == "work" and sdir.parent.name:
+        return sdir.parent.name
+    return sdir.name
+
+
 def export_review(sys_dir: str | Path, out_path: str | Path | None = None,
-                  include_failed: bool = False) -> dict:
+                  include_failed: bool = False, project_name: str | None = None) -> dict:
     """Trích các tiêu chí cần review thủ công từ `*_Audit.xlsx` → 1 file Review."""
     sdir = Path(sys_dir)
     if not sdir.is_dir():
@@ -243,7 +260,7 @@ def export_review(sys_dir: str | Path, out_path: str | Path | None = None,
         finally:
             wb.close()
 
-    project = sdir.name
+    project = _project_name(sdir, project_name)
     dst = Path(out_path) if out_path else (sdir / f"{project}_Audit_Review.xlsx")
 
     wb_out = Workbook()
@@ -402,7 +419,8 @@ def _write_detail_sheet(ws, project: str, rows: list[dict]) -> int:
     return last
 
 
-def apply_review(review_path: str | Path, sys_dir: str | Path | None = None) -> dict:
+def apply_review(review_path: str | Path, sys_dir: str | Path | None = None,
+                 project_name: str | None = None) -> dict:
     """Nhập ngược kết quả từ `*_Audit_Review.xlsx` về từng `*_Audit.xlsx`."""
     rpath = Path(review_path)
     if not rpath.is_file():
@@ -533,7 +551,7 @@ def apply_review(review_path: str | Path, sys_dir: str | Path | None = None) -> 
             wb.close()
 
     return {
-        "system": sdir.name,
+        "system": _project_name(sdir, project_name),
         "files": updated_files,
         "rows": updated_rows,
         "grouped_applied": grouped_hits,

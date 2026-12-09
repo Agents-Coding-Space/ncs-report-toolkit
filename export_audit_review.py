@@ -87,4 +87,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    print("[TIP] Có thể dùng lệnh gọn mới: python ncs.py review <DuAn>")
     raise SystemExit(main())

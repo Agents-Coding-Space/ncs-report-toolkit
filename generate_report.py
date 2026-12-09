@@ -255,33 +255,14 @@ def main(argv: list[str] | None = None) -> int:
 
 def _apply_audit_edits(ctx: dict, sys_dir: Path) -> int:
     """Đọc lại sheet Checklist từ các file Audit trong cây thư mục hệ thống."""
-    by_ip = {h.ip: h for h in ctx["hosts"]}
-    n = 0
-    for f in sorted(sys_dir.rglob("*_Audit.xlsx")):
-        if f.name.startswith("~$") or not f.is_file():
-            continue
-        data = audit_read.read(f)
-        for w in data.get("warn") or []:
-            print(f"  [WARN] {f.name}: {w}")
-        rows = data.get("rows") or []
-        if not rows:
-            continue
-        ip = _ip_from_name(f)
-        host = by_ip.get(ip) or next((h for h in ctx["hosts"]
-                                      if h.ip in f.name), None)
-        if host is None:
-            print(f"  [WARN] {f.name}: không khớp được host nào")
-            continue
-        audit_read.apply_to_audits(host, rows)
-        n += 1
-    return n
+    return pipeline.apply_audit_edits(ctx, sys_dir)
 
 
 def _ip_from_name(path: Path) -> str:
     """`WEB-01-192.0.2.10_Audit.xlsx` → `192.0.2.10`."""
-    m = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})", path.stem)
-    return m.group(1) if m else ""
+    return pipeline._ip_from_name(path)
 
 
 if __name__ == "__main__":
+    print("[TIP] Có thể dùng lệnh gọn mới: python ncs.py report <DuAn>")
     raise SystemExit(main())

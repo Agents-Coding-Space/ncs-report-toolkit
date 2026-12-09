@@ -298,7 +298,8 @@ def update_manifest(system_dir: Path | str, stages: list[str] | None = None,
             done.append(s)
     data.update({k: v for k, v in fields.items() if v is not None})
     data["stages_done"] = done
-    data.setdefault("project", d.name)
+    default_proj = d.parent.name if d.name == "work" and d.parent.name else d.name
+    data.setdefault("project", default_proj)
     data.setdefault("created_at", datetime.now().isoformat(timespec="seconds"))
     data["updated_at"] = datetime.now().isoformat(timespec="seconds")
     p = d / MANIFEST_NAME
@@ -402,8 +403,11 @@ def load_zones(opts: Options, out_dir: Path | None = None,
     layers: list[dict[str, str]] = [_zone_from_master(Path(opts.master))]
     if out_dir:
         prevs = []
-        for p in (Path(out_dir) / "xlsx" / f"{project}_Master.xlsx",
-                  Path(out_dir) / f"{project}_Master.xlsx"):
+        cands = [Path(out_dir) / "xlsx" / f"{project}_Master.xlsx",
+                 Path(out_dir) / f"{project}_Master.xlsx"]
+        if Path(out_dir).name == "work":
+            cands.append(Path(out_dir).parent / "report" / f"{project}_Master.xlsx")
+        for p in cands:
             if p.exists():
                 try:
                     prevs.append((p.stat().st_mtime, p))
@@ -412,13 +416,24 @@ def load_zones(opts: Options, out_dir: Path | None = None,
         for _, p in sorted(prevs, key=lambda x: x[0]):
             layers.append(_zone_from_master(p))
     layers.append(_zone_from_assets(_load_assets_override(opts.assets)))
-    if opts.zones and Path(opts.zones).exists():
-        try:
-            data = json.loads(Path(opts.zones).read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                layers.append({str(k).strip(): str(v).strip() for k, v in data.items()})
-        except Exception as exc:
-            print(f"[WARN] zones.json lỗi: {exc}")
+    if isinstance(opts.zones, dict):
+        layers.append({str(k).strip(): str(v).strip() for k, v in opts.zones.items()})
+    elif opts.zones:
+        raw_z = str(opts.zones).strip()
+        if raw_z.startswith("{"):
+            try:
+                data = json.loads(raw_z)
+                if isinstance(data, dict):
+                    layers.append({str(k).strip(): str(v).strip() for k, v in data.items()})
+            except Exception as exc:
+                print(f"[WARN] zones JSON lỗi: {exc}")
+        elif Path(raw_z).exists():
+            try:
+                data = json.loads(Path(raw_z).read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    layers.append({str(k).strip(): str(v).strip() for k, v in data.items()})
+            except Exception as exc:
+                print(f"[WARN] zones.json lỗi: {exc}")
 
     zones: dict[str, str] = {}
     for layer in layers:
@@ -866,9 +881,14 @@ def _find_output_masters(sys_dir: Path, project: str = "",
         ranked.append((mtime, prio, p))
 
     if proj:
+        if base.name == "work":
+            _add(base.parent / "report" / f"{proj}_Master.xlsx", 4)
         _add(base / f"{proj}_Master.xlsx", 3)
         _add(base / "xlsx" / f"{proj}_Master.xlsx", 2)
-    for prio, folder in ((1, base), (0, base / "xlsx")):
+    search_dirs: list[tuple[int, Path]] = [(1, base), (0, base / "xlsx")]
+    if base.name == "work":
+        search_dirs.insert(0, (3, base.parent / "report"))
+    for prio, folder in search_dirs:
         if folder.is_dir():
             for p in sorted(folder.glob("*_Master.xlsx")):
                 _add(p, prio)
@@ -1093,6 +1113,37 @@ def _host_tag_from_path(path: Path) -> str:
     """`WEB-01-192.0.2.10_VA.xlsx` → `WEB-01-192.0.2.10`."""
     stem = path.stem
     return stem[:-3] if stem.endswith("_VA") else stem
+
+
+def _ip_from_name(path: Path) -> str:
+    """`WEB-01-192.0.2.10_Audit.xlsx` → `192.0.2.10`."""
+    import re
+    m = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})", path.stem)
+    return m.group(1) if m else ""
+
+
+def apply_audit_edits(ctx: dict, sys_dir: Path) -> int:
+    """Đọc lại sheet Checklist từ các file *_Audit.xlsx trong cây thư mục hệ thống."""
+    from . import audit_read
+    by_ip = {h.ip: h for h in ctx["hosts"]}
+    n = 0
+    for f in sorted(Path(sys_dir).rglob("*_Audit.xlsx")):
+        if f.name.startswith("~$") or f.name.endswith("_Audit_Review.xlsx") or not f.is_file():
+            continue
+        data = audit_read.read(f)
+        for w in data.get("warn") or []:
+            print(f"  [WARN] {f.name}: {w}")
+        rows = data.get("rows") or []
+        if not rows:
+            continue
+        ip = _ip_from_name(f)
+        host = by_ip.get(ip) or next((h for h in ctx["hosts"] if h.ip in f.name), None)
+        if host is None:
+            print(f"  [WARN] {f.name}: không khớp được host nào")
+            continue
+        audit_read.apply_to_audits(host, rows)
+        n += 1
+    return n
 
 
 def write_report(ctx: dict, out_dir: Path, opts: Options,

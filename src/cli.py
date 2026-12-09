@@ -1,0 +1,816 @@
+"""Cổng CLI thống nhất cho ncs-report-toolkit (v2).
+
+8 lệnh con:
+  init, parse, review, mask, unmask, report, status, cis
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import warnings
+from dataclasses import replace
+from pathlib import Path
+
+warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
+
+from . import audit_review, config, pipeline, sanitizer, workspace  # noqa: E402
+from .menu import select  # noqa: E402
+
+
+# ---------------------------------------------------------------- helpers chung
+def _add_advanced_meta_args(p: argparse.ArgumentParser, *, include_template: bool = False) -> None:
+    adv = p.add_argument_group("Tuỳ chọn nâng cao (ghi đè project.json)")
+    if include_template:
+        adv.add_argument("--template", default=str(pipeline.DEFAULT_TEMPLATE), metavar="DOCX",
+                         help="File mẫu Word dùng làm khung báo cáo.")
+    adv.add_argument("--config", default=str(pipeline.DEFAULT_CONFIG), metavar="JSON",
+                     help="File cấu hình nhóm VA, overrides.")
+    adv.add_argument("--checklist", metavar="XLSX", help="Checklist cụ thể.")
+    adv.add_argument("--master", metavar="XLSX", help="Master cụ thể.")
+    adv.add_argument("--assets", metavar="PATH", help="Excel/JSON phụ trợ thông tin tài sản.")
+    adv.add_argument("--zones", metavar="JSON", help='Map IP -> vùng mạng (JSON string hoặc file).')
+    adv.add_argument("--zone-default", default="", metavar="ZONE", help="Vùng mạng mặc định.")
+    adv.add_argument("--date", metavar="DD/MM/YYYY", help="Ngày báo cáo.")
+    adv.add_argument("--customer", metavar="TEXT", help="Tên khách hàng.")
+    adv.add_argument("--system-name", metavar="TEXT", help="Tên hệ thống thông tin trong báo cáo.")
+    adv.add_argument("--period", metavar="TEXT", help="Đợt đánh giá.")
+    adv.add_argument("--staff", metavar="TEXT", help="Nhân sự thực hiện.")
+
+
+def _load_config(config_path: str | Path) -> None:
+    config.load(config_path)
+    config.apply()
+    for w in config.WARNED:
+        print(f"[WARN] config: {w}")
+
+
+def _build_opts(args, pp: workspace.ProjectPaths, cfg: dict) -> pipeline.Options:
+    assets_val = getattr(args, "assets", None) or str(cfg.get("assets") or "").strip() or None
+    if assets_val and not Path(assets_val).is_absolute():
+        resolved_a = workspace.resolve_path_in_project(assets_val, pp)
+        if resolved_a.exists():
+            assets_val = str(resolved_a)
+
+    zones_val = getattr(args, "zones", None)
+    if not zones_val and cfg.get("zones"):
+        zones_val = cfg.get("zones")
+
+    template_raw = getattr(args, "template", None)
+    template_p = Path(template_raw) if template_raw else pipeline.DEFAULT_TEMPLATE
+
+    return pipeline.Options(
+        template=template_p,
+        config_path=Path(getattr(args, "config", None) or pipeline.DEFAULT_CONFIG),
+        zones=zones_val,
+        assets=assets_val,
+        zone_default=getattr(args, "zone_default", "") or str(cfg.get("zone_default") or ""),
+        customer=getattr(args, "customer", None) or str(cfg.get("customer") or ""),
+        system=getattr(args, "system_name", None) or str(cfg.get("system_name") or ""),
+        period=getattr(args, "period", None) or str(cfg.get("period") or ""),
+        staff=getattr(args, "staff", None) or str(cfg.get("staff") or ""),
+        date=getattr(args, "date", None) or str(cfg.get("date") or ""),
+        show_warning=bool(getattr(args, "show_warning", False)
+                          or config.get("report", "show_warning", False)),
+    )
+
+
+def _pick_projects(available: list[str], project_arg: str | None,
+                   run_all: bool, title: str, *, empty_msg: str) -> list[str]:
+    if project_arg:
+        if project_arg not in available:
+            print(f"[ERR] Không tìm thấy dự án '{project_arg}'. Hiện có: "
+                  + (", ".join(available) if available else "(trống)"))
+            return []
+        return [project_arg]
+    if not available:
+        print(empty_msg)
+        return []
+    if run_all:
+        return list(available)
+    picked = select(available, title)
+    if not picked:
+        print("Không chọn gì — thoát.")
+        return []
+    return list(picked)
+
+
+def _project_keywords(cfg: dict, extra_csv: str = "") -> list[str]:
+    out: list[str] = []
+    for k in cfg.get("keywords") or ():
+        s = str(k or "").strip()
+        if s:
+            out.append(s)
+    for field_name in ("customer", "system_name"):
+        val = str(cfg.get(field_name) or "").strip()
+        if val:
+            out.append(val)
+    staff = str(cfg.get("staff") or "").strip()
+    if staff:
+        for part in re.split(r"[,;\n]+", staff):
+            part = part.strip()
+            if part:
+                out.append(part)
+    for part in re.split(r"[,;\n]+", extra_csv or ""):
+        part = part.strip()
+        if part:
+            out.append(part)
+    return out
+
+
+def _find_master_for_mask(pp: workspace.ProjectPaths) -> Path | None:
+    for folder in (pp.xlsx_dir, pp.work_dir, pp.report_dir, pp.input_dir, pp.shared_dir):
+        if not folder.is_dir():
+            continue
+        for pat in ("*_Master.xlsx", "Master*.xlsx"):
+            hits = sorted(
+                p for p in folder.glob(pat)
+                if p.is_file() and not p.name.startswith("~$") and "_backup_" not in p.name
+            )
+            if hits:
+                return hits[0]
+    if pp.base_name and pp.base_name != pp.name:
+        base_pp = workspace.ProjectPaths(pp.base_name, pp.root_base)
+        for folder in (base_pp.input_dir, base_pp.shared_dir):
+            if not folder.is_dir():
+                continue
+            for pat in ("Master*.xlsx", "*_Master.xlsx"):
+                hits = sorted(p for p in folder.glob(pat) if p.is_file() and not p.name.startswith("~$"))
+                if hits:
+                    return hits[0]
+    return None
+
+
+def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
+                      force: bool = False, include_nessus: bool = False) -> int:
+    if not pp.work_dir.is_dir() or not any(
+        p.is_file() and not p.name.startswith((".", "~$")) for p in pp.work_dir.rglob("*")
+    ):
+        print(f"[ERR] {pp.name}: chưa có dữ liệu trong {pp.work_dir} — chạy `ncs.py parse {pp.name}` trước.")
+        return 2
+    cfg = workspace.read_project_config(pp)
+    kws = _project_keywords(cfg, keywords_csv)
+    master = _find_master_for_mask(pp)
+    if master:
+        print(f"[INFO] {pp.name}: seed từ Master {master}")
+    res = sanitizer.mask_path(
+        pp.work_dir,
+        out_dir=pp.ai_dir,
+        map_path=pp.secret_map_path,
+        master_path=master,
+        keywords=kws,
+        include_nessus=include_nessus,
+        incremental=not force,
+        force=force,
+        track_state=True,
+    )
+    if res.get("skipped_nessus"):
+        print(f"[INFO] Đã loại trừ {res['skipped_nessus']} file .nessus (mặc định; dùng --include-nessus nếu cần).")
+    print(f"[OK] Mask {pp.name}: cập nhật {len(res['files'])} file, "
+          f"giữ nguyên {res.get('skipped_unchanged', 0)} file không đổi ({res['entries']} mục ánh xạ)")
+    print(f"     ai_workspace: {res['out']}")
+    print(f"     SecretMap   : {res['map']}")
+    if pp.ai_dir.exists():
+        leaks = sanitizer.check_path(pp.ai_dir, pp.secret_map_path)
+        if leaks:
+            print(f"[FAIL] Phát hiện {len(leaks)} nguy cơ rò rỉ trong ai_workspace/{pp.name}/:")
+            for lk in leaks[:15]:
+                print(f"  - {lk['file']} ({lk['location']}): [{lk['kind']}] {lk['value']}")
+            return 1
+        print("[OK] Kiểm tra chống rò rỉ: 0 rò rỉ.")
+    return 0
+
+
+def _unapplied_review_info(pp: workspace.ProjectPaths) -> tuple[bool, Path | None]:
+    rev = pp.review_xlsx_path
+    if not rev.is_file():
+        return False, None
+    try:
+        rev_m = rev.stat().st_mtime_ns
+    except OSError:
+        return False, rev
+    audits = [
+        f for f in pp.work_dir.rglob("*_Audit.xlsx")
+        if f.is_file() and not f.name.startswith("~$") and not f.name.endswith("_Audit_Review.xlsx")
+    ]
+    if not audits:
+        return False, rev
+    newest_audit = max((f.stat().st_mtime_ns for f in audits), default=0)
+    return (rev_m > newest_audit), rev
+
+
+# ---------------------------------------------------------------- subcommands
+def cmd_init(args, root: Path) -> int:
+    if not args.project:
+        proj_root, shared, ai_root = workspace.ensure_workspace(root)
+        print(f"[OK] projects/    : {proj_root}")
+        print(f"[OK] _shared/     : {shared}")
+        print(f"[OK] ai_workspace/: {ai_root}")
+        print("     Tạo dự án mới: python ncs.py init <TenDuAn>")
+        return 0
+    pp = workspace.init_project(args.project, root=root, force=args.force)
+    print(f"[OK] Khởi tạo dự án '{pp.name}':")
+    print(f"     input/      : {pp.input_dir}")
+    print(f"     work/       : {pp.work_dir}")
+    print(f"     report/     : {pp.report_dir}")
+    print(f"     project.json: {pp.project_json_path}")
+    print(f"     Bước tiếp   : bỏ *.nessus vào {pp.input_dir} rồi chạy `python ncs.py parse {pp.name}`")
+    return 0
+
+
+def cmd_parse(args, root: Path) -> int:
+    _load_config(args.config)
+    workspace.ensure_workspace(root)
+
+    if args.nessus:
+        if args.project:
+            targets = [args.project]
+        else:
+            targets = [Path(args.nessus[0]).stem]
+    else:
+        found = [name for name, _ in workspace.discover_nessus_projects(root)]
+        if args.project:
+            pp_check = workspace.ProjectPaths(args.project, root)
+            if not pp_check.input_dir.is_dir():
+                print(f"[ERR] Không thấy dự án '{args.project}' trong {root / 'projects'}. "
+                      f"Chạy `python ncs.py init {args.project}` trước.")
+                return 2
+            targets = [args.project]
+        else:
+            targets = _pick_projects(
+                found, None, args.all, "DỰ ÁN CẦN PARSE (.nessus)",
+                empty_msg=f"[ERR] Không thấy *.nessus nào trong {(root / 'projects')}/<DuAn>/input/",
+            )
+            if not targets:
+                return 0 if not args.all and not found else (2 if not found else 0)
+
+    rc = 0
+    for proj_name in targets:
+        pp_orig = workspace.ProjectPaths(proj_name, root)
+        cfg = workspace.read_project_config(pp_orig)
+        nessus_paths = workspace.resolve_nessus_files(pp_orig, args.nessus)
+        if not nessus_paths:
+            print(f"[ERR] {proj_name}: không thấy file .nessus nào trong {pp_orig.input_dir}")
+            rc = 2
+            continue
+
+        pp = pp_orig if (args.force or args.dry_run) else workspace.next_project_version(proj_name, root)
+        pp.work_dir.mkdir(parents=True, exist_ok=True)
+        pp.report_dir.mkdir(parents=True, exist_ok=True)
+        print(f"\n{'=' * 70}\n### {pp.name}\n{'=' * 70}")
+
+        prev = pipeline.read_manifest(pp.work_dir)
+        ck_path, ck_src = workspace.resolve_checklist(pp, args.checklist, cfg, prev)
+        ms_path, ms_src = workspace.resolve_master(pp, args.master, cfg, prev)
+        print(f"[INFO] dùng checklist: {ck_path}  ({ck_src})")
+        print(f"[INFO] dùng master   : {ms_path}  ({ms_src})")
+
+        opts = replace(_build_opts(args, pp, cfg), checklist=ck_path, master=ms_path)
+        try:
+            ctx = pipeline.load_system(pipeline.System(pp.name, nessus_paths), opts, pp.work_dir)
+        except Exception as exc:
+            print(f"[ERR] {pp.name}: {exc}")
+            rc = 1
+            continue
+        pipeline.print_recon(ctx, opts)
+
+        if args.dry_run:
+            rc |= pipeline.print_qa(ctx, opts)
+            continue
+
+        pp.xlsx_dir.mkdir(parents=True, exist_ok=True)
+        outputs = pipeline.write_workbooks(ctx, pp.xlsx_dir, opts)
+        manifest = pipeline.write_manifest(ctx, pp.work_dir, nessus_paths, outputs, opts)
+        print(f"[INFO] manifest: {manifest}")
+        print(f"\nXong: {pp.work_dir}")
+        rc |= pipeline.print_qa(ctx, opts)
+
+        if args.mask:
+            rc |= _run_mask_project(pp)
+    return rc
+
+
+def _resolve_review_apply_args(args) -> tuple[str | None, str | None]:
+    """Chuẩn hoá `ncs.py review DEMO --apply [XLSX]` và `ncs.py review --apply [DEMO|XLSX]`."""
+    apply_val = args.apply
+    proj = args.project
+    if apply_val is None:
+        return proj, None
+    if apply_val == "__DEFAULT__":
+        return proj, None
+    cand = Path(apply_val)
+    if proj is None and not cand.exists() and cand.suffix.lower() != ".xlsx":
+        return apply_val, None
+    return proj, apply_val
+
+
+def cmd_review(args, root: Path) -> int:
+    proj_arg, apply_xlsx = _resolve_review_apply_args(args)
+    if args.apply is not None:
+        if apply_xlsx and not proj_arg:
+            rpath = Path(apply_xlsx)
+            sdir = rpath.parent
+            if sdir.name == "work" and sdir.parent.parent.name == "projects":
+                proj_arg = sdir.parent.name
+        if proj_arg:
+            pp = workspace.ProjectPaths(proj_arg, root)
+            rpath = Path(apply_xlsx) if apply_xlsx else pp.review_xlsx_path
+            sdir = pp.work_dir if pp.work_dir.is_dir() else rpath.parent
+            map_arg = pp.secret_map_path if pp.secret_map_path.is_file() else None
+        elif apply_xlsx:
+            rpath = Path(apply_xlsx)
+            sdir = rpath.parent
+            map_arg = None
+        else:
+            avail = workspace.discover_work_projects(root, kind="audit")
+            picked = _pick_projects(
+                avail, None, args.all, "DỰ ÁN CẦN ÁP DỤNG AUDIT REVIEW",
+                empty_msg=f"[ERR] Không thấy dự án có *_Audit.xlsx trong {root / 'projects'}",
+            )
+            if not picked:
+                return 0 if avail else 2
+            rc = 0
+            for name in picked:
+                pp = workspace.ProjectPaths(name, root)
+                map_arg = pp.secret_map_path if pp.secret_map_path.is_file() else None
+                sanitizer.auto_unmask_xlsx(pp.review_xlsx_path, map_arg=map_arg,
+                                           no_unmask=args.no_unmask, root=root)
+                res = audit_review.apply_review(pp.review_xlsx_path, sys_dir=pp.work_dir, project_name=name)
+                print(f"[OK] {name}: cập nhật {res['rows']} dòng trên {res['files']} file *_Audit.xlsx "
+                      f"(Gộp: {res['grouped_applied']}, Chi tiết ưu tiên: {res['detail_overrides']})")
+            return rc
+
+        if not rpath.is_file():
+            print(f"[ERR] Không thấy file review: {rpath}")
+            return 2
+        sanitizer.auto_unmask_xlsx(rpath, map_arg=map_arg, no_unmask=args.no_unmask, root=root)
+        res = audit_review.apply_review(rpath, sys_dir=sdir, project_name=proj_arg)
+        print(f"[OK] Đã cập nhật {res['rows']} dòng trên {res['files']} file *_Audit.xlsx "
+              f"(Gộp: {res['grouped_applied']}, Chi tiết ưu tiên: {res['detail_overrides']})")
+        print(f"Bước tiếp theo: python ncs.py report {res['system']}")
+        return 0
+
+    avail = workspace.discover_work_projects(root, kind="audit")
+    targets = _pick_projects(
+        avail, proj_arg, args.all, "DỰ ÁN CẦN XUẤT FILE REVIEW AUDIT",
+        empty_msg=f"[ERR] Không thấy file *_Audit.xlsx nào trong {root / 'projects'}",
+    )
+    if not targets:
+        return 2 if (proj_arg or not avail) else 0
+
+    rc = 0
+    for name in targets:
+        pp = workspace.ProjectPaths(name, root)
+        res = audit_review.export_review(
+            pp.work_dir, out_path=pp.review_xlsx_path,
+            include_failed=args.include_failed, project_name=name,
+        )
+        print(f"[OK] {name}: {res['detail_rows']} dòng cần review ({res['grouped_rows']} tiêu chí gộp, "
+              f"{res['hosts']} máy) → {res['path']}")
+        if args.mask:
+            rc |= _run_mask_project(pp)
+    return rc
+
+
+def cmd_mask(args, root: Path) -> int:
+    avail = workspace.discover_work_projects(root, kind="work")
+    targets = _pick_projects(
+        avail, args.project, args.all, "DỰ ÁN CẦN MASK SANG ai_workspace/",
+        empty_msg=f"[ERR] Không có dự án nào có dữ liệu work/ trong {root / 'projects'}",
+    )
+    if not targets:
+        return 2 if (args.project or not avail) else 0
+    rc = 0
+    for name in targets:
+        pp = workspace.ProjectPaths(name, root)
+        rc |= _run_mask_project(
+            pp, keywords_csv=args.keywords or "",
+            force=args.force, include_nessus=args.include_nessus,
+        )
+    return rc
+
+
+def cmd_unmask(args, root: Path) -> int:
+    avail = [
+        name for name in workspace.discover_projects(root)
+        if workspace.ProjectPaths(name, root).secret_map_path.is_file()
+    ]
+    targets = _pick_projects(
+        avail, args.project, args.all, "DỰ ÁN CẦN UNMASK",
+        empty_msg=f"[ERR] Không có dự án nào có .secret_map.json trong {root / 'projects'}",
+    )
+    if not targets:
+        return 2 if (args.project or not avail) else 0
+
+    from_ai = True if args.from_ai or not args.in_place else False
+    in_place = True if args.in_place or not args.from_ai else False
+
+    rc = 0
+    for name in targets:
+        pp = workspace.ProjectPaths(name, root)
+        try:
+            res = sanitizer.sync_unmask_project(
+                pp, dry_run=args.dry_run, from_ai=from_ai,
+                in_place=in_place, include_nessus=args.include_nessus,
+            )
+        except FileNotFoundError as exc:
+            print(f"[ERR] {exc}")
+            rc = 2
+            continue
+        if res.get("skipped_nessus"):
+            print(f"[INFO] Đã loại trừ {res['skipped_nessus']} file .nessus (mặc định; dùng --include-nessus nếu cần).")
+        prefix = "[DRY-RUN] " if args.dry_run else "[OK] "
+        print(
+            f"{prefix}{name}: đồng bộ từ ai_workspace/ {len(res['synced_files'])} file, "
+            f"giải mã tại chỗ {res['in_place_replacements']} token trên "
+            f"{len(res['in_place_files'])}/{res['files_scanned']} file"
+        )
+        if args.dry_run:
+            for h in res["sync_hits"] + res["in_place_hits"]:
+                print(f"  - {h['file']} ({h['location']}): {h['fake']} -> {h['real']}")
+        if res["locked"]:
+            print(f"[WARN] File đang mở Excel (không ghi được): {', '.join(res['locked'])}")
+            rc = 1
+        if res["unresolved"]:
+            print(f"[WARN] Còn {len(res['unresolved'])} token dạng giả chưa có trong .secret_map.json:")
+            for u in res["unresolved"][:10]:
+                print(f"  - {u['file']} ({u['location']}): {u['fake']}")
+    return rc
+
+
+def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
+    _load_config(args.config)
+    avail = workspace.discover_work_projects(root, kind="va")
+    targets = _pick_projects(
+        avail, args.project, args.all, "DỰ ÁN CẦN XUẤT BÁO CÁO",
+        empty_msg=f"[ERR] Không thấy *_VA.xlsx nào trong {root / 'projects'}/<DuAn>/work/ — chạy `ncs.py parse` trước.",
+    )
+    if not targets:
+        return 2 if (args.project or not avail) else 0
+
+    rc = 0
+    for name in targets:
+        pp = workspace.ProjectPaths(name, root)
+        cfg = workspace.read_project_config(pp)
+        vas = sorted(f for f in pp.work_dir.rglob("*_VA.xlsx") if f.is_file() and not f.name.startswith("~$"))
+        print(f"\n{'=' * 70}\n### {name}  ({len(vas)} máy)\n{'=' * 70}")
+
+        # Cảnh báo thông minh trước khi report
+        unapplied, rev_path = _unapplied_review_info(pp)
+        if unapplied and rev_path is not None:
+            print(f"  [WARN] Phát hiện {rev_path.name} mới sửa nhưng chưa --apply")
+            if interactive and sys.stdin.isatty():
+                ans = input("  Áp dụng ngay trước khi xuất báo cáo? [y/N]: ").strip().lower()
+                if ans in ("y", "yes"):
+                    map_arg = pp.secret_map_path if pp.secret_map_path.is_file() else None
+                    sanitizer.auto_unmask_xlsx(rev_path, map_arg=map_arg, no_unmask=args.no_unmask, root=root)
+                    ares = audit_review.apply_review(rev_path, sys_dir=pp.work_dir, project_name=name)
+                    print(f"  [OK] Đã áp dụng {ares['rows']} dòng từ {rev_path.name}")
+
+        ai_changed = sanitizer.find_modified_ai_files(pp)
+        if ai_changed:
+            print(f"  [INFO] Có {len(ai_changed)} file trong ai_workspace/{name}/ mới hơn work/ "
+                  f"— chạy `python ncs.py unmask {name}` nếu muốn lấy kết quả AI chỉnh sửa.")
+
+        map_arg = pp.secret_map_path if pp.secret_map_path.is_file() else None
+        sanitizer.auto_unmask_xlsx(pp.work_dir, map_arg=map_arg, no_unmask=args.no_unmask, root=root)
+
+        manifest = pipeline.read_manifest(pp.work_dir)
+        paths = workspace.resolve_nessus_files(pp, args.nessus, manifest, prefer_manifest=True)
+        if not paths:
+            print(f"[ERR] {name}: không tìm thấy file .nessus nguồn.")
+            rc = 1
+            continue
+
+        ck_path, ck_src = workspace.resolve_checklist(pp, args.checklist, cfg, manifest)
+        ms_path, ms_src = workspace.resolve_master(pp, args.master, cfg, manifest)
+        print(f"  [INFO] checklist: {ck_path}  ({ck_src})")
+        print(f"  [INFO] master   : {ms_path}  ({ms_src})")
+
+        sys_opts = replace(
+            _build_opts(args, pp, cfg),
+            checklist=ck_path,
+            master=ms_path,
+            explicit_master=bool(args.master),
+        )
+        try:
+            ctx = pipeline.load_system(pipeline.System(name, paths), sys_opts, pp.work_dir)
+        except Exception as exc:
+            print(f"[ERR] {name}: {exc}")
+            rc = 1
+            continue
+
+        for w in pipeline.apply_va_edits(ctx, vas, warn_missing_impact=False):
+            print(f"  [WARN] {w}")
+
+        n_vi = pipeline.apply_va_groups_vi(ctx, pp.work_dir)
+        if n_vi:
+            print(f"  [OK] nạp {n_vi} nhóm tiếng Việt từ va_groups_vi.json")
+
+        mg = pipeline.apply_master_va_grouped(ctx, pp.work_dir, name, master_path=ms_path)
+        mg_parts = [
+            f"{mg[k]} {lbl}"
+            for k, lbl in (
+                ("impact", "Ảnh hưởng"),
+                ("description", "Mô tả"),
+                ("solutions", "Khuyến nghị"),
+                ("title", "Nguyên nhân gốc"),
+            )
+            if mg.get(k)
+        ]
+        if mg_parts:
+            print(f"  [OK] đọc lại từ sheet VA_Grouped: {' · '.join(mg_parts)}")
+
+        missing_imp = [g["code"] for g in ctx["groups"] if not (g.get("impact") or "").strip()]
+        if missing_imp:
+            print(f"  [WARN] {len(missing_imp)} nhóm chưa nhập 'Ảnh hưởng' — để trống + highlight vàng.")
+
+        if not args.no_audit_read:
+            n = pipeline.apply_audit_edits(ctx, pp.work_dir)
+            if n:
+                print(f"  [OK] đọc lại Checklist từ {n} file _Audit.xlsx")
+
+        pp.report_dir.mkdir(parents=True, exist_ok=True)
+        if not args.no_master:
+            print("[1/3] Đồng bộ Master …")
+            from . import build_master
+            res = build_master.build(
+                ctx, pp.report_dir / f"{name}_Master.xlsx",
+                template=ms_path, preserve_existing=not bool(args.master),
+            )
+            print(f"      {res['path']}")
+
+        if args.master_only:
+            print(f"\nXong: {pp.report_dir} (chỉ đồng bộ Master)")
+            continue
+
+        pipeline.write_report(ctx, pp.report_dir, sys_opts, export_pdf=bool(args.pdf))
+        rel_rep = pipeline.rel_path(pp.report_dir / f"{name}_Report.docx", pp.root)
+        manifest_out = pipeline.update_manifest(
+            pp.work_dir, stages=["report"], report=rel_rep, project=name,
+        )
+        print(f"  [INFO] manifest: {manifest_out}")
+        print(f"\nXong: {pp.report_dir}")
+    return rc
+
+
+def _project_status_row(pp: workspace.ProjectPaths) -> dict:
+    n_nessus = len(workspace.resolve_nessus_files(pp))
+    man = pipeline.read_manifest(pp.work_dir)
+    stages = list(man.get("stages_done") or [])
+    has_map = pp.secret_map_path.is_file()
+    sm_entries = len(sanitizer.SecretMap.load(pp.secret_map_path).forward) if has_map else 0
+    ai_changed = sanitizer.find_modified_ai_files(pp) if pp.ai_dir.is_dir() else []
+    unapplied, _ = _unapplied_review_info(pp)
+    fake_hits = []
+    if pp.work_dir.is_dir():
+        map_arg = pp.secret_map_path if has_map else None
+        fake_hits = sanitizer.detect_masked_tokens(pp.work_dir, map_path=map_arg, extensions={".xlsx"})
+    has_docx = (pp.report_dir / f"{pp.name}_Report.docx").is_file()
+    return {
+        "name": pp.name,
+        "nessus": n_nessus,
+        "stages": stages,
+        "va_vi": bool(man.get("va_groups_vi")),
+        "masked": has_map and pp.ai_dir.is_dir(),
+        "sm_entries": sm_entries,
+        "ai_changed": ai_changed,
+        "unapplied_review": unapplied,
+        "fake_hits": len(fake_hits),
+        "has_docx": has_docx,
+    }
+
+
+def cmd_status(args, root: Path) -> int:
+    avail = workspace.discover_projects(root)
+    if args.project:
+        if args.project not in avail:
+            print(f"[ERR] Không tìm thấy dự án '{args.project}' trong {root / 'projects'}")
+            return 2
+        names = [args.project]
+    elif args.all or len(avail) <= 1:
+        names = avail
+    else:
+        names = avail
+
+    if not names:
+        print(f"[INFO] Chưa có dự án nào trong {root / 'projects'} — chạy `python ncs.py init <TenDuAn>`.")
+        return 0
+
+    print(f"{'Dự án':<22} {'Nessus':>6} {'Stages':<22} {'Mask':<10} {'Cảnh báo / Ghi chú'}")
+    print("-" * 88)
+    for name in names:
+        st = _project_status_row(workspace.ProjectPaths(name, root))
+        stage_s = ",".join(st["stages"]) if st["stages"] else ("chưa parse" if st["nessus"] else "rỗng")
+        if st["va_vi"] and "va_enrich" not in st["stages"]:
+            stage_s += "+vi"
+        mask_s = f"OK({st['sm_entries']})" if st["masked"] else ("map" if st["sm_entries"] else "chưa")
+        notes: list[str] = []
+        if st["ai_changed"]:
+            notes.append(f"ai_workspace có {len(st['ai_changed'])} file mới (chạy unmask)")
+        if st["unapplied_review"]:
+            notes.append("Audit_Review.xlsx mới hơn *_Audit.xlsx (chưa --apply)")
+        if st["fake_hits"]:
+            notes.append(f"còn {st['fake_hits']} token giả trong work/")
+        if st["has_docx"]:
+            notes.append("có _Report.docx")
+        note_s = "; ".join(notes) if notes else "sạch"
+        print(f"{name:<22} {st['nessus']:>6} {stage_s:<22} {mask_s:<10} {note_s}")
+    return 0
+
+
+def cmd_cis(args, _root: Path) -> int:
+    import map_cis_checklist as mcc
+    if args.cis_cmd == "seed":
+        return mcc.cmd_seed(args)
+    if args.cis_cmd == "map":
+        return mcc.cmd_map(args)
+    if args.cis_cmd == "learn":
+        ns = argparse.Namespace(learn=args.mapped_xlsx, cache=args.cache)
+        return mcc.cmd_learn(ns)
+    return 2
+
+
+# ---------------------------------------------------------------- menu tổng
+def _interactive_menu(root: Path) -> int:
+    workspace.ensure_workspace(root)
+    while True:
+        projects = workspace.discover_projects(root)
+        print("\n=== NCS REPORT TOOLKIT (v2) ===")
+        for idx, name in enumerate(projects, 1):
+            st = _project_status_row(workspace.ProjectPaths(name, root))
+            stage_s = ",".join(st["stages"]) if st["stages"] else f"{st['nessus']} .nessus"
+            print(f"  {idx:>2}. {name:<22} [{stage_s}]")
+        print("   N. Tạo dự án mới (init)")
+        print("   S. Xem trạng thái tất cả (status --all)")
+        raw = input("\nChọn dự án (số / N / S, Enter để thoát): ").strip()
+        if not raw:
+            return 0
+        low = raw.lower()
+        if low == "n":
+            new_name = input("Tên dự án mới: ").strip()
+            if new_name:
+                cmd_init(argparse.Namespace(project=new_name, force=False), root)
+            continue
+        if low == "s":
+            cmd_status(argparse.Namespace(project=None, all=True), root)
+            continue
+        if not raw.isdigit() or not (1 <= int(raw) <= len(projects)):
+            print("[!] Lựa chọn không hợp lệ.")
+            continue
+        proj = projects[int(raw) - 1]
+        print(f"\n--- Thao tác cho '{proj}' ---")
+        print("  1. parse   — Đọc .nessus -> Excel VA/Audit/Master")
+        print("  2. review  — Xuất Audit_Review.xlsx")
+        print("  3. apply   — Áp ngược Audit_Review.xlsx -> *_Audit.xlsx")
+        print("  4. mask    — Ẩn danh work/ -> ai_workspace/")
+        print("  5. unmask  — Đồng bộ ai_workspace/ + giải mã tại chỗ work/")
+        print("  6. report  — Xuất Master + Word (.docx)")
+        print("  7. status  — Xem trạng thái chi tiết")
+        act = input("Chọn thao tác (1..7, Enter để quay lại): ").strip()
+        if not act:
+            continue
+        if act == "1":
+            return cmd_parse(argparse.Namespace(
+                project=proj, all=False, dry_run=False, force=False, mask=False,
+                nessus=None, checklist=None, master=None, config=str(pipeline.DEFAULT_CONFIG),
+                assets=None, zones=None, zone_default="", date=None, customer=None,
+                system_name=None, period=None, staff=None,
+            ), root)
+        if act == "2":
+            return cmd_review(argparse.Namespace(
+                project=proj, all=False, include_failed=False, apply=None, mask=False, no_unmask=False,
+            ), root)
+        if act == "3":
+            return cmd_review(argparse.Namespace(
+                project=proj, all=False, include_failed=False, apply="__DEFAULT__", mask=False, no_unmask=False,
+            ), root)
+        if act == "4":
+            return cmd_mask(argparse.Namespace(
+                project=proj, all=False, keywords="", force=False, include_nessus=False,
+            ), root)
+        if act == "5":
+            return cmd_unmask(argparse.Namespace(
+                project=proj, all=False, dry_run=False, from_ai=False, in_place=False, include_nessus=False,
+            ), root)
+        if act == "6":
+            return cmd_report(argparse.Namespace(
+                project=proj, all=False, pdf=False, master_only=False, no_master=False,
+                no_audit_read=False, show_warning=False, no_unmask=False, nessus=None,
+                checklist=None, master=None, template=str(pipeline.DEFAULT_TEMPLATE),
+                config=str(pipeline.DEFAULT_CONFIG), assets=None, zones=None, zone_default="",
+                date=None, customer=None, system_name=None, period=None, staff=None,
+            ), root, interactive=True)
+        if act == "7":
+            cmd_status(argparse.Namespace(project=proj, all=False), root)
+        else:
+            print("[!] Lựa chọn không hợp lệ.")
+
+
+# ---------------------------------------------------------------- parser
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="ncs.py",
+        description="Cổng CLI thống nhất cho ncs-report-toolkit (projects/ + ai_workspace/).",
+    )
+    sub = p.add_subparsers(dest="cmd")
+
+    p_init = sub.add_parser("init", help="Khởi tạo workspace chung hoặc khung 1 dự án mới.")
+    p_init.add_argument("project", nargs="?", help="Tên dự án mới (bỏ trống -> tạo projects/_shared & ai_workspace/).")
+    p_init.add_argument("--force", action="store_true", help="Ghi đè lại project.json mẫu.")
+
+    p_parse = sub.add_parser("parse", help="Đọc .nessus -> sinh Excel VA/Audit/Master vào work/xlsx/.")
+    p_parse.add_argument("project", nargs="?", help="Tên dự án trong projects/.")
+    p_parse.add_argument("--all", action="store_true", help="Parse toàn bộ dự án có .nessus.")
+    p_parse.add_argument("--dry-run", action="store_true", help="Chỉ chạy QA đối soát, không ghi file.")
+    p_parse.add_argument("--force", action="store_true", help="Ghi đè thẳng vào work/ hiện có (không tạo _v2).")
+    p_parse.add_argument("--mask", action="store_true", help="Tự động mask sang ai_workspace/ ngay sau khi parse.")
+    p_parse.add_argument("--nessus", action="append", metavar="PATH", help="Nguồn .nessus lẻ ngoài projects/.")
+    _add_advanced_meta_args(p_parse)
+
+    p_rev = sub.add_parser("review", help="Xuất hoặc áp ngược *_Audit_Review.xlsx.")
+    p_rev.add_argument("project", nargs="?", help="Tên dự án.")
+    p_rev.add_argument("--all", action="store_true", help="Xuất/áp dụng cho toàn bộ dự án có Audit.")
+    p_rev.add_argument("--include-failed", action="store_true", help="Bao gồm thêm mục Không đạt khi xuất.")
+    p_rev.add_argument("--apply", nargs="?", const="__DEFAULT__", metavar="XLSX",
+                       help="Nhập ngược kết quả từ file review về *_Audit.xlsx (mặc định work/<DuAn>_Audit_Review.xlsx).")
+    p_rev.add_argument("--mask", action="store_true", help="Tự mask sau khi xuất Audit_Review.xlsx.")
+    p_rev.add_argument("--no-unmask", action="store_true", help="Tắt tự động giải mã token giả khi --apply.")
+
+    p_mask = sub.add_parser("mask", help="Ẩn danh work/ -> ai_workspace/<DuAn>/ + tự check chống rò rỉ.")
+    p_mask.add_argument("project", nargs="?", help="Tên dự án.")
+    p_mask.add_argument("--all", action="store_true", help="Mask toàn bộ dự án có dữ liệu work/.")
+    p_mask.add_argument("--keywords", default="", help="Từ khoá nhạy cảm bổ sung, cách nhau bởi dấu phẩy.")
+    p_mask.add_argument("--force", action="store_true", help="Mask lại toàn bộ thay vì incremental.")
+    p_mask.add_argument("--include-nessus", action="store_true", help="Bao gồm cả file .nessus (mặc định loại trừ).")
+
+    p_um = sub.add_parser("unmask", help="Đồng bộ từ ai_workspace/ về work/ và giải mã tại chỗ token giả.")
+    p_um.add_argument("project", nargs="?", help="Tên dự án.")
+    p_um.add_argument("--all", action="store_true", help="Unmask toàn bộ dự án có .secret_map.json.")
+    p_um.add_argument("--dry-run", action="store_true", help="Chỉ liệt kê thay đổi và token phát hiện, không ghi file.")
+    p_um.add_argument("--from-ai", action="store_true", help="Chỉ đồng bộ & giải mã từ ai_workspace/ về work/.")
+    p_um.add_argument("--in-place", action="store_true", help="Chỉ giải mã tại chỗ trên work/.")
+    p_um.add_argument("--include-nessus", action="store_true", help="Bao gồm cả file .nessus (mặc định loại trừ).")
+
+    p_rep = sub.add_parser("report", help="Tổng hợp Master + xuất Word (.docx) / PDF vào report/.")
+    p_rep.add_argument("project", nargs="?", help="Tên dự án.")
+    p_rep.add_argument("--all", action="store_true", help="Xuất báo cáo cho toàn bộ dự án.")
+    p_rep.add_argument("--pdf", action="store_true", help="Xuất thêm file .pdf.")
+    master_grp = p_rep.add_mutually_exclusive_group()
+    master_grp.add_argument("--master-only", action="store_true", help="Chỉ đồng bộ Master, không xuất DOCX/PDF.")
+    master_grp.add_argument("--no-master", action="store_true", help="Không đồng bộ Master.")
+    p_rep.add_argument("--no-audit-read", action="store_true", help="Không đọc lại chỉnh sửa từ *_Audit.xlsx.")
+    p_rep.add_argument("--show-warning", action="store_true", help="Hiện cột Cảnh báo trong các bảng tổng kết Audit.")
+    p_rep.add_argument("--no-unmask", action="store_true", help="Tắt tự giải mã token giả trong work/.")
+    p_rep.add_argument("--nessus", action="append", metavar="PATH", help="Nguồn .nessus bổ sung nếu thiếu.")
+    _add_advanced_meta_args(p_rep, include_template=True)
+
+    p_st = sub.add_parser("status", help="Xem trạng thái hiện tại của 1 hoặc tất cả dự án.")
+    p_st.add_argument("project", nargs="?", help="Tên dự án.")
+    p_st.add_argument("--all", action="store_true", help="Hiển thị toàn bộ dự án.")
+
+    p_cis = sub.add_parser("cis", help="Mapping Checklist <-> CIS Benchmark (seed | map | learn).")
+    cis_sub = p_cis.add_subparsers(dest="cis_cmd", required=True)
+
+    c_seed = cis_sub.add_parser("seed", help="Gắn 2 cột ẩn Policy_Key / Tech_Key vào Checklist gốc.")
+    c_seed.add_argument("--checklist", default=str(pipeline.default_checklist()[0]))
+    c_seed.add_argument("--out")
+
+    c_map = cis_sub.add_parser("map", help="Map Checklist -> CIS ID của benchmark nguồn.")
+    c_map.add_argument("--checklist", default=str(pipeline.default_checklist()[0]))
+    c_map.add_argument("--source", required=True)
+    c_map.add_argument("--out")
+    c_map.add_argument("--cache")
+
+    c_learn = cis_sub.add_parser("learn", help="Học các dòng đã duyệt từ file Mapped -> ghi cache.")
+    c_learn.add_argument("mapped_xlsx")
+    c_learn.add_argument("--cache")
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    root = workspace.workspace_root()
+    if argv is None and len(sys.argv) == 1:
+        return _interactive_menu(root)
+    args = build_parser().parse_args(argv)
+    if not args.cmd:
+        return _interactive_menu(root)
+
+    if args.cmd == "init":
+        return cmd_init(args, root)
+    if args.cmd == "parse":
+        return cmd_parse(args, root)
+    if args.cmd == "review":
+        return cmd_review(args, root)
+    if args.cmd == "mask":
+        return cmd_mask(args, root)
+    if args.cmd == "unmask":
+        return cmd_unmask(args, root)
+    if args.cmd == "report":
+        return cmd_report(args, root, interactive=(argv is None))
+    if args.cmd == "status":
+        return cmd_status(args, root)
+    if args.cmd == "cis":
+        return cmd_cis(args, root)
+    return 2
