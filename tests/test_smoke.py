@@ -1663,6 +1663,103 @@ def main() -> int:
                 or vi_ctx["groups"][0]["title"] != vi_title:
             fails.append(f"text tiếng Anh cũ trong Master ghi đè va_groups_vi.json: {vi_ctx['groups'][0]!r}")
 
+        # 15. Chạy generate_report (không truyền --master) phải giữ nguyên 100% chữ điền tay trong Master
+        #     (cả VA_Grouped lẫn sheet 1/2), đồng thời vẫn tính lại điểm VA & Audit mới.
+        import os as _os
+        import time as _time
+        hand_title = "Tiêu đề sửa tay nguyên văn (không được tự tính lại)"
+        hand_desc = "Mô tả sửa tay nhiều dòng:\n- Dòng 1 giữ nguyên dấu gạch\n- Dòng 2 giữ nguyên"
+        hand_sol = "Khuyến nghị sửa tay:\n- Bước 1 giữ nguyên\n- Bước 2 giữ nguyên"
+        hand_imp = "Ảnh hưởng sửa tay giữ nguyên 100%"
+        hand_conclusion = "Kết luận do người dùng tự nhập trong Master đầu ra."
+
+        wb_h = openpyxl.load_workbook(str(proj_master_out))
+        ws_hg = wb_h["VA_Grouped"]
+        ws_hg.cell(2, title_c).value = hand_title
+        ws_hg.cell(2, desc_c).value = hand_desc
+        ws_hg.cell(2, sol_c).value = hand_sol
+        ws_hg.cell(2, imp_c).value = hand_imp
+        ws_h1 = wb_h["1. Thông tin khách hàng"]
+        for r1 in range(1, ws_h1.max_row + 1):
+            if str(ws_h1.cell(r1, 1).value or "").strip().lower() == "kết luận":
+                ws_h1.cell(r1, 2).value = hand_conclusion
+                break
+        wb_h.save(str(proj_master_out))
+        wb_h.close()
+
+        # Đổi kết quả 1 file Audit và điểm/mức độ trong 1 file VA để kiểm chứng vẫn cập nhật kết quả số liệu
+        first_audit = next(d.rglob("*_Audit.xlsx"))
+        wb_au_edit = openpyxl.load_workbook(str(first_audit))
+        ws_ck_edit = wb_au_edit["Checklist"]
+        au_hdr_e = [str(ws_ck_edit.cell(6, c).value or "").strip() for c in range(1, ws_ck_edit.max_column + 1)]
+        res_col_e = au_hdr_e.index("Kết quả") + 1
+        changed_au_row = None
+        for r_e in range(7, ws_ck_edit.max_row + 1):
+            cur_r = str(ws_ck_edit.cell(r_e, res_col_e).value or "").strip()
+            if cur_r and cur_r != "Đạt":
+                ws_ck_edit.cell(r_e, res_col_e).value = "Đạt"
+                changed_au_row = r_e
+                break
+        wb_au_edit.save(str(first_audit))
+        wb_au_edit.close()
+
+        p_pres = run("generate_report.py", "--out", str(out), "--system", PROJ, "--nessus", str(FIXTURE))
+        if p_pres.returncode != 0:
+            fails.append(f"generate_report bảo toàn Master lỗi rc={p_pres.returncode}\n{p_pres.stdout}\n{p_pres.stderr}")
+        p_pres2 = run("generate_report.py", "--out", str(out), "--system", PROJ, "--nessus", str(FIXTURE))
+        if p_pres2.returncode != 0:
+            fails.append(f"generate_report lần 2 bảo toàn Master lỗi rc={p_pres2.returncode}")
+
+        wb_h2 = openpyxl.load_workbook(str(proj_master_out))
+        ws_hg2 = wb_h2["VA_Grouped"]
+        got_hand = (
+            ws_hg2.cell(2, title_c).value,
+            ws_hg2.cell(2, desc_c).value,
+            ws_hg2.cell(2, sol_c).value,
+            ws_hg2.cell(2, imp_c).value,
+        )
+        got_concl = next(
+            (wb_h2["1. Thông tin khách hàng"].cell(r1, 2).value
+             for r1 in range(1, wb_h2["1. Thông tin khách hàng"].max_row + 1)
+             if str(wb_h2["1. Thông tin khách hàng"].cell(r1, 1).value or "").strip().lower() == "kết luận"),
+            None,
+        )
+        n_cf_vg = len(list(ws_hg2.conditional_formatting))
+        n_cf_s1 = len(list(wb_h2["1. Thông tin khách hàng"].conditional_formatting))
+        pass_tot_after = sum(int(wb_h2["Audit"].cell(r_a, 7).value or 0)
+                             for r_a in range(3, wb_h2["Audit"].max_row + 1))
+        wb_h2.close()
+        if got_hand != (hand_title, hand_desc, hand_sol, hand_imp):
+            fails.append(f"generate_report tự ý ghi đè chữ điền tay trong VA_Grouped: {got_hand!r}")
+        if got_concl != hand_conclusion:
+            fails.append(f"generate_report làm mất 'Kết luận' điền tay trong sheet 1: {got_concl!r}")
+        if n_cf_vg > 1 or n_cf_s1 > 1:
+            fails.append(f"Conditional Formatting bị nhân đôi sau chạy lại Master: vg={n_cf_vg}, s1={n_cf_s1}")
+        if changed_au_row is not None and pass_tot_after <= 0:
+            fails.append("Master sheet Audit không cập nhật lại số Pass sau khi sửa _Audit.xlsx")
+
+        # 15b. Nếu xlsx/<Proj>_Master.xlsx mới hơn <Proj>_Master.xlsx (mtime cao hơn), phải nhận bản mới nhất đó
+        sub_master = d / "xlsx" / f"{PROJ}_Master.xlsx"
+        if sub_master.is_file():
+            wb_sm = openpyxl.load_workbook(str(sub_master))
+            ws_smg = wb_sm["VA_Grouped"]
+            sub_desc = "Mô tả mới hơn sửa trong xlsx/<Proj>_Master.xlsx."
+            sub_sol = "Khuyến nghị mới hơn sửa trong xlsx/<Proj>_Master.xlsx."
+            ws_smg.cell(2, desc_c).value = sub_desc
+            ws_smg.cell(2, sol_c).value = sub_sol
+            wb_sm.save(str(sub_master))
+            wb_sm.close()
+            t_now = _time.time() + 10
+            _os.utime(sub_master, (t_now, t_now))
+            p_sub = run("generate_report.py", "--out", str(out), "--system", PROJ, "--nessus", str(FIXTURE))
+            if p_sub.returncode != 0:
+                fails.append(f"generate_report với xlsx/Master mới hơn lỗi rc={p_sub.returncode}")
+            wb_h3 = openpyxl.load_workbook(str(proj_master_out))
+            got_sub = (wb_h3["VA_Grouped"].cell(2, desc_c).value, wb_h3["VA_Grouped"].cell(2, sol_c).value)
+            wb_h3.close()
+            if got_sub != (sub_desc, sub_sol):
+                fails.append(f"Không nhận nội dung mới hơn từ xlsx/_Master.xlsx: {got_sub!r}")
+
     shutil.rmtree(out, ignore_errors=True)
 
     if fails:

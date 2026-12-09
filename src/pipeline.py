@@ -43,6 +43,7 @@ class Options:
     date: str = ""
     verbose: bool = True
     show_warning: bool = False
+    explicit_master: bool = False
 
 
 @dataclass
@@ -396,13 +397,20 @@ def _load_assets_override(path: str | None) -> dict:
 
 def load_zones(opts: Options, out_dir: Path | None = None,
                project: str = "") -> dict[str, str]:
-    """Ưu tiên (thấp → cao): Master template < Master lần trước < --assets < --zones."""
+    """Ưu tiên (thấp → cao): Master template < Master lần trước (mới nhất) < --assets < --zones."""
     import json
     layers: list[dict[str, str]] = [_zone_from_master(Path(opts.master))]
     if out_dir:
-        prev = Path(out_dir) / f"{project}_Master.xlsx"
-        if prev.exists():
-            layers.append(_zone_from_master(prev))
+        prevs = []
+        for p in (Path(out_dir) / "xlsx" / f"{project}_Master.xlsx",
+                  Path(out_dir) / f"{project}_Master.xlsx"):
+            if p.exists():
+                try:
+                    prevs.append((p.stat().st_mtime, p))
+                except OSError:
+                    prevs.append((0.0, p))
+        for _, p in sorted(prevs, key=lambda x: x[0]):
+            layers.append(_zone_from_master(p))
     layers.append(_zone_from_assets(_load_assets_override(opts.assets)))
     if opts.zones and Path(opts.zones).exists():
         try:
@@ -500,14 +508,35 @@ def load_system(sysobj: System, opts: Options, out_dir: Path | None = None) -> d
 
     master_path = Path(opts.master)
     info = master_input.read_info(master_path)
-    if out_dir:
-        for cand in (Path(out_dir) / f"{project}_Master.xlsx",
-                     Path(out_dir) / "xlsx" / f"{project}_Master.xlsx"):
-            if cand.exists() and cand.resolve() != master_path.resolve():
-                prev_info = master_input.read_info(cand)
-                info = {**prev_info, **{k: v for k, v in info.items() if v}}
-                break
     declared = master_input.read_assets(master_path)
+    if out_dir:
+        out_masters = _find_output_masters(Path(out_dir), project)
+        if out_masters:
+            cand = out_masters[0]
+            try:
+                same_file = cand.resolve() == master_path.resolve()
+            except OSError:
+                same_file = False
+            if not same_file:
+                prev_info = master_input.read_info(cand)
+                if opts.explicit_master:
+                    info = {**prev_info, **{k: v for k, v in info.items() if v}}
+                else:
+                    info = {**info, **{k: v for k, v in prev_info.items() if v}}
+                    prev_assets = master_input.read_assets(cand)
+                    if prev_assets:
+                        by_ip_d = {r.get("ip", "").strip(): r for r in declared if r.get("ip")}
+                        by_nm_d = {master_input.norm_name(r.get("hostname", "")): r
+                                   for r in declared if r.get("hostname")}
+                        for pa in prev_assets:
+                            rec = by_ip_d.get((pa.get("ip") or "").strip()) or by_nm_d.get(
+                                master_input.norm_name(pa.get("hostname", "")))
+                            if rec is None:
+                                declared.append(dict(pa))
+                            else:
+                                for k, v in pa.items():
+                                    if k != "row" and v not in (None, ""):
+                                        rec[k] = v
     match_res = master_input.apply_assets(scan.hosts, declared)
     if declared:
         say(opts, f"      Master: {len(declared)} tài sản khai báo · Matched "
@@ -531,6 +560,11 @@ def load_system(sysobj: System, opts: Options, out_dir: Path | None = None) -> d
     for r in rows:
         risk.annotate(r, r["host"].zone or default_zone, default_zone)
     groups, zm = grouping.build_groups(rows)
+    for g in groups:
+        g["_raw_title"] = g.get("title") or ""
+        g["_raw_description"] = g.get("description") or ""
+        g["_raw_synopsis"] = g.get("synopsis") or ""
+        g["_raw_solutions"] = g.get("solutions") or ""
     counters = {**scan.counters, **zm}
     counters["pairs"] = dedup_c.get("pairs", 0)
     counters["multi_output"] = dedup_c.get("multi_output", 0)
@@ -805,37 +839,82 @@ def _norm_cell_text(s: str) -> str:
     return "\n".join(ln.strip() for ln in str(s or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()).strip()
 
 
-def _is_edited_master_text(val: str, g: dict, field_key: str,
-                           raw_key: str, extra_raw: str = "") -> bool:
-    """True nếu ô Master đã được chỉnh tay (khác bản thô `.nessus` và khác giá trị hiện hành)."""
+def _find_output_masters(sys_dir: Path, project: str = "",
+                         explicit_master: Path | None = None) -> list[Path]:
+    """Liệt kê các file `*_Master.xlsx` hợp lệ theo độ mới giảm dần (`mtime` mới nhất trước)."""
+    base = Path(sys_dir)
+    proj = (project or base.name).strip()
+    ranked: list[tuple[float, int, Path]] = []
+    seen: set[Path] = set()
+
+    def _add(p: Path | None, prio: int) -> None:
+        if p is None or not p.is_file():
+            return
+        if p.name.startswith("~$") or "_backup_" in p.name:
+            return
+        try:
+            key = p.resolve()
+        except OSError:
+            key = p
+        if key in seen:
+            return
+        seen.add(key)
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        ranked.append((mtime, prio, p))
+
+    if proj:
+        _add(base / f"{proj}_Master.xlsx", 3)
+        _add(base / "xlsx" / f"{proj}_Master.xlsx", 2)
+    for prio, folder in ((1, base), (0, base / "xlsx")):
+        if folder.is_dir():
+            for p in sorted(folder.glob("*_Master.xlsx")):
+                _add(p, prio)
+    if explicit_master is not None:
+        _add(Path(explicit_master), -1)
+
+    ranked.sort(key=lambda it: (it[0], it[1]), reverse=True)
+    return [it[2] for it in ranked]
+
+
+def _is_raw_nessus_text(val: str, g: dict, field_key: str,
+                        raw_key: str, extra_raw: str = "") -> bool:
+    """True nếu chuỗi trong Master khớp đúng bản thô gốc từ `.nessus` (hoặc bản đã clip)."""
     raw_orig = (g.get(raw_key) if raw_key in g else g.get(field_key) or "").strip()
     raw_norms: set[str] = set()
     for raw_s in (raw_orig, extra_raw.strip()):
         if raw_s:
             raw_norms.add(_norm_cell_text(raw_s))
             raw_norms.add(_norm_cell_text(str(theme.clip(raw_s) or "")))
-    nval = _norm_cell_text(val)
-    ncur = _norm_cell_text(g.get(field_key) or "")
-    return nval not in raw_norms and nval != ncur
+    return _norm_cell_text(val) in raw_norms
 
 
-def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> dict[str, int]:
-    """Đọc lại `Ảnh hưởng`, `Mô tả`, `Khuyến nghị khắc phục`, `Nguyên nhân gốc` từ `VA_Grouped`."""
+def _is_edited_master_text(val: str, g: dict, field_key: str,
+                           raw_key: str, extra_raw: str = "") -> bool:
+    """True nếu ô Master đã được chỉnh tay (khác bản thô `.nessus` và khác giá trị hiện hành)."""
+    if _is_raw_nessus_text(val, g, field_key, raw_key, extra_raw=extra_raw):
+        return False
+    return _norm_cell_text(val) != _norm_cell_text(g.get(field_key) or "")
+
+
+def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "",
+                            master_path: Path | None = None) -> dict[str, int]:
+    """Đọc lại `Ảnh hưởng`, `Mô tả`, `Khuyến nghị khắc phục`, `Nguyên nhân gốc` từ `VA_Grouped`.
+
+    Ưu tiên bảo toàn tuyệt đối các giá trị đã được người dùng chỉnh tay trong Master
+    (so với dữ liệu thô `.nessus`), ngay cả khi chạy lại `generate_report.py`.
+    """
     from openpyxl import load_workbook
 
     base = Path(sys_dir)
     proj = (name or ctx.get("project") or base.name).strip()
-    cands: list[Path] = []
-    if proj:
-        cands.extend([base / f"{proj}_Master.xlsx", base / "xlsx" / f"{proj}_Master.xlsx"])
-    for folder in (base, base / "xlsx"):
-        if folder.is_dir():
-            for p in sorted(folder.glob("*_Master.xlsx")):
-                if not p.name.startswith("~$") and "_backup_" not in p.name and p not in cands:
-                    cands.append(p)
+    cands = _find_output_masters(base, proj, explicit_master=master_path)
 
     empty = {"impact": 0, "description": 0, "solutions": 0, "title": 0}
-    by_code = {g.get("code"): g for g in (ctx.get("groups") or []) if g.get("code")}
+    groups = list(ctx.get("groups") or [])
+    by_code = {g.get("code"): g for g in groups if g.get("code")}
     if not by_code:
         return empty
 
@@ -855,6 +934,7 @@ def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> dict[st
             wb = load_workbook(str(cand), data_only=True, read_only=True)
             if "VA_Grouped" not in wb.sheetnames:
                 continue
+            ctx["_master_va_grouped_path"] = cand
             ws = wb["VA_Grouped"]
             rows_iter = ws.iter_rows(values_only=True)
             hdr = next(rows_iter, None)
@@ -866,6 +946,8 @@ def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> dict[st
             desc_idx = cols.get("mô tả")
             sol_idx = cols.get("khuyến nghị khắc phục")
             title_idx = cols.get("nguyên nhân gốc")
+            plug_idx = cols.get("plugin tiêu biểu")
+            cve_idx = cols.get("cve")
             if code_idx is None or all(i is None for i in (imp_idx, desc_idx, sol_idx, title_idx)):
                 return empty
 
@@ -873,6 +955,7 @@ def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> dict[st
             updated_desc: set[str] = set()
             updated_sol: set[str] = set()
             updated_title: set[str] = set()
+            matched_codes: set[str] = set()
             for row in rows_iter:
                 if code_idx >= len(row):
                     continue
@@ -880,30 +963,73 @@ def apply_master_va_grouped(ctx: dict, sys_dir: Path, name: str = "") -> dict[st
                 if not code:
                     continue
                 g = by_code.get(code)
+                plug_val = _cell_val(row, plug_idx)
+                cve_val = _cell_val(row, cve_idx)
+                if g is not None and plug_val:
+                    g_plug = str(g.get("plugin_names") or "").strip()
+                    if g_plug and _norm_cell_text(plug_val) != _norm_cell_text(g_plug):
+                        alt = next(
+                            (cand_g for cand_g in groups
+                             if cand_g.get("code") not in matched_codes
+                             and _norm_cell_text(cand_g.get("plugin_names") or "") == _norm_cell_text(plug_val)),
+                            None,
+                        )
+                        if alt is None and cve_val:
+                            alt = next(
+                                (cand_g for cand_g in groups
+                                 if cand_g.get("code") not in matched_codes
+                                 and _norm_cell_text(cand_g.get("cves") or "") == _norm_cell_text(cve_val)),
+                                None,
+                            )
+                        if alt is not None:
+                            g = alt
                 if g is None:
                     continue
+                gcode = g["code"]
+                matched_codes.add(gcode)
+                locked = g.setdefault("_master_locked", set())
+                vi_upg = g.setdefault("_vi_upgraded", set())
+                vi_fields = g.get("_vi_fields") or set()
 
                 imp = _cell_val(row, imp_idx)
                 if imp:
                     g["impact"] = imp
-                    updated_imp.add(code)
+                    locked.add("impact")
+                    updated_imp.add(gcode)
 
                 desc = _cell_val(row, desc_idx)
-                if desc and _is_edited_master_text(desc, g, "description", "_raw_description",
-                                                   extra_raw=g.get("synopsis") or ""):
-                    g["description"] = desc
-                    updated_desc.add(code)
+                if desc:
+                    is_raw = _is_raw_nessus_text(
+                        desc, g, "description", "_raw_description",
+                        extra_raw=g.get("_raw_synopsis") or g.get("synopsis") or "",
+                    )
+                    if not is_raw:
+                        g["description"] = desc
+                        locked.add("description")
+                        updated_desc.add(gcode)
+                    elif "description" in vi_fields:
+                        vi_upg.add("description")
 
                 sol = _cell_val(row, sol_idx)
-                if sol and _is_edited_master_text(sol, g, "solutions", "_raw_solutions"):
-                    g["solutions"] = sol
-                    g["n_solution"] = 0
-                    updated_sol.add(code)
+                if sol:
+                    is_raw = _is_raw_nessus_text(sol, g, "solutions", "_raw_solutions")
+                    if not is_raw:
+                        g["solutions"] = sol
+                        g["n_solution"] = 0
+                        locked.add("solutions")
+                        updated_sol.add(gcode)
+                    elif "solutions" in vi_fields:
+                        vi_upg.add("solutions")
 
                 title = _cell_val(row, title_idx)
-                if title and _is_edited_master_text(title, g, "title", "_raw_title"):
-                    g["title"] = title
-                    updated_title.add(code)
+                if title:
+                    is_raw = _is_raw_nessus_text(title, g, "title", "_raw_title")
+                    if not is_raw:
+                        g["title"] = title
+                        locked.add("title")
+                        updated_title.add(gcode)
+                    elif "title" in vi_fields:
+                        vi_upg.add("title")
 
             return {
                 "impact": len(updated_imp),
@@ -953,10 +1079,12 @@ def apply_va_groups_vi(ctx: dict, system_dir: Path) -> int:
         g.setdefault("_raw_description", g.get("description") or "")
         g.setdefault("_raw_solutions", g.get("solutions") or "")
         g.setdefault("_raw_title", g.get("title") or "")
+        vi_fields = g.setdefault("_vi_fields", set())
         for key in ("title", "description", "impact", "solutions"):
             value = (rec.get(key) or "").strip()
             if value:
                 g[key] = value
+                vi_fields.add(key)
         n += 1
     return n
 

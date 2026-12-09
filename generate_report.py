@@ -191,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
                                                   name, manifest, paths)
         print(f"  [INFO] checklist: {ck_path}  ({ck_src})")
         print(f"  [INFO] master   : {ms_path}  ({ms_src})")
-        sys_opts = replace(opts, checklist=ck_path, master=ms_path)
+        sys_opts = replace(opts, checklist=ck_path, master=ms_path,
+                           explicit_master=bool(args.master))
 
         try:
             ctx = pipeline.load_system(pipeline.System(name, paths), sys_opts, sys_dir)
@@ -207,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         if n_vi:
             print(f"  [OK] nạp {n_vi} nhóm tiếng Việt từ va_groups_vi.json")
 
-        mg = pipeline.apply_master_va_grouped(ctx, sys_dir, name)
+        mg = pipeline.apply_master_va_grouped(ctx, sys_dir, name, master_path=ms_path)
         mg_parts = [
             f"{mg[k]} {lbl}"
             for k, lbl in (
@@ -234,7 +235,8 @@ def main(argv: list[str] | None = None) -> int:
             print("[1/3] Đồng bộ Master …")
             from src import build_master
             res = build_master.build(ctx, sys_dir / f"{name}_Master.xlsx",
-                                     template=ms_path)
+                                     template=ms_path,
+                                     preserve_existing=not bool(args.master))
             print(f"      {res['path']}")
 
         if args.master_only:
