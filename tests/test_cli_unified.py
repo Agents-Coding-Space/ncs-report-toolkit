@@ -126,11 +126,13 @@ def main() -> int:
             fails.append(f"parse lại không --force phải tạo DEMO_v2: {_out_of(p2_v2)}")
         shutil.rmtree(tmp / "projects" / "DEMO_v2", ignore_errors=True)
 
-        # 3. review DEMO --mask (incremental + giữ nguyên ánh xạ cũ)
+        # 3. review DEMO --mask (incremental + giữ nguyên ánh xạ cũ + chỉ check 1 file mới)
         time.sleep(0.05)
         p3 = run_ncs(tmp, "review", "DEMO", "--mask")
         if p3.returncode != 0:
             fails.append(f"ncs.py review DEMO --mask thất bại: {_out_of(p3)}")
+        elif "cập nhật 1 file" not in (p3.stdout or "") or "Kiểm tra chống rò rỉ (1 file): 0 rò rỉ" not in (p3.stdout or ""):
+            fails.append(f"review --mask phải chỉ check đúng 1 file mới sinh: {_out_of(p3)}")
         rev_work = work_dir / "DEMO_Audit_Review.xlsx"
         if not rev_work.is_file():
             fails.append(f"review không tạo {rev_work}")
@@ -301,6 +303,114 @@ def main() -> int:
             rc_menu = cli_mod._interactive_menu(tmp)
         if rc_menu != 0 or calls != [("parse", True), ("report", True, True)]:
             fails.append(f"_interactive_menu vòng lặp / hỏi --mask,--pdf sai: rc={rc_menu}, calls={calls}")
+
+        # 11. Tính tất định (workers=1 vs workers=2) + in-memory leak detection + --workers CLI
+        from openpyxl import Workbook
+        from src import audit_review as ar_mod, sanitizer as san_mod
+
+        det_src = tmp / "det_src"
+        det_src.mkdir(parents=True)
+        for idx in range(1, 7):
+            wb_d = Workbook()
+            ws_d = wb_d.active
+            ws_d.title = "Data"
+            ws_d["A1"] = f"10.20.{idx}.10"
+            ws_d["B1"] = f"APP-SRV-{idx:02d}"
+            ws_d["C1"] = f"ops{idx}@alpha-corp.vn"
+            wb_d.save(det_src / f"APP-SRV-{idx:02d}-10.20.{idx}.10.xlsx")
+            wb_d.close()
+
+        out_w1, map_w1 = tmp / "det_out_w1", tmp / "det_map_w1.json"
+        out_w2, map_w2 = tmp / "det_out_w2", tmp / "det_map_w2.json"
+        res_w1 = san_mod.mask_path(det_src, out_dir=out_w1, map_path=map_w1, track_state=True, workers=1)
+        res_w2 = san_mod.mask_path(det_src, out_dir=out_w2, map_path=map_w2, track_state=True, workers=2)
+        if res_w1.get("checked_files") != 6 or res_w2.get("checked_files") != 6:
+            fails.append(f"checked_files phải = 6: w1={res_w1.get('checked_files')}, w2={res_w2.get('checked_files')}")
+        sm1 = json.loads(map_w1.read_text(encoding="utf-8"))
+        sm2 = json.loads(map_w2.read_text(encoding="utf-8"))
+        for k in ("forward", "reverse", "counters", "categories"):
+            if sm1.get(k) != sm2.get(k):
+                fails.append(f"mask determinism sai ở '{k}': w1!={k}(w2)")
+        files_w1 = sorted(p.relative_to(out_w1).as_posix() for p in out_w1.rglob("*.xlsx"))
+        files_w2 = sorted(p.relative_to(out_w2).as_posix() for p in out_w2.rglob("*.xlsx"))
+        if files_w1 != files_w2:
+            fails.append(f"tên file mask w1 != w2: {files_w1} vs {files_w2}")
+        else:
+            for rel_f in files_w1:
+                wba = load_workbook(out_w1 / rel_f, data_only=False)
+                wbb = load_workbook(out_w2 / rel_f, data_only=False)
+                va = [wba["Data"][c].value for c in ("A1", "B1", "C1")]
+                vb = [wbb["Data"][c].value for c in ("A1", "B1", "C1")]
+                wba.close()
+                wbb.close()
+                if va != vb:
+                    fails.append(f"nội dung file {rel_f} khác nhau giữa w1 và w2: {va} vs {vb}")
+
+        # In-memory leak check (dự kiến bắt IP nội bộ nếu replacer không thay) + check_path song song
+        leak_src = tmp / "leak_in"
+        leak_src.mkdir()
+        wb_lk = Workbook()
+        wb_lk.active["A1"] = "10.99.77.66"
+        wb_lk.save(leak_src / "leak.xlsx")
+        wb_lk.close()
+        inmem_leaks: list[dict] = []
+        san_mod._transform_xlsx(
+            leak_src / "leak.xlsx", tmp / "leak_out.xlsx",
+            lambda s: s, secret_regex=None, rel_label="leak.xlsx", leaks=inmem_leaks,
+        )
+        if not any(lk["kind"] == "private_ip" and lk["value"] == "10.99.77.66" for lk in inmem_leaks):
+            fails.append(f"in-memory leak check không bắt được 10.99.77.66: {inmem_leaks}")
+        chk_w1 = san_mod.check_path(leak_src, workers=1)
+        chk_w2 = san_mod.check_path(leak_src, workers=2)
+        if chk_w1 != chk_w2 or not chk_w1:
+            fails.append(f"check_path w1 vs w2 không khớp: {chk_w1} vs {chk_w2}")
+
+        # Parallel export_review & apply_review trên 4 file *_Audit.xlsx (w1 vs w2)
+        tpl_au = next(work_dir.rglob("*10.0.0.2*_Audit.xlsx"))
+        par_au_1 = tmp / "par_au_1"
+        par_au_2 = tmp / "par_au_2"
+        for root_au in (par_au_1, par_au_2):
+            for idx in range(1, 5):
+                sub_h = root_au / "xlsx" / f"SRV-WIN{idx:02d}-10.30.0.{idx}"
+                sub_h.mkdir(parents=True)
+                dst_au = sub_h / f"SRV-WIN{idx:02d}-10.30.0.{idx}_Audit.xlsx"
+                shutil.copy2(tpl_au, dst_au)
+                wb_h = load_workbook(dst_au)
+                wb_h["Summary"]["B8"] = f"SRV-WIN{idx:02d}"
+                wb_h["Summary"]["C8"] = f"10.30.0.{idx}"
+                wb_h.save(dst_au)
+                wb_h.close()
+
+        rev1 = ar_mod.export_review(par_au_1, include_failed=True, project_name="PAR", workers=1)
+        rev2 = ar_mod.export_review(par_au_2, include_failed=True, project_name="PAR", workers=2)
+        if (rev1["hosts"], rev1["grouped_rows"], rev1["detail_rows"]) != (
+            rev2["hosts"], rev2["grouped_rows"], rev2["detail_rows"]
+        ) or rev1["hosts"] != 4:
+            fails.append(f"export_review w1 vs w2 sai: {rev1} vs {rev2}")
+
+        for rpath_cur in (Path(rev1["path"]), Path(rev2["path"])):
+            wbr = load_workbook(rpath_cur)
+            wsg = wbr["Gộp theo tiêu chí"]
+            for rr in range(7, wsg.max_row + 1):
+                if str(wsg.cell(rr, 3).value or "").strip():
+                    wsg.cell(rr, 12, "Đạt")
+                    wsg.cell(rr, 15, "Khuyến nghị song song OK")
+                    break
+            wbr.save(rpath_cur)
+            wbr.close()
+
+        app1 = ar_mod.apply_review(rev1["path"], sys_dir=par_au_1, project_name="PAR", workers=1)
+        app2 = ar_mod.apply_review(rev2["path"], sys_dir=par_au_2, project_name="PAR", workers=2)
+        if (app1["files"], app1["rows"]) != (app2["files"], app2["rows"]) or app1["files"] != 4:
+            fails.append(f"apply_review w1 vs w2 sai: {app1} vs {app2}")
+
+        # CLI --workers 2 smoke trên mask / unmask / review
+        for cmd_args in (("mask", "DEMO", "--workers", "2"),
+                         ("unmask", "DEMO", "--dry-run", "--workers", "2"),
+                         ("review", "DEMO", "--workers", "2")):
+            pw = run_ncs(tmp, *cmd_args)
+            if pw.returncode != 0:
+                fails.append(f"CLI {' '.join(cmd_args)} thất bại: {_out_of(pw)}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

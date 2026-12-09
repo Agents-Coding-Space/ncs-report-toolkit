@@ -10,14 +10,16 @@ ERROR (Lỗi thực thi), UNASSESSED (Chưa đánh giá) hoặc ô Kết quả t
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
 
-from . import build_audit, checklist as ck_mod
+from . import build_audit, checklist as ck_mod, sanitizer
 from .theme import (AL, BORDER, F, P, P_CF, RESULT_FILL, RESULT_VI,
                     ROW_CAP, YELLOW, clip)
 from .xlsx_util import (add_dropdown, autoheight_all, cf_level, fit_height,
@@ -115,22 +117,18 @@ def _header_map(ws, row: int = 6) -> dict[str, int]:
             if ws.cell(row, c).value is not None and str(ws.cell(row, c).value).strip()}
 
 
-def _host_info(audit_path: Path, manifest_hosts: dict[str, dict]) -> tuple[str, str, str]:
-    wb = load_workbook(str(audit_path), data_only=True, read_only=True)
+def _host_info_from_wb(wb, audit_path: Path, manifest_hosts: dict[str, dict]) -> tuple[str, str, str]:
     host_name = ""
     ip = ""
     os_txt = ""
-    try:
-        if "Summary" in wb.sheetnames:
-            ws = wb["Summary"]
-            row8 = next(ws.iter_rows(min_row=8, max_row=8, max_col=6, values_only=True), ())
-            if len(row8) >= 3:
-                host_name = str(row8[1] or "").strip()
-                ip = str(row8[2] or "").strip()
-            if len(row8) >= 5:
-                os_txt = str(row8[4] or "").strip()
-    finally:
-        wb.close()
+    if "Summary" in wb.sheetnames:
+        ws = wb["Summary"]
+        row8 = next(ws.iter_rows(min_row=8, max_row=8, max_col=6, values_only=True), ())
+        if len(row8) >= 3:
+            host_name = str(row8[1] or "").strip()
+            ip = str(row8[2] or "").strip()
+        if len(row8) >= 5:
+            os_txt = str(row8[4] or "").strip()
 
     if not ip:
         m = _IPV4_RE.search(audit_path.stem)
@@ -144,6 +142,14 @@ def _host_info(audit_path: Path, manifest_hosts: dict[str, dict]) -> tuple[str, 
     if not os_fam:
         os_fam = ck_mod.detect_family(os_txt, host_name, audit_path.stem)
     return host_name, ip, os_fam
+
+
+def _host_info(audit_path: Path, manifest_hosts: dict[str, dict]) -> tuple[str, str, str]:
+    wb = load_workbook(str(audit_path), data_only=True, read_only=True)
+    try:
+        return _host_info_from_wb(wb, audit_path, manifest_hosts)
+    finally:
+        wb.close()
 
 
 def _manifest_hosts(sys_dir: Path) -> dict[str, dict]:
@@ -174,8 +180,67 @@ def _project_name(sdir: Path, project_name: str | None = None) -> str:
     return sdir.name
 
 
+def _read_audit_file(task: tuple[str, dict[str, dict], bool]) -> dict:
+    """Worker top-level: mở mỗi `*_Audit.xlsx` đúng 1 lần để lấy host_meta + dòng cần review."""
+    af_str, mhosts, include_failed = task
+    af = Path(af_str)
+    allowed = set(_TARGET_STATES_DEFAULT)
+    if include_failed:
+        allowed.add("FAILED")
+
+    detail_rows: list[dict] = []
+    wb = load_workbook(str(af), data_only=True, read_only=True)
+    try:
+        hostname, ip, os_fam = _host_info_from_wb(wb, af, mhosts)
+        if "Checklist" in wb.sheetnames:
+            ws = wb["Checklist"]
+            hdr_row = next(ws.iter_rows(min_row=6, max_row=6, values_only=True), ())
+            hdr = {str(v).strip(): idx for idx, v in enumerate(hdr_row) if v and str(v).strip()}
+            i_code = hdr.get("Mã kiểm tra")
+            i_res = hdr.get("Kết quả")
+            if i_code is not None and i_res is not None:
+                i_grp = hdr.get("Nhóm")
+                i_title = hdr.get("Hạng mục kiểm tra")
+                i_risk = hdr.get("Mức độ rủi ro")
+                i_ev = hdr.get("Bằng chứng")
+                i_cri = hdr.get("Tiêu chí đạt (khuyến nghị)")
+                i_met = hdr.get("Cách thức đánh giá")
+
+                def _col(row_vals, idx: int | None) -> str:
+                    if idx is not None and idx < len(row_vals) and row_vals[idx] is not None:
+                        return str(row_vals[idx]).strip()
+                    return ""
+
+                for row in ws.iter_rows(min_row=7, values_only=True):
+                    code = str(row[i_code] or "").strip() if i_code < len(row) else ""
+                    if not code:
+                        continue
+                    raw_res = str(row[i_res] or "").strip() if i_res < len(row) else ""
+                    key = _status_key(raw_res)
+                    if key not in allowed:
+                        continue
+                    detail_rows.append({
+                        "hostname": hostname,
+                        "ip": ip,
+                        "os_family": os_fam or "OTHER",
+                        "code": code,
+                        "group": _col(row, i_grp),
+                        "title": _col(row, i_title),
+                        "risk": _col(row, i_risk),
+                        "status_key": key or "UNASSESSED",
+                        "status": _status_display(key),
+                        "evidence": _col(row, i_ev),
+                        "criteria": _col(row, i_cri),
+                        "method": _col(row, i_met),
+                    })
+    finally:
+        wb.close()
+    return {"host_meta": (hostname, ip, os_fam), "rows": detail_rows}
+
+
 def export_review(sys_dir: str | Path, out_path: str | Path | None = None,
-                  include_failed: bool = False, project_name: str | None = None) -> dict:
+                  include_failed: bool = False, project_name: str | None = None,
+                  workers: int | None = None) -> dict:
     """Trích các tiêu chí cần review thủ công từ `*_Audit.xlsx` → 1 file Review."""
     sdir = Path(sys_dir)
     if not sdir.is_dir():
@@ -185,80 +250,52 @@ def export_review(sys_dir: str | Path, out_path: str | Path | None = None,
         raise FileNotFoundError(f"Không có file *_Audit.xlsx nào trong {sdir}")
 
     mhosts = _manifest_hosts(sdir)
-    allowed = set(_TARGET_STATES_DEFAULT)
-    if include_failed:
-        allowed.add("FAILED")
+    w = sanitizer.resolve_workers(workers)
+    total = len(audit_files)
+    if total >= 2 and w > 1:
+        pool_n = min(w, total)
+        with ProcessPoolExecutor(max_workers=pool_n) as ex:
+            futs = [ex.submit(_read_audit_file, (str(af), mhosts, include_failed)) for af in audit_files]
+            parsed_files = []
+            for idx, fut in enumerate(futs, 1):
+                parsed_files.append(fut.result())
+                sanitizer._progress_step(idx, total, "review")
+    else:
+        parsed_files = []
+        for idx, af in enumerate(audit_files, 1):
+            parsed_files.append(_read_audit_file((str(af), mhosts, include_failed)))
+            sanitizer._progress_step(idx, total, "review")
 
     hosts_meta: list[tuple[str, str, str]] = []
     detail_rows: list[dict] = []
     grouped_order: list[tuple[str, str]] = []
     grouped_map: dict[tuple[str, str], dict] = {}
 
-    for af in audit_files:
-        hostname, ip, os_fam = _host_info(af, mhosts)
+    for item in parsed_files:
+        hostname, ip, os_fam = item["host_meta"]
         hosts_meta.append((hostname, ip, os_fam))
-        wb = load_workbook(str(af), data_only=True, read_only=True)
-        try:
-            if "Checklist" not in wb.sheetnames:
-                continue
-            ws = wb["Checklist"]
-            hdr_row = next(ws.iter_rows(min_row=6, max_row=6, values_only=True), ())
-            hdr = {str(v).strip(): idx for idx, v in enumerate(hdr_row) if v and str(v).strip()}
-            i_code = hdr.get("Mã kiểm tra")
-            i_res = hdr.get("Kết quả")
-            if i_code is None or i_res is None:
-                continue
-            for row in ws.iter_rows(min_row=7, values_only=True):
-                code = str(row[i_code] or "").strip() if i_code < len(row) else ""
-                if not code:
-                    continue
-                raw_res = str(row[i_res] or "").strip() if i_res < len(row) else ""
-                key = _status_key(raw_res)
-                if key not in allowed:
-                    continue
-
-                def _col(name: str) -> str:
-                    idx = hdr.get(name)
-                    return str(row[idx] or "").strip() if (idx is not None and idx < len(row) and row[idx] is not None) else ""
-
-                rec = {
-                    "hostname": hostname,
-                    "ip": ip,
-                    "os_family": os_fam or "OTHER",
-                    "code": code,
-                    "group": _col("Nhóm"),
-                    "title": _col("Hạng mục kiểm tra"),
-                    "risk": _col("Mức độ rủi ro"),
-                    "status_key": key or "UNASSESSED",
-                    "status": _status_display(key),
-                    "evidence": _col("Bằng chứng"),
-                    "criteria": _col("Tiêu chí đạt (khuyến nghị)"),
-                    "method": _col("Cách thức đánh giá"),
+        for rec in item["rows"]:
+            detail_rows.append(rec)
+            gk = (rec["os_family"], rec["code"])
+            g = grouped_map.get(gk)
+            if g is None:
+                g = {
+                    "os_family": rec["os_family"],
+                    "code": rec["code"],
+                    "group": rec["group"],
+                    "title": rec["title"],
+                    "risk": rec["risk"],
+                    "criteria": rec["criteria"],
+                    "method": rec["method"],
+                    "status_keys": [rec["status_key"]],
+                    "hosts": [(hostname, ip)],
                 }
-                detail_rows.append(rec)
-
-                gk = (rec["os_family"], code)
-                g = grouped_map.get(gk)
-                if g is None:
-                    g = {
-                        "os_family": rec["os_family"],
-                        "code": code,
-                        "group": rec["group"],
-                        "title": rec["title"],
-                        "risk": rec["risk"],
-                        "criteria": rec["criteria"],
-                        "method": rec["method"],
-                        "status_keys": [rec["status_key"]],
-                        "hosts": [(hostname, ip)],
-                    }
-                    grouped_map[gk] = g
-                    grouped_order.append(gk)
-                else:
-                    g["status_keys"].append(rec["status_key"])
-                    if (hostname, ip) not in g["hosts"]:
-                        g["hosts"].append((hostname, ip))
-        finally:
-            wb.close()
+                grouped_map[gk] = g
+                grouped_order.append(gk)
+            else:
+                g["status_keys"].append(rec["status_key"])
+                if (hostname, ip) not in g["hosts"]:
+                    g["hosts"].append((hostname, ip))
 
     project = _project_name(sdir, project_name)
     dst = Path(out_path) if out_path else (sdir / f"{project}_Audit_Review.xlsx")
@@ -419,15 +456,88 @@ def _write_detail_sheet(ws, project: str, rows: list[dict]) -> int:
     return last
 
 
+def _apply_audit_file(task: tuple[str, dict[str, dict], dict[str, dict[str, dict]]]) -> dict:
+    """Worker top-level: áp ngược kết quả review vào 1 file `*_Audit.xlsx` (ghi nguyên tử)."""
+    af_str, mhosts, updates_by_ip = task
+    af = Path(af_str)
+    m_ip = _IPV4_RE.search(af.stem)
+    stem_ip = m_ip.group(1) if m_ip else ""
+    if stem_ip and stem_ip not in updates_by_ip:
+        return {"file": af.name, "touched": 0, "locked": False}
+
+    wb = load_workbook(str(af), data_only=False)
+    touched = 0
+    locked = False
+    try:
+        ip = stem_ip
+        if not ip:
+            _, ip, _ = _host_info_from_wb(wb, af, mhosts)
+        host_updates = updates_by_ip.get(ip) or {}
+        if not host_updates or "Checklist" not in wb.sheetnames:
+            return {"file": af.name, "touched": 0, "locked": False}
+        ws = wb["Checklist"]
+        hdr = _header_map(ws)
+        c_code = hdr.get("Mã kiểm tra")
+        c_res = hdr.get("Kết quả") or build_audit.RESULT_COL
+        c_ev = hdr.get("Bằng chứng")
+        c_note = hdr.get("Ghi chú")
+        c_rec = hdr.get("Khuyến nghị khắc phục")
+        if not c_code:
+            return {"file": af.name, "touched": 0, "locked": False}
+        for r in range(7, ws.max_row + 1):
+            code = str(ws.cell(r, c_code).value or "").strip()
+            upd = host_updates.get(code)
+            if not upd:
+                continue
+            if upd.get("result"):
+                skey = _status_key(upd["result"])
+                label = RESULT_VI.get(skey, upd["result"])
+                rc = ws.cell(r, c_res, label)
+                fill_c, font_c = RESULT_FILL.get(skey, ("FFFFFFFF", "FF000000"))
+                rc.fill = P(fill_c)
+                rc.font = F(9, True, font_c)
+            if c_ev and upd.get("evidence"):
+                old_ev = str(ws.cell(r, c_ev).value or "").strip()
+                if not old_ev:
+                    ws.cell(r, c_ev, upd["evidence"])
+                elif upd["evidence"] not in old_ev:
+                    ws.cell(r, c_ev, f"{old_ev}\n\n[Review bổ sung]\n{upd['evidence']}")
+            if c_note and upd.get("note"):
+                ws.cell(r, c_note, upd["note"])
+            if c_rec and upd.get("recommend"):
+                ws.cell(r, c_rec, upd["recommend"])
+            touched += 1
+        if touched:
+            wb.calculation.fullCalcOnLoad = True
+            tmp_f = af.with_name(f".~apply_{af.stem}_{os.getpid()}{af.suffix}")
+            try:
+                wb.save(tmp_f)
+                os.replace(tmp_f, af)
+            except PermissionError:
+                locked = True
+                touched = 0
+            finally:
+                if tmp_f.exists():
+                    try:
+                        tmp_f.unlink()
+                    except OSError:
+                        pass
+    finally:
+        wb.close()
+    return {"file": af.name, "touched": touched, "locked": locked}
+
+
 def apply_review(review_path: str | Path, sys_dir: str | Path | None = None,
-                 project_name: str | None = None) -> dict:
+                 project_name: str | None = None,
+                 workers: int | None = None) -> dict:
     """Nhập ngược kết quả từ `*_Audit_Review.xlsx` về từng `*_Audit.xlsx`."""
     rpath = Path(review_path)
     if not rpath.is_file():
         raise FileNotFoundError(f"Không thấy file review: {rpath}")
 
     sdir = Path(sys_dir) if sys_dir else rpath.parent
-    if not any(_is_audit_file(f) for f in sdir.rglob("*_Audit.xlsx")):
+    audit_files = sorted(f for f in sdir.rglob("*_Audit.xlsx") if _is_audit_file(f))
+    if not audit_files:
         raise FileNotFoundError(f"Không thấy file *_Audit.xlsx trong {sdir}")
 
     wb_rev = load_workbook(str(rpath), data_only=True, read_only=True)
@@ -497,58 +607,40 @@ def apply_review(review_path: str | Path, sys_dir: str | Path | None = None,
     finally:
         wb_rev.close()
 
+    updates_by_ip: dict[str, dict[str, dict]] = {}
+    for (uip, code), rec in updates.items():
+        updates_by_ip.setdefault(uip, {})[code] = rec
+
     mhosts = _manifest_hosts(sdir)
-    updated_files = 0
-    updated_rows = 0
-    for af in sorted(f for f in sdir.rglob("*_Audit.xlsx") if _is_audit_file(f)):
-        _, ip, _ = _host_info(af, mhosts)
-        host_updates = {code: rec for (uip, code), rec in updates.items() if uip == ip}
-        if not host_updates:
+    tasks = []
+    for af in audit_files:
+        m_ip = _IPV4_RE.search(af.stem)
+        stem_ip = m_ip.group(1) if m_ip else ""
+        if stem_ip and stem_ip not in updates_by_ip:
             continue
-        wb = load_workbook(str(af), data_only=False)
-        try:
-            if "Checklist" not in wb.sheetnames:
-                continue
-            ws = wb["Checklist"]
-            hdr = _header_map(ws)
-            c_code = hdr.get("Mã kiểm tra")
-            c_res = hdr.get("Kết quả") or build_audit.RESULT_COL
-            c_ev = hdr.get("Bằng chứng")
-            c_note = hdr.get("Ghi chú")
-            c_rec = hdr.get("Khuyến nghị khắc phục")
-            if not c_code:
-                continue
-            touched = 0
-            for r in range(7, ws.max_row + 1):
-                code = str(ws.cell(r, c_code).value or "").strip()
-                upd = host_updates.get(code)
-                if not upd:
-                    continue
-                if upd.get("result"):
-                    skey = _status_key(upd["result"])
-                    label = RESULT_VI.get(skey, upd["result"])
-                    rc = ws.cell(r, c_res, label)
-                    fill_c, font_c = RESULT_FILL.get(skey, ("FFFFFFFF", "FF000000"))
-                    rc.fill = P(fill_c)
-                    rc.font = F(9, True, font_c)
-                if c_ev and upd.get("evidence"):
-                    old_ev = str(ws.cell(r, c_ev).value or "").strip()
-                    if not old_ev:
-                        ws.cell(r, c_ev, upd["evidence"])
-                    elif upd["evidence"] not in old_ev:
-                        ws.cell(r, c_ev, f"{old_ev}\n\n[Review bổ sung]\n{upd['evidence']}")
-                if c_note and upd.get("note"):
-                    ws.cell(r, c_note, upd["note"])
-                if c_rec and upd.get("recommend"):
-                    ws.cell(r, c_rec, upd["recommend"])
-                touched += 1
-            if touched:
-                wb.calculation.fullCalcOnLoad = True
-                wb.save(af)
-                updated_files += 1
-                updated_rows += touched
-        finally:
-            wb.close()
+        tasks.append((str(af), mhosts, updates_by_ip))
+
+    w = sanitizer.resolve_workers(workers)
+    total = len(tasks)
+    if total >= 2 and w > 1:
+        pool_n = min(w, total)
+        with ProcessPoolExecutor(max_workers=pool_n) as ex:
+            futs = [ex.submit(_apply_audit_file, t) for t in tasks]
+            results = []
+            for idx, fut in enumerate(futs, 1):
+                results.append(fut.result())
+                sanitizer._progress_step(idx, total, "apply")
+    else:
+        results = []
+        for idx, t in enumerate(tasks, 1):
+            results.append(_apply_audit_file(t))
+            sanitizer._progress_step(idx, total, "apply")
+
+    updated_files = sum(1 for item in results if item["touched"] > 0)
+    updated_rows = sum(item["touched"] for item in results)
+    locked = [item["file"] for item in results if item["locked"]]
+    if locked:
+        print(f"  [WARN] File đang mở Excel (không cập nhật được): {', '.join(locked)}")
 
     return {
         "system": _project_name(sdir, project_name),
@@ -556,4 +648,5 @@ def apply_review(review_path: str | Path, sys_dir: str | Path | None = None,
         "rows": updated_rows,
         "grouped_applied": grouped_hits,
         "detail_overrides": detail_hits,
+        "locked": locked,
     }

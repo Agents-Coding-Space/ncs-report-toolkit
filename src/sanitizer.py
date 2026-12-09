@@ -19,7 +19,9 @@ import json
 import os
 import re
 import shutil
+import sys
 import xml.etree.ElementTree as ET
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -532,16 +534,16 @@ def _iter_docx_runs_groups(doc: Document):
                     yield group
 
 
-def _replace_run_group(runs: list, fn: Callable[[str], str]) -> None:
+def _replace_run_group(runs: list, fn: Callable[[str], str]) -> str:
     """Thay nội dung qua nhiều `<w:r>` ghép nối mà vẫn giữ `<w:rPr>` từng đoạn."""
     t_tag = f"{{{_W_NS}}}t"
     texts = ["".join(t.text or "" for t in r.findall(t_tag)) for r in runs]
     joined = "".join(texts)
     if not joined:
-        return
+        return ""
     updated = fn(joined)
     if updated == joined:
-        return
+        return joined
 
     # Tìm ánh xạ vị trí từ chuỗi cũ sang chuỗi mới bằng difflib-free: vì các run chỉ
     # thay từng token dài->ngắn trên `joined`, ta đặt chuỗi mới vào `<w:t>` đầu tiên của
@@ -553,7 +555,7 @@ def _replace_run_group(runs: list, fn: Callable[[str], str]) -> None:
             t_els[0].set(_XML_SPACE, "preserve")
         for extra in t_els[1:]:
             extra.text = ""
-        return
+        return updated
 
     # Giữ rPr riêng nếu phần prefix/suffix hoàn toàn không nằm trong vùng thay đổi
     pref = 0
@@ -613,22 +615,32 @@ def _replace_run_group(runs: list, fn: Callable[[str], str]) -> None:
             del t_els[0].attrib[_XML_SPACE]
         for extra in t_els[1:]:
             extra.text = ""
+    return updated
 
 
-def _transform_docx(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
+def _transform_docx(src: Path, dst: Path, fn: Callable[[str], str], *,
+                    secret_regex: re.Pattern | None = None,
+                    rel_label: str = "",
+                    leaks: list[dict] | None = None) -> None:
     doc = Document(str(src))
-    for group in _iter_docx_runs_groups(doc):
-        _replace_run_group(group, fn)
+    for idx, group in enumerate(_iter_docx_runs_groups(doc), 1):
+        final_txt = _replace_run_group(group, fn)
+        if leaks is not None and final_txt.strip():
+            _scan_text_leaks(final_txt, rel_label, f"docx:segment#{idx}", secret_regex, leaks)
     dst.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(dst))
 
 
-def _transform_xlsx(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
+def _transform_xlsx(src: Path, dst: Path, fn: Callable[[str], str], *,
+                    secret_regex: re.Pattern | None = None,
+                    rel_label: str = "",
+                    leaks: list[dict] | None = None) -> None:
     wb = load_workbook(str(src), data_only=False)
     try:
         for ws in wb.worksheets:
-            for row in ws.iter_rows():
-                for cell in row:
+            sh_title = ws.title
+            for r_idx, row in enumerate(ws.iter_rows(), 1):
+                for c_idx, cell in enumerate(row, 1):
                     val = cell.value
                     if isinstance(val, str) and val:
                         if val.startswith("="):
@@ -637,18 +649,28 @@ def _transform_xlsx(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
                             new_val = fn(val)
                         if new_val != val:
                             cell.value = new_val
+                        if leaks is not None and new_val.strip():
+                            _scan_text_leaks(new_val, rel_label, f"{sh_title}!R{r_idx}C{c_idx}",
+                                             secret_regex, leaks)
         dst.parent.mkdir(parents=True, exist_ok=True)
         wb.save(str(dst))
     finally:
         wb.close()
 
 
-def _transform_text(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
+def _transform_text(src: Path, dst: Path, fn: Callable[[str], str], *,
+                    secret_regex: re.Pattern | None = None,
+                    rel_label: str = "",
+                    leaks: list[dict] | None = None) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     with src.open("r", encoding="utf-8-sig", errors="replace", newline="") as fin, \
             dst.open("w", encoding="utf-8", newline="") as fout:
-        for line in fin:
-            fout.write(fn(line))
+        for ln, line in enumerate(fin, 1):
+            out_line = fn(line)
+            fout.write(out_line)
+            if leaks is not None:
+                _scan_text_leaks(out_line.rstrip("\r\n"), rel_label, f"line:{ln}",
+                                 secret_regex, leaks)
 
 
 def _extract_docx_texts(path: Path) -> list[tuple[str, str]]:
@@ -841,6 +863,89 @@ def _seed_from_nessus(sm: SecretMap, nessus_path: Path, known_ips: set[str]) -> 
         pass
 
 
+def _collect_text_candidates(text: str, known_ips: set[str],
+                             out: list[tuple[str, str]],
+                             skip_formula_check: bool = False) -> None:
+    if not text:
+        return
+    if skip_formula_check and text.startswith("="):
+        for m in re.finditer(r'"((?:[^"]|"")*)"', text):
+            _collect_text_candidates(m.group(1), known_ips, out, skip_formula_check=False)
+        return
+    span_idx: tuple[tuple[int, ...], tuple[int, ...]] | None = None
+
+    def _get_span_idx() -> tuple[tuple[int, ...], tuple[int, ...]]:
+        nonlocal span_idx
+        if span_idx is None:
+            span_idx = _make_span_index(text)
+        return span_idx
+
+    if "@" in text:
+        for m in _EMAIL_RE.finditer(text):
+            email_s = m.group(1)
+            if email_s.rsplit("@", 1)[-1].lower() in ("example.com", "example.local", "example.org", "example.net"):
+                continue
+            st, en = _get_span_idx()
+            if not _in_span_index(st, en, m.start(), m.end()):
+                out.append(("email", email_s))
+    if ":" in text or "-" in text:
+        if text.count(":") >= 5 or text.count("-") >= 5:
+            for m in _MAC_RE.finditer(text):
+                mac_s = m.group(1)
+                norm = mac_s.upper().replace("-", ":")
+                if norm.startswith("00:00:5E:00:") or norm in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
+                    continue
+                st, en = _get_span_idx()
+                if not _in_span_index(st, en, m.start(), m.end()):
+                    out.append(("mac", mac_s))
+        if text.count(":") >= 2:
+            for m in _IPV6_RE.finditer(text):
+                v6 = m.group(1)
+                if _valid_ipv6(v6) is None:
+                    continue
+                st, en = _get_span_idx()
+                if not _in_span_index(st, en, m.start(1), m.end(1)):
+                    out.append(("ipv6", v6))
+    if "." in text:
+        for m in _DOMAIN_RE.finditer(text):
+            dom_s = m.group(1)
+            if _is_public_domain(dom_s):
+                continue
+            st, en = _get_span_idx()
+            if not _in_span_index(st, en, m.start(), m.end()):
+                out.append(("domain", dom_s))
+        for m in _IP_RE.finditer(text):
+            ip_s = m.group(1)
+            if _is_likely_ip(text, m.start(1), m.end(1), ip_s, known_ips=known_ips, span_idx=_get_span_idx()):
+                out.append(("ip", ip_s))
+    if "\\\\" in text:
+        for m in _UNC_RE.finditer(text):
+            uh = m.group(1).strip()
+            octets = _valid_ipv4(uh)
+            if octets is not None:
+                if _is_ignored_ip(octets):
+                    continue
+                st, en = _get_span_idx()
+                if _in_span_index(st, en, m.start(), m.end()):
+                    continue
+                known_ips.add(uh)
+                out.append(("ip", uh))
+            elif uh.casefold() not in _UNC_IGNORED_HOSTS:
+                st, en = _get_span_idx()
+                if _in_span_index(st, en, m.start(), m.end()):
+                    continue
+                out.append(("host", uh))
+    if "O=" in text:
+        for m in _X509_O_RE.finditer(text):
+            org = m.group(1).strip().strip('"').strip()
+            if _is_public_ca_org(org):
+                continue
+            st, en = _get_span_idx()
+            if _in_span_index(st, en, m.start(1), m.end(1)):
+                continue
+            out.append(("customer", org))
+
+
 def _discover_text(sm: SecretMap, text: str, known_ips: set[str],
                    skip_formula_check: bool = False) -> None:
     if not text:
@@ -859,52 +964,84 @@ def _discover_text(sm: SecretMap, text: str, known_ips: set[str],
 
     if "@" in text:
         for m in _EMAIL_RE.finditer(text):
+            email_s = m.group(1)
+            if email_s.rsplit("@", 1)[-1].lower() in ("example.com", "example.local", "example.org", "example.net"):
+                continue
             st, en = _get_span_idx()
             if not _in_span_index(st, en, m.start(), m.end()):
-                sm.get_or_add(m.group(1), "email")
+                sm.get_or_add(email_s, "email")
     if ":" in text or "-" in text:
         if text.count(":") >= 5 or text.count("-") >= 5:
             for m in _MAC_RE.finditer(text):
+                mac_s = m.group(1)
+                norm = mac_s.upper().replace("-", ":")
+                if norm.startswith("00:00:5E:00:") or norm in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
+                    continue
                 st, en = _get_span_idx()
                 if not _in_span_index(st, en, m.start(), m.end()):
-                    sm.get_or_add(m.group(1), "mac")
+                    sm.get_or_add(mac_s, "mac")
         if text.count(":") >= 2:
             for m in _IPV6_RE.finditer(text):
+                v6 = m.group(1)
+                if _valid_ipv6(v6) is None:
+                    continue
                 st, en = _get_span_idx()
                 if not _in_span_index(st, en, m.start(1), m.end(1)):
-                    v6 = m.group(1)
-                    if _valid_ipv6(v6) is not None:
-                        sm.get_or_add(v6, "ipv6")
+                    sm.get_or_add(v6, "ipv6")
     if "." in text:
         for m in _DOMAIN_RE.finditer(text):
+            dom_s = m.group(1)
+            if _is_public_domain(dom_s):
+                continue
             st, en = _get_span_idx()
             if not _in_span_index(st, en, m.start(), m.end()):
-                sm.get_or_add(m.group(1), "domain")
+                sm.get_or_add(dom_s, "domain")
         for m in _IP_RE.finditer(text):
             ip_s = m.group(1)
             if _is_likely_ip(text, m.start(1), m.end(1), ip_s, known_ips=known_ips, span_idx=_get_span_idx()):
                 sm.get_or_add(ip_s, "ip")
     if "\\\\" in text:
         for m in _UNC_RE.finditer(text):
-            st, en = _get_span_idx()
-            if _in_span_index(st, en, m.start(), m.end()):
-                continue
             uh = m.group(1).strip()
             octets = _valid_ipv4(uh)
             if octets is not None:
-                if not _is_ignored_ip(octets):
-                    known_ips.add(uh)
-                    sm.get_or_add(uh, "ip")
+                if _is_ignored_ip(octets):
+                    continue
+                st, en = _get_span_idx()
+                if _in_span_index(st, en, m.start(), m.end()):
+                    continue
+                known_ips.add(uh)
+                sm.get_or_add(uh, "ip")
             elif uh.casefold() not in _UNC_IGNORED_HOSTS:
+                st, en = _get_span_idx()
+                if _in_span_index(st, en, m.start(), m.end()):
+                    continue
                 sm.get_or_add(uh, "host")
     if "O=" in text:
         for m in _X509_O_RE.finditer(text):
+            org = m.group(1).strip().strip('"').strip()
+            if _is_public_ca_org(org):
+                continue
             st, en = _get_span_idx()
             if _in_span_index(st, en, m.start(1), m.end(1)):
                 continue
-            org = m.group(1).strip().strip('"').strip()
-            if not _is_public_ca_org(org):
-                sm.get_or_add(org, "customer")
+            sm.get_or_add(org, "customer")
+
+
+def _discover_file_candidates(path: Path, known_ips: set[str]) -> list[tuple[str, str]]:
+    cands: list[tuple[str, str]] = []
+    ext = path.suffix.lower()
+    if ext in TEXT_EXTS:
+        with path.open("r", encoding="utf-8-sig", errors="replace") as fh:
+            for line in fh:
+                _collect_text_candidates(line, known_ips, cands)
+    elif ext == ".xlsx":
+        for _, val in _extract_xlsx_texts(path):
+            _collect_text_candidates(val, known_ips, cands, skip_formula_check=True)
+    elif ext == ".docx":
+        for _, val in _extract_docx_texts(path):
+            _collect_text_candidates(val, known_ips, cands)
+    return cands
 
 
 def _discover_file(sm: SecretMap, path: Path, known_ips: set[str]) -> None:
@@ -919,6 +1056,12 @@ def _discover_file(sm: SecretMap, path: Path, known_ips: set[str]) -> None:
     elif ext == ".docx":
         for _, val in _extract_docx_texts(path):
             _discover_text(sm, val, known_ips)
+
+
+def _worker_discover_file(task: tuple[str, list[str]]) -> list[tuple[str, str]]:
+    """Worker top-level trích xuất ứng viên nhạy cảm từ 1 file (Windows spawn-safe)."""
+    path_str, known_ips_list = task
+    return _discover_file_candidates(Path(path_str), set(known_ips_list))
 
 
 def _rewrite_rel_path(rel: Path, fn: Callable[[str], str]) -> Path:
@@ -952,6 +1095,89 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def resolve_workers(workers: int | None = None) -> int:
+    """Số worker process mặc định (1..8) cho tác vụ xử lý nhiều file."""
+    if workers is None:
+        return min(max(os.cpu_count() or 1, 1), 8)
+    return max(1, int(workers))
+
+
+def _progress_step(done: int, total: int, label: str) -> None:
+    """In tiến độ gọn khi xử lý >= 4 file (không spam log non-TTY)."""
+    if total < 4:
+        return
+    if sys.stdout.isatty():
+        end = "\n" if done >= total else ""
+        print(f"\r  [{done}/{total}] {label} ...", end=end, flush=True)
+    else:
+        step = max(1, total // 4)
+        if done == total or done % step == 0:
+            print(f"  [{done}/{total}] {label} ...", flush=True)
+
+
+def _build_secret_pattern(forward: dict[str, str]) -> str | None:
+    secrets = sorted((k for k in forward if len(k) >= 3 and not _FAKE_MARKERS_RE.match(k)),
+                     key=lambda s: (-len(s), s))
+    if not secrets:
+        return None
+    return "|".join(_token_pattern(k) for k in secrets)
+
+
+def _build_reverse_pattern(reverse: dict[str, str]) -> str | None:
+    keys = sorted((k for k in reverse if k), key=lambda s: (-len(s), s))
+    if not keys:
+        return None
+    return "|".join(_token_pattern(k) for k in keys)
+
+
+_WORKER_STATE: dict = {}
+
+
+def _init_mask_worker(forward: dict[str, str], ci_keys: set[str], secret_pattern: str | None) -> None:
+    _WORKER_STATE.clear()
+    _WORKER_STATE["fn"] = _build_replacer(forward, ci_keys)
+    _WORKER_STATE["secret_regex"] = re.compile(secret_pattern) if secret_pattern else None
+
+
+def _run_transform_and_check(src_p: Path, dst_p: Path, rel_label: str,
+                             fn: Callable[[str], str],
+                             secret_regex: re.Pattern | None,
+                             record_state: bool,
+                             check_leaks: bool = True) -> dict:
+    leaks: list[dict] | None = [] if check_leaks else None
+    if leaks is not None:
+        _scan_text_leaks(rel_label, rel_label, "filename", secret_regex, leaks)
+    _apply_file_transform(src_p, dst_p, fn,
+                          secret_regex=secret_regex, rel_label=rel_label, leaks=leaks)
+    ai_sha = _sha256_file(dst_p) if record_state else ""
+    ai_mtime = dst_p.stat().st_mtime_ns if record_state else 0
+    return {
+        "dst": str(dst_p),
+        "rel_label": rel_label,
+        "leaks": leaks or [],
+        "ai_sha256": ai_sha,
+        "ai_mtime_ns": ai_mtime,
+    }
+
+
+def _worker_transform_file(task: tuple) -> dict:
+    """Worker top-level mask 1 file + kiểm tra chống rò rỉ ngay trong RAM."""
+    if len(task) == 4:
+        src_str, dst_str, rel_label, record_state = task
+        do_check = True
+    else:
+        src_str, dst_str, rel_label, record_state, do_check, cfg = task
+        cfg_id, forward, ci_keys, secret_pattern = cfg
+        if _WORKER_STATE.get("cfg_id") != cfg_id:
+            _init_mask_worker(forward, ci_keys, secret_pattern)
+            _WORKER_STATE["cfg_id"] = cfg_id
+    return _run_transform_and_check(
+        Path(src_str), Path(dst_str), rel_label,
+        _WORKER_STATE["fn"], _WORKER_STATE["secret_regex"], record_state,
+        check_leaks=do_check,
+    )
+
+
 def mask_path(target: str | Path, out_dir: str | Path | None = None,
               map_path: str | Path | None = None,
               master_path: str | Path | None = None,
@@ -959,7 +1185,9 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
               *, include_nessus: bool = False,
               incremental: bool = False,
               force: bool = False,
-              track_state: bool = False) -> dict:
+              track_state: bool = False,
+              workers: int | None = None,
+              check_leaks: bool | None = None) -> dict:
     """Ẩn danh tệp hoặc thư mục → bản sạch + secret_map.json (mặc định loại trừ .nessus)."""
     src = Path(target)
     if not src.exists():
@@ -973,11 +1201,12 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         sm_existing = SecretMap.load(mpath)
         return {"out": str(out_root), "map": str(mpath), "files": [],
                 "entries": len(sm_existing.forward), "skipped_nessus": skipped_nessus,
-                "skipped_unchanged": 0}
+                "skipped_unchanged": 0, "leaks": [], "checked_files": 0}
 
     sm = SecretMap.load(mpath)
     prev_entries = len(sm.forward)
     known_ips: set[str] = {k for k, c in sm.categories.items() if c == "ip"}
+    w = resolve_workers(workers)
 
     out_root_dir = Path(out_dir) if out_dir else (Path("Masked") if src.is_file() else (Path("Masked") / src.name))
     do_incr = bool(src.is_dir() and incremental and not force)
@@ -1045,67 +1274,124 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
                 _seed_from_nessus(sm, f, known_ips)
         _seed_from_host_ip_names(sm, src, to_process, known_ips)
 
-    # Phase 2: Discover từ tên file/thư mục + nội dung
-    for f in to_process:
-        if src.is_dir():
-            rel = f.relative_to(src)
-            for part in rel.parts:
-                _discover_text(sm, part, known_ips)
+    # Phase 2 & 3: Discover + Transform (dùng chung 1 ProcessPoolExecutor tránh spawn 2 lần trên Windows)
+    use_pool = bool(src.is_dir() and len(to_process) >= 2 and w > 1)
+    ex_pool: ProcessPoolExecutor | None = (
+        ProcessPoolExecutor(max_workers=min(w, len(to_process))) if use_pool else None
+    )
+    try:
+        if ex_pool is not None:
+            ip_snapshot = sorted(known_ips)
+            futs = [ex_pool.submit(_worker_discover_file, (str(f), ip_snapshot)) for f in to_process]
+            file_cands = [fut.result() for fut in futs]
+            for f, cands in zip(to_process, file_cands):
+                rel = f.relative_to(src)
+                for part in rel.parts:
+                    _discover_text(sm, part, known_ips)
+                for cat, val in cands:
+                    sm.get_or_add(val, cat)
+                    if cat == "ip":
+                        known_ips.add(val)
         else:
-            _discover_text(sm, f.name, known_ips)
-        _discover_file(sm, f, known_ips)
+            for f in to_process:
+                if src.is_dir():
+                    rel = f.relative_to(src)
+                    for part in rel.parts:
+                        _discover_text(sm, part, known_ips)
+                else:
+                    _discover_text(sm, f.name, known_ips)
+                _discover_file(sm, f, known_ips)
 
-    # Phase 3: Replace đồng bộ
-    ci_keys = {k for k, cat in sm.categories.items() if cat in _CI_CATS}
-    fn = _build_replacer(sm.forward, ci_keys)
+        # Phase 3: Replace đồng bộ + kiểm tra rò rỉ ngay trong RAM
+        do_check = (not include_nessus) if check_leaks is None else bool(check_leaks)
+        ci_keys = {k for k, cat in sm.categories.items() if cat in _CI_CATS}
+        fn = _build_replacer(sm.forward, ci_keys)
+        secret_pattern = _build_secret_pattern(sm.forward) if do_check else None
+        secret_regex = re.compile(secret_pattern) if secret_pattern else None
 
-    written: list[str] = []
-    if src.is_file():
-        dst = _resolve_out_file(src, out_dir, fn)
-        _apply_file_transform(src, dst, fn)
-        written.append(str(dst))
-        out_root = dst
-    else:
-        out_root = out_root_dir
-        out_root.mkdir(parents=True, exist_ok=True)
-        for f in to_process:
-            rel_path = f.relative_to(src)
-            rel_key = rel_path.as_posix()
-            dst = out_root / _rewrite_rel_path(rel_path, fn)
-            new_ai_rel = dst.relative_to(out_root).as_posix()
-            old_ai_rel = (sm.files.get(rel_key) or {}).get("ai_rel") or ""
-            if record_state and old_ai_rel and old_ai_rel != new_ai_rel:
-                stale = out_root / old_ai_rel
-                if stale.is_file():
-                    try:
-                        stale.unlink()
-                    except OSError:
-                        pass
-            _apply_file_transform(f, dst, fn)
-            written.append(str(dst))
-            if record_state:
-                sm.files[rel_key] = {
-                    "ai_rel": new_ai_rel,
-                    "src_sha256": src_hashes.get(f) or _sha256_file(f),
-                    "src_mtime_ns": f.stat().st_mtime_ns,
-                    "ai_sha256": _sha256_file(dst),
-                    "ai_mtime_ns": dst.stat().st_mtime_ns,
-                }
+        written: list[str] = []
+        all_leaks: list[dict] = []
+        if src.is_file():
+            dst = _resolve_out_file(src, out_dir, fn)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            res_one = _run_transform_and_check(
+                src, dst, dst.name, fn, secret_regex, False, check_leaks=do_check,
+            )
+            written.append(res_one["dst"])
+            all_leaks.extend(res_one["leaks"])
+            out_root = dst
+        else:
+            out_root = out_root_dir
+            out_root.mkdir(parents=True, exist_ok=True)
+            tasks: list[tuple[Path, Path, str, str]] = []
+            for f in to_process:
+                rel_path = f.relative_to(src)
+                rel_key = rel_path.as_posix()
+                dst = out_root / _rewrite_rel_path(rel_path, fn)
+                new_ai_rel = dst.relative_to(out_root).as_posix()
+                old_ai_rel = (sm.files.get(rel_key) or {}).get("ai_rel") or ""
+                if record_state and old_ai_rel and old_ai_rel != new_ai_rel:
+                    stale = out_root / old_ai_rel
+                    if stale.is_file():
+                        try:
+                            stale.unlink()
+                        except OSError:
+                            pass
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tasks.append((f, dst, rel_key, new_ai_rel))
+
+            total = len(tasks)
+            if ex_pool is not None and total >= 2:
+                cfg_pack = (f"{len(sm.forward)}:{hash(secret_pattern)}", sm.forward, ci_keys, secret_pattern)
+                futs = [
+                    ex_pool.submit(_worker_transform_file, (str(f), str(dst), new_ai_rel, record_state, do_check, cfg_pack))
+                    for f, dst, _, new_ai_rel in tasks
+                ]
+                results: list[dict] = []
+                for idx, fut in enumerate(futs, 1):
+                    results.append(fut.result())
+                    _progress_step(idx, total, "mask")
+            else:
+                results = []
+                for idx, (f, dst, _, new_ai_rel) in enumerate(tasks, 1):
+                    results.append(_run_transform_and_check(
+                        f, dst, new_ai_rel, fn, secret_regex, record_state, check_leaks=do_check,
+                    ))
+                    _progress_step(idx, total, "mask")
+
+            for (f, _dst, rel_key, new_ai_rel), item in zip(tasks, results):
+                written.append(item["dst"])
+                all_leaks.extend(item["leaks"])
+                if record_state:
+                    sm.files[rel_key] = {
+                        "ai_rel": new_ai_rel,
+                        "src_sha256": src_hashes.get(f) or _sha256_file(f),
+                        "src_mtime_ns": f.stat().st_mtime_ns,
+                        "ai_sha256": item["ai_sha256"],
+                        "ai_mtime_ns": item["ai_mtime_ns"],
+                    }
+    finally:
+        if ex_pool is not None:
+            ex_pool.shutdown(wait=True)
 
     sm.save(mpath)
     return {"out": str(out_root), "map": str(mpath), "files": written,
             "entries": len(sm.forward), "skipped_nessus": skipped_nessus,
-            "skipped_unchanged": len(unchanged)}
+            "skipped_unchanged": len(unchanged), "leaks": all_leaks,
+            "checked_files": len(written) if do_check else 0}
 
 
-def _apply_file_transform(src: Path, dst: Path, fn: Callable[[str], str]) -> None:
+def _apply_file_transform(src: Path, dst: Path, fn: Callable[[str], str], *,
+                          secret_regex: re.Pattern | None = None,
+                          rel_label: str = "",
+                          leaks: list[dict] | None = None) -> None:
     ext = src.suffix.lower()
     if ext in TEXT_EXTS:
-        _transform_text(src, dst, fn)
+        _transform_text(src, dst, fn, secret_regex=secret_regex, rel_label=rel_label, leaks=leaks)
     elif ext == ".xlsx":
-        _transform_xlsx(src, dst, fn)
+        _transform_xlsx(src, dst, fn, secret_regex=secret_regex, rel_label=rel_label, leaks=leaks)
     elif ext == ".docx":
-        _transform_docx(src, dst, fn)
+        _transform_docx(src, dst, fn, secret_regex=secret_regex, rel_label=rel_label, leaks=leaks)
     else:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -1213,59 +1499,95 @@ def _scan_text_leaks(text: str, rel_label: str, loc: str,
                     leaks.append({"file": rel_label, "location": loc, "kind": "private_ip", "value": ip_s})
     if text.count(":") >= 2:
         for m in _IPV6_RE.finditer(text):
+            ip6 = _valid_ipv6(m.group(1))
+            if ip6 is None or not (ip6.is_link_local or ip6.is_private):
+                continue
             st, en = _get_span_idx()
             if _in_span_index(st, en, m.start(1), m.end(1)):
                 continue
-            ip6 = _valid_ipv6(m.group(1))
-            if ip6 is not None and (ip6.is_link_local or ip6.is_private):
-                leaks.append({"file": rel_label, "location": loc, "kind": "ipv6", "value": m.group(1)})
+            leaks.append({"file": rel_label, "location": loc, "kind": "ipv6", "value": m.group(1)})
     if text.count(":") >= 5 or text.count("-") >= 5:
         for m in _MAC_RE.finditer(text):
+            norm = m.group(1).upper().replace("-", ":")
+            if norm.startswith("00:00:5E:00:") or norm in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
+                continue
             st, en = _get_span_idx()
             if _in_span_index(st, en, m.start(), m.end()):
                 continue
-            norm = m.group(1).upper().replace("-", ":")
-            if not norm.startswith("00:00:5E:00:") and norm not in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
-                leaks.append({"file": rel_label, "location": loc, "kind": "mac", "value": m.group(1)})
+            leaks.append({"file": rel_label, "location": loc, "kind": "mac", "value": m.group(1)})
     if "@" in text:
         for m in _EMAIL_RE.finditer(text):
+            dom = m.group(1).rsplit("@", 1)[-1].lower()
+            if dom in ("example.com", "example.local", "example.org", "example.net"):
+                continue
             st, en = _get_span_idx()
             if _in_span_index(st, en, m.start(), m.end()):
                 continue
-            dom = m.group(1).rsplit("@", 1)[-1].lower()
-            if dom not in ("example.com", "example.local", "example.org", "example.net"):
-                leaks.append({"file": rel_label, "location": loc, "kind": "email", "value": m.group(1)})
+            leaks.append({"file": rel_label, "location": loc, "kind": "email", "value": m.group(1)})
 
 
-def check_path(target: str | Path, map_path: str | Path | None = None) -> list[dict]:
+def _scan_one_file_leaks(path: Path, rel: str, secret_regex: re.Pattern | None) -> list[dict]:
+    leaks: list[dict] = []
+    _scan_text_leaks(rel, rel, "filename", secret_regex, leaks)
+    ext = path.suffix.lower()
+    if ext in TEXT_EXTS:
+        with path.open("r", encoding="utf-8-sig", errors="replace") as fh:
+            for ln, line in enumerate(fh, 1):
+                _scan_text_leaks(line.rstrip("\r\n"), rel, f"line:{ln}", secret_regex, leaks)
+    elif ext == ".xlsx":
+        for loc, val in _extract_xlsx_texts(path):
+            _scan_text_leaks(val, rel, loc, secret_regex, leaks)
+    elif ext == ".docx":
+        for loc, val in _extract_docx_texts(path):
+            _scan_text_leaks(val, rel, loc, secret_regex, leaks)
+    return leaks
+
+
+def _init_check_worker(secret_pattern: str | None) -> None:
+    _WORKER_STATE.clear()
+    _WORKER_STATE["secret_regex"] = re.compile(secret_pattern) if secret_pattern else None
+
+
+def _worker_check_file(task: tuple[str, str]) -> list[dict]:
+    path_str, rel = task
+    return _scan_one_file_leaks(Path(path_str), rel, _WORKER_STATE.get("secret_regex"))
+
+
+def check_path(target: str | Path, map_path: str | Path | None = None,
+               *, workers: int | None = None) -> list[dict]:
     """Quét chống rò rỉ: trả về danh sách rò rỉ (rỗng = sạch 100%)."""
     src = Path(target)
     if not src.exists():
         raise FileNotFoundError(f"Không tìm thấy nguồn kiểm tra: {src}")
 
+    secret_pattern = None
     secret_regex = None
     if map_path and Path(map_path).is_file():
         sm = SecretMap.load(map_path)
-        secrets = sorted((k for k in sm.forward if len(k) >= 3 and not _FAKE_MARKERS_RE.match(k)),
-                         key=lambda s: (-len(s), s))
-        if secrets:
-            secret_regex = re.compile("|".join(_token_pattern(k) for k in secrets))
+        secret_pattern = _build_secret_pattern(sm.forward)
+        if secret_pattern:
+            secret_regex = re.compile(secret_pattern)
 
+    files = _iter_target_files(src, include_nessus=True)
+    tasks = [(f, f.name if src.is_file() else f.relative_to(src).as_posix()) for f in files]
+    w = resolve_workers(workers)
+    total = len(tasks)
     leaks: list[dict] = []
-    for f in _iter_target_files(src, include_nessus=True):
-        rel = f.name if src.is_file() else f.relative_to(src).as_posix()
-        _scan_text_leaks(rel, rel, "filename", secret_regex, leaks)
-        ext = f.suffix.lower()
-        if ext in TEXT_EXTS:
-            with f.open("r", encoding="utf-8-sig", errors="replace") as fh:
-                for ln, line in enumerate(fh, 1):
-                    _scan_text_leaks(line.rstrip("\r\n"), rel, f"line:{ln}", secret_regex, leaks)
-        elif ext == ".xlsx":
-            for loc, val in _extract_xlsx_texts(f):
-                _scan_text_leaks(val, rel, loc, secret_regex, leaks)
-        elif ext == ".docx":
-            for loc, val in _extract_docx_texts(f):
-                _scan_text_leaks(val, rel, loc, secret_regex, leaks)
+    if total >= 2 and w > 1:
+        pool_n = min(w, total)
+        with ProcessPoolExecutor(
+            max_workers=pool_n,
+            initializer=_init_check_worker,
+            initargs=(secret_pattern,),
+        ) as ex:
+            futs = [ex.submit(_worker_check_file, (str(f), rel)) for f, rel in tasks]
+            for idx, fut in enumerate(futs, 1):
+                leaks.extend(fut.result())
+                _progress_step(idx, total, "check")
+    else:
+        for idx, (f, rel) in enumerate(tasks, 1):
+            leaks.extend(_scan_one_file_leaks(f, rel, secret_regex))
+            _progress_step(idx, total, "check")
     return leaks
 
 
@@ -1386,10 +1708,132 @@ def detect_masked_tokens(target: str | Path, map_path: str | Path | None = None,
     return hits
 
 
+def _scan_file_masked_tokens(path: Path, rel: str,
+                             map_regex: re.Pattern | None,
+                             rev_map: dict[str, str],
+                             ci_rev: dict[str, str]) -> list[dict]:
+    hits: list[dict] = []
+    ext = path.suffix.lower()
+    if ext in TEXT_EXTS:
+        with path.open("r", encoding="utf-8-sig", errors="replace") as fh:
+            for ln, line in enumerate(fh, 1):
+                _scan_masked_text(line.rstrip("\r\n"), rel, f"line:{ln}",
+                                  map_regex, rev_map, ci_rev, hits)
+    elif ext == ".xlsx":
+        for loc, val in _extract_xlsx_texts(path):
+            _scan_masked_text(val, rel, loc, map_regex, rev_map, ci_rev, hits)
+    elif ext == ".docx":
+        for loc, val in _extract_docx_texts(path):
+            _scan_masked_text(val, rel, loc, map_regex, rev_map, ci_rev, hits)
+    return hits
+
+
+def _init_unmask_worker(reverse: dict[str, str], ci_fakes: set[str],
+                        rev_pattern: str | None, ci_rev: dict[str, str]) -> None:
+    _WORKER_STATE.clear()
+    _WORKER_STATE["fn"] = _build_replacer(reverse, ci_fakes)
+    _WORKER_STATE["rev_map"] = reverse
+    _WORKER_STATE["ci_rev"] = ci_rev
+    _WORKER_STATE["map_regex"] = re.compile(rev_pattern) if rev_pattern else None
+
+
+def _run_unmask_in_place_file(f: Path, rel: str, dry_run: bool,
+                              fn: Callable[[str], str],
+                              map_regex: re.Pattern | None,
+                              rev_map: dict[str, str],
+                              ci_rev: dict[str, str]) -> dict:
+    found = _scan_file_masked_tokens(f, rel, map_regex, rev_map, ci_rev)
+    resolved = [rec for rec in found if rec.get("real") is not None]
+    unres = [rec for rec in found if rec.get("real") is None]
+    if not resolved:
+        return {"rel": rel, "changed": False, "resolved": [], "unresolved": unres, "locked": False}
+    if dry_run:
+        return {"rel": rel, "changed": True, "resolved": resolved, "unresolved": unres, "locked": False}
+
+    tmp_f = f.with_name(f".~unmask_{f.stem}_{os.getpid()}{f.suffix}")
+    locked = False
+    try:
+        _apply_file_transform(f, tmp_f, fn)
+        os.replace(tmp_f, f)
+    except PermissionError:
+        locked = True
+    finally:
+        if tmp_f.exists():
+            try:
+                tmp_f.unlink()
+            except OSError:
+                pass
+    return {"rel": rel, "changed": not locked, "resolved": resolved if not locked else [],
+            "unresolved": unres, "locked": locked}
+
+
+def _worker_unmask_in_place_file(task: tuple[str, str, bool]) -> dict:
+    path_str, rel, dry_run = task
+    return _run_unmask_in_place_file(
+        Path(path_str), rel, dry_run,
+        _WORKER_STATE["fn"], _WORKER_STATE["map_regex"],
+        _WORKER_STATE["rev_map"], _WORKER_STATE["ci_rev"],
+    )
+
+
+def _run_sync_ai_file(af: Path, dst: Path, ai_rel: str, work_rel: str, dry_run: bool,
+                      fn: Callable[[str], str],
+                      map_regex: re.Pattern | None,
+                      rev_map: dict[str, str],
+                      ci_rev: dict[str, str]) -> dict:
+    ext = af.suffix.lower()
+    found: list[dict] = []
+    if ext in (TEXT_EXTS | {".xlsx", ".docx"}):
+        found = _scan_file_masked_tokens(af, work_rel, map_regex, rev_map, ci_rev)
+    resolved = [h for h in found if h.get("real") is not None]
+    unres = [h for h in found if h.get("real") is None]
+    for h in unres:
+        h["file"] = ai_rel
+
+    if dry_run:
+        return {"work_rel": work_rel, "ai_rel": ai_rel, "synced": True,
+                "resolved": resolved, "unresolved": unres, "locked": False, "state": None}
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_f = dst.with_name(f".~sync_{dst.stem}_{os.getpid()}{dst.suffix}")
+    try:
+        _apply_file_transform(af, tmp_f, fn)
+        os.replace(tmp_f, dst)
+    except PermissionError:
+        return {"work_rel": work_rel, "ai_rel": ai_rel, "synced": False,
+                "resolved": [], "unresolved": unres, "locked": True, "state": None}
+    finally:
+        if tmp_f.exists():
+            try:
+                tmp_f.unlink()
+            except OSError:
+                pass
+
+    state = {
+        "ai_rel": ai_rel,
+        "src_sha256": _sha256_file(dst),
+        "src_mtime_ns": dst.stat().st_mtime_ns,
+        "ai_sha256": _sha256_file(af),
+        "ai_mtime_ns": af.stat().st_mtime_ns,
+    }
+    return {"work_rel": work_rel, "ai_rel": ai_rel, "synced": True,
+            "resolved": resolved, "unresolved": unres, "locked": False, "state": state}
+
+
+def _worker_sync_ai_file(task: tuple[str, str, str, str, bool]) -> dict:
+    af_str, dst_str, ai_rel, work_rel, dry_run = task
+    return _run_sync_ai_file(
+        Path(af_str), Path(dst_str), ai_rel, work_rel, dry_run,
+        _WORKER_STATE["fn"], _WORKER_STATE["map_regex"],
+        _WORKER_STATE["rev_map"], _WORKER_STATE["ci_rev"],
+    )
+
+
 def unmask_in_place(target: str | Path, map_path: str | Path,
                     *, dry_run: bool = False,
                     extensions: set[str] | None = None,
-                    include_nessus: bool = False) -> dict:
+                    include_nessus: bool = False,
+                    workers: int | None = None) -> dict:
     """Giải mã tại chỗ token ẩn danh khớp `secret_map.json` bằng ghi đè nguyên tử (`os.replace`)."""
     src = Path(target)
     if not src.exists():
@@ -1404,49 +1848,47 @@ def unmask_in_place(target: str | Path, map_path: str | Path,
     sm = SecretMap.load(mpath)
     ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
     fn = _build_replacer(sm.reverse, ci_fakes)
+    rev_pattern = _build_reverse_pattern(sm.reverse)
+    map_regex = re.compile(rev_pattern) if rev_pattern else None
+    ci_rev = {k.casefold(): v for k, v in sm.reverse.items() if sm.categories.get(v) in _CI_CATS}
 
     raw_files, skipped_nessus = _collect_target_files(src, include_nessus=include_nessus)
     candidates = [f for f in raw_files if f.suffix.lower() in exts]
+    tasks = [(f, f.name if src.is_file() else f.relative_to(src).as_posix()) for f in candidates]
+
+    w = resolve_workers(workers)
+    total = len(tasks)
+    if total >= 2 and w > 1:
+        pool_n = min(w, total)
+        with ProcessPoolExecutor(
+            max_workers=pool_n,
+            initializer=_init_unmask_worker,
+            initargs=(sm.reverse, ci_fakes, rev_pattern, ci_rev),
+        ) as ex:
+            futs = [ex.submit(_worker_unmask_in_place_file, (str(f), rel, dry_run)) for f, rel in tasks]
+            results = []
+            for idx, fut in enumerate(futs, 1):
+                results.append(fut.result())
+                _progress_step(idx, total, "unmask")
+    else:
+        results = []
+        for idx, (f, rel) in enumerate(tasks, 1):
+            results.append(_run_unmask_in_place_file(f, rel, dry_run, fn, map_regex, sm.reverse, ci_rev))
+            _progress_step(idx, total, "unmask")
+
     files_changed: list[str] = []
     hits: list[dict] = []
     unresolved: list[dict] = []
     locked: list[str] = []
     replacements = 0
-
-    for f in candidates:
-        rel = f.name if src.is_file() else f.relative_to(src).as_posix()
-        found = detect_masked_tokens(f, map_path=mpath, extensions={f.suffix.lower()},
-                                     include_nessus=include_nessus)
-        for rec in found:
-            rec["file"] = rel
-        resolved = [rec for rec in found if rec.get("real") is not None]
-        unres = [rec for rec in found if rec.get("real") is None]
-        unresolved.extend(unres)
-        if not resolved:
-            continue
-
-        if dry_run:
-            files_changed.append(rel)
-            hits.extend(resolved)
-            replacements += len(resolved)
-            continue
-
-        tmp_f = f.with_name(f".~unmask_{f.stem}_{os.getpid()}{f.suffix}")
-        try:
-            _apply_file_transform(f, tmp_f, fn)
-            os.replace(tmp_f, f)
-        except PermissionError:
-            locked.append(rel)
-        finally:
-            if tmp_f.exists():
-                try:
-                    tmp_f.unlink()
-                except OSError:
-                    pass
-        if rel not in locked:
-            files_changed.append(rel)
-            hits.extend(resolved)
-            replacements += len(resolved)
+    for item in results:
+        unresolved.extend(item["unresolved"])
+        if item["locked"]:
+            locked.append(item["rel"])
+        if item["changed"]:
+            files_changed.append(item["rel"])
+            hits.extend(item["resolved"])
+            replacements += len(item["resolved"])
 
     return {
         "files_scanned": len(candidates),
@@ -1487,13 +1929,14 @@ def _resolve_map_for_target(target: Path, map_arg: str | Path | None, root: Path
 
 
 def auto_unmask_xlsx(target: str | Path, map_arg: str | Path | None = None,
-                     no_unmask: bool = False, root: Path | None = None) -> dict | None:
+                     no_unmask: bool = False, root: Path | None = None,
+                     *, workers: int | None = None) -> dict | None:
     """Tự giải mã token ẩn danh trên file/thư mục Excel trước bước tổng hợp; cảnh báo khi thiếu map."""
     tpath = Path(target)
     exts = {".xlsx"}
     map_path = None if no_unmask else _resolve_map_for_target(tpath, map_arg, root)
     if map_path is not None:
-        res = unmask_in_place(tpath, map_path, extensions=exts)
+        res = unmask_in_place(tpath, map_path, extensions=exts, workers=workers)
         if res["replacements"]:
             try:
                 map_lbl = map_path.relative_to(root).as_posix() if root else str(map_path)
@@ -1554,7 +1997,8 @@ def find_modified_ai_files(project_paths, *, include_nessus: bool = False) -> li
 
 def sync_unmask_project(project_paths, *, dry_run: bool = False,
                         from_ai: bool = True, in_place: bool = True,
-                        include_nessus: bool = False) -> dict:
+                        include_nessus: bool = False,
+                        workers: int | None = None) -> dict:
     """Đồng bộ & giải mã từ `ai_workspace/<DuAn>/` về `work/` và/hoặc giải mã tại chỗ trên `work/`."""
     mpath = Path(project_paths.secret_map_path)
     if not mpath.is_file():
@@ -1565,6 +2009,10 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
     sm = SecretMap.load(mpath)
     ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
     fn = _build_replacer(sm.reverse, ci_fakes)
+    rev_pattern = _build_reverse_pattern(sm.reverse)
+    map_regex = re.compile(rev_pattern) if rev_pattern else None
+    ci_rev = {k.casefold(): v for k, v in sm.reverse.items() if sm.categories.get(v) in _CI_CATS}
+    w = resolve_workers(workers)
 
     ai_dir = Path(project_paths.ai_dir)
     work_dir = Path(project_paths.work_dir)
@@ -1583,6 +2031,7 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
         ai_files, sk_ai = _collect_target_files(ai_dir, include_nessus=include_nessus)
         skipped_nessus += sk_ai
 
+        sync_tasks: list[tuple[Path, Path, str, str]] = []
         for af in ai_files:
             ai_rel = af.relative_to(ai_dir).as_posix()
             rec = by_ai_rel.get(ai_rel)
@@ -1594,52 +2043,44 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
                 work_rel = _rewrite_rel_path(Path(ai_rel), fn).as_posix()
                 dst = work_dir / work_rel
                 needs_sync = (not dst.exists()) or (af.stat().st_mtime_ns > dst.stat().st_mtime_ns)
+            if needs_sync:
+                if not dry_run:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                sync_tasks.append((af, dst, ai_rel, work_rel))
 
-            if not needs_sync:
-                continue
+        total = len(sync_tasks)
+        if total >= 2 and w > 1:
+            pool_n = min(w, total)
+            with ProcessPoolExecutor(
+                max_workers=pool_n,
+                initializer=_init_unmask_worker,
+                initargs=(sm.reverse, ci_fakes, rev_pattern, ci_rev),
+            ) as ex:
+                futs = [
+                    ex.submit(_worker_sync_ai_file, (str(af), str(dst), ai_rel, work_rel, dry_run))
+                    for af, dst, ai_rel, work_rel in sync_tasks
+                ]
+                sync_results = []
+                for idx, fut in enumerate(futs, 1):
+                    sync_results.append(fut.result())
+                    _progress_step(idx, total, "sync-unmask")
+        else:
+            sync_results = []
+            for idx, (af, dst, ai_rel, work_rel) in enumerate(sync_tasks, 1):
+                sync_results.append(_run_sync_ai_file(
+                    af, dst, ai_rel, work_rel, dry_run, fn, map_regex, sm.reverse, ci_rev,
+                ))
+                _progress_step(idx, total, "sync-unmask")
 
-            ext = af.suffix.lower()
-            found: list[dict] = []
-            if ext in (TEXT_EXTS | {".xlsx", ".docx"}):
-                found = detect_masked_tokens(af, map_path=mpath, extensions={ext},
-                                             include_nessus=include_nessus)
-            resolved = [h for h in found if h.get("real") is not None]
-            unres = [h for h in found if h.get("real") is None]
-            for h in resolved:
-                h["file"] = work_rel
-            for h in unres:
-                h["file"] = ai_rel
-            unresolved.extend(unres)
-
-            if dry_run:
-                synced_files.append(work_rel)
-                sync_hits.extend(resolved)
-                continue
-
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            tmp_f = dst.with_name(f".~sync_{dst.stem}_{os.getpid()}{dst.suffix}")
-            try:
-                _apply_file_transform(af, tmp_f, fn)
-                os.replace(tmp_f, dst)
-            except PermissionError:
-                locked.append(work_rel)
-                continue
-            finally:
-                if tmp_f.exists():
-                    try:
-                        tmp_f.unlink()
-                    except OSError:
-                        pass
-
-            synced_files.append(work_rel)
-            sync_hits.extend(resolved)
-            sm.files[work_rel] = {
-                "ai_rel": ai_rel,
-                "src_sha256": _sha256_file(dst),
-                "src_mtime_ns": dst.stat().st_mtime_ns,
-                "ai_sha256": _sha256_file(af),
-                "ai_mtime_ns": af.stat().st_mtime_ns,
-            }
+        for item in sync_results:
+            unresolved.extend(item["unresolved"])
+            if item["locked"]:
+                locked.append(item["work_rel"])
+            if item["synced"]:
+                synced_files.append(item["work_rel"])
+                sync_hits.extend(item["resolved"])
+                if item["state"] is not None:
+                    sm.files[item["work_rel"]] = item["state"]
 
         if not dry_run and synced_files:
             sm.save(mpath)
@@ -1656,7 +2097,8 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
     if in_place and work_dir.is_dir():
         exts = {".xlsx", ".nessus"} if include_nessus else {".xlsx"}
         in_place_res = unmask_in_place(
-            work_dir, mpath, dry_run=dry_run, extensions=exts, include_nessus=include_nessus,
+            work_dir, mpath, dry_run=dry_run, extensions=exts,
+            include_nessus=include_nessus, workers=workers,
         )
         skipped_nessus += int(in_place_res.get("skipped_nessus") or 0)
         for lk in in_place_res.get("locked") or []:
