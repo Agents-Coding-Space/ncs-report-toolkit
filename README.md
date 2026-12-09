@@ -48,6 +48,17 @@ python ncs.py review DEMO --apply
 # 3. Xuất báo cáo cuối (mặc định chỉ xuất .docx và giữ nguyên work/xlsx/<DuAn>_Master.xlsx)
 #    Thêm --update-master nếu muốn cập nhật số liệu + CVE vào Master; thêm --pdf nếu cần PDF
 python ncs.py report DEMO
+
+# (Tuỳ chọn) Luồng AI Sandbox khép kín 100% trong ai_workspace/ + giải mã cả .xlsx & .docx:
+python ncs.py mask DEMO --nessus-only
+python ncs.py parse DEMO --masked
+python ncs.py review DEMO --masked
+python ncs.py report DEMO --masked
+python ncs.py unmask DEMO
+
+# (Tuỳ chọn) Chỉ trích xuất Danh mục tài sản (sheet 2) từ *.nessus:
+python ncs.py assets DEMO
+python ncs.py assets --nessus ./scans --base Master_cu.xlsx --out DanhSachMayChu.xlsx
 ```
 
 Chạy `python ncs.py` không tham số để mở **menu tương tác tổng**.
@@ -73,7 +84,7 @@ ncs-report-toolkit/
 │       └── .secret_map.json         # Bảng ánh xạ 2 chiều nằm ngay trong vùng thật
 │
 └── ai_workspace/                    # [VÙNG SẠCH DUY NHẤT AI ĐƯỢC ĐỌC]
-    └── <DuAn>/                      # Bản đã mask sạch (Excel/Review/JSON), mặc định loại trừ .nessus
+    └── <DuAn>/                      # Có thể chạy khép kín --masked: input/, xlsx/, manifest.json, report/*_Report.docx
 ```
 
 > **Thứ tự ưu tiên dò file đầu vào:** Cờ CLI → `projects/<DuAn>/input/project.json` → `projects/<DuAn>/input/` *(ưu tiên `*_Mapped.xlsx`)* → `projects/_shared/` → mặc định `Assets/`.
@@ -105,11 +116,12 @@ Cú pháp chung: `python ncs.py <lệnh> [TenDuAn] [flags]` (bỏ trống `TenDu
 | Lệnh | Chức năng | Cờ chính |
 | --- | --- | --- |
 | `init [DuAn]` | Tạo `projects/_shared/` + `ai_workspace/`, hoặc khung `projects/<DuAn>/` + `project.json` | `--force` |
-| `parse [DuAn]` | Đọc `.nessus` → Excel VA/Audit/Master trong `work/xlsx/` (tô vàng `FFFFEB9C` dòng thiết bị thuộc phạm vi trong Master) + `work/manifest.json` | `--all`, `--dry-run`, `--force`, `--mask`, `--va-only`, `--audit-only`, `--master-only`, `--nessus PATH` |
-| `review [DuAn]` | Xuất `work/<DuAn>_Audit_Review.xlsx` hoặc áp ngược về `*_Audit.xlsx` | `--all`, `--include-failed`, `--apply [XLSX]`, `--mask`, `--no-unmask` |
+| `parse [DuAn]` | Đọc `.nessus` → Excel VA/Audit/Master trong `work/xlsx/` (hoặc `ai_workspace/<DuAn>/` khi có `--masked`) | `--all`, `--masked`, `--dry-run`, `--force`, `--mask`, `--va-only`, `--audit-only`, `--master-only`, `--nessus PATH` |
+| `review [DuAn]` | Xuất `<DuAn>_Audit_Review.xlsx` hoặc áp ngược về `*_Audit.xlsx` | `--all`, `--masked`, `--include-failed`, `--apply [XLSX]`, `--mask`, `--no-unmask` |
 | `mask [DuAn]` | Ẩn danh `work/` (hoặc chỉ `input/*.nessus` với `--nessus-only`) → `ai_workspace/<DuAn>/`, giữ map cũ, tự kiểm tra chống rò rỉ | `--all`, `--keywords "A,B"`, `--force`, `--include-nessus`, `--nessus-only`, `--review-only`, `--master-only`, `--va-only`, `--audit-only` |
-| `unmask [DuAn]` | Đồng bộ & giải mã file sửa từ `ai_workspace/` về `work/` + giải mã tại chỗ `work/` | `--all`, `--dry-run`, `--from-ai`, `--in-place`, `--include-nessus` |
-| `report [DuAn]` | Đọc `work/xlsx/<DuAn>_Master.xlsx` + review → xuất `.docx` vào `report/` (tạm tắt PDF mặc định, không ghi đè Master trừ khi dùng `--update-master`) | `--all`, `--update-master`, `--master-only`, `--docx-only`, `--pdf`, `--pdf-only`, `--no-master`, `--no-audit-read`, `--show-warning`, `--no-unmask` |
+| `unmask [DuAn]` | Đồng bộ & giải mã `.xlsx` về `work/` + `.docx` về `report/` (kèm cập nhật Mục lục) + giải mã tại chỗ `work/` | `--all`, `--dry-run`, `--from-ai`, `--in-place`, `--include-nessus` |
+| `report [DuAn]` | Đọc Master + review → xuất `.docx` vào `report/` (hoặc `ai_workspace/<DuAn>/report/` khi có `--masked`) | `--all`, `--masked`, `--update-master`, `--master-only`, `--docx-only`, `--pdf`, `--pdf-only`, `--no-master`, `--no-audit-read`, `--show-warning`, `--no-unmask` |
+| `assets [DuAn]` | Chỉ đọc `.nessus` → xuất file `.xlsx` duy nhất 1 sheet `2. Danh mục tài sản` chuẩn `Master.xlsx` | `--all`, `--nessus PATH`, `--base XLSX`, `--out XLSX` |
 | `status [DuAn]` | Bảng trạng thái: số `.nessus`, stages, mask, file AI mới, Review chưa `--apply`, token giả sót | `--all` |
 | `cis <seed\|map\|learn>` | Map Checklist tiếng Việt sang CIS ID đa phiên bản | `seed --checklist ...`, `map --source ...`, `learn <MAPPED_XLSX>` |
 

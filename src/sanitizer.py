@@ -1974,6 +1974,25 @@ def auto_unmask_xlsx(target: str | Path, map_arg: str | Path | None = None,
     return None
 
 
+def _dest_from_state_key(state_key: str, work_dir: Path, report_dir: Path) -> tuple[str, Path]:
+    if state_key.startswith("report/"):
+        return "report", report_dir / state_key[len("report/"):]
+    return "work", work_dir / state_key
+
+
+def _route_ai_rel(ai_rel: str, fn: Callable[[str], str],
+                  work_dir: Path, report_dir: Path) -> tuple[str, str, Path] | None:
+    """Ánh xạ `ai_rel` trong ai_workspace/ -> (zone, state_key, dst_path); bỏ qua input/."""
+    if ai_rel.startswith("input/"):
+        return None
+    if ai_rel.startswith("report/"):
+        sub = ai_rel[len("report/"):]
+        unmasked_sub = _rewrite_rel_path(Path(sub), fn).as_posix()
+        return ("report", f"report/{unmasked_sub}", report_dir / unmasked_sub)
+    unmasked_rel = _rewrite_rel_path(Path(ai_rel), fn).as_posix()
+    return ("work", unmasked_rel, work_dir / unmasked_rel)
+
+
 def find_modified_ai_files(project_paths, *, include_nessus: bool = False) -> list[str]:
     """Liệt kê các file trong `ai_workspace/<DuAn>/` có thay đổi sau lần mask gần nhất."""
     ai_dir = Path(project_paths.ai_dir)
@@ -1987,6 +2006,7 @@ def find_modified_ai_files(project_paths, *, include_nessus: bool = False) -> li
             by_ai_rel[str(st["ai_rel"])] = (wrel, st)
 
     work_dir = Path(project_paths.work_dir)
+    report_dir = Path(getattr(project_paths, "report_dir", project_paths.root / "report"))
     ci_fakes = {fake for fake, real in sm.reverse.items() if sm.categories.get(real) in _CI_CATS}
     fn = _build_replacer(sm.reverse, ci_fakes) if sm.reverse else (lambda s: s)
 
@@ -1994,16 +2014,19 @@ def find_modified_ai_files(project_paths, *, include_nessus: bool = False) -> li
     changed: list[str] = []
     for af in files:
         ai_rel = af.relative_to(ai_dir).as_posix()
-        rec = by_ai_rel.get(ai_rel)
-        if rec is None and ai_rel.startswith("input/") and af.suffix.lower() == ".nessus":
+        if ai_rel.startswith("input/"):
             continue
+        rec = by_ai_rel.get(ai_rel)
         if rec is not None:
-            wrel, st = rec
-            work_f = work_dir / wrel
-            if _sha256_file(af) != st.get("ai_sha256") or not work_f.is_file():
+            state_key, st = rec
+            _, dst_f = _dest_from_state_key(state_key, work_dir, report_dir)
+            if _sha256_file(af) != st.get("ai_sha256") or not dst_f.is_file():
                 changed.append(ai_rel)
         else:
-            dst = work_dir / _rewrite_rel_path(Path(ai_rel), fn)
+            routed = _route_ai_rel(ai_rel, fn, work_dir, report_dir)
+            if routed is None:
+                continue
+            _, _, dst = routed
             if not dst.exists() or af.stat().st_mtime_ns > dst.stat().st_mtime_ns:
                 changed.append(ai_rel)
     return sorted(changed)
@@ -2013,7 +2036,7 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
                         from_ai: bool = True, in_place: bool = True,
                         include_nessus: bool = False,
                         workers: int | None = None) -> dict:
-    """Đồng bộ & giải mã từ `ai_workspace/<DuAn>/` về `work/` và/hoặc giải mã tại chỗ trên `work/`."""
+    """Đồng bộ & giải mã từ `ai_workspace/<DuAn>/` về `work/` và `report/` + giải mã tại chỗ `work/`."""
     mpath = Path(project_paths.secret_map_path)
     if not mpath.is_file():
         raise FileNotFoundError(
@@ -2030,7 +2053,12 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
 
     ai_dir = Path(project_paths.ai_dir)
     work_dir = Path(project_paths.work_dir)
+    report_dir = Path(getattr(project_paths, "report_dir", project_paths.root / "report"))
     synced_files: list[str] = []
+    synced_work_files: list[str] = []
+    synced_report_files: list[str] = []
+    toc_updated: list[str] = []
+    toc_warnings: list[str] = []
     sync_hits: list[dict] = []
     unresolved: list[dict] = []
     locked: list[str] = []
@@ -2046,23 +2074,27 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
         skipped_nessus += sk_ai
 
         sync_tasks: list[tuple[Path, Path, str, str]] = []
+        route_zone: dict[str, tuple[str, Path]] = {}
         for af in ai_files:
             ai_rel = af.relative_to(ai_dir).as_posix()
-            rec = by_ai_rel.get(ai_rel)
-            if rec is None and ai_rel.startswith("input/") and af.suffix.lower() == ".nessus":
+            if ai_rel.startswith("input/"):
                 continue
+            rec = by_ai_rel.get(ai_rel)
             if rec is not None:
-                work_rel, st = rec
-                dst = work_dir / work_rel
+                state_key, st = rec
+                zone, dst = _dest_from_state_key(state_key, work_dir, report_dir)
                 needs_sync = (_sha256_file(af) != st.get("ai_sha256")) or (not dst.is_file())
             else:
-                work_rel = _rewrite_rel_path(Path(ai_rel), fn).as_posix()
-                dst = work_dir / work_rel
+                routed = _route_ai_rel(ai_rel, fn, work_dir, report_dir)
+                if routed is None:
+                    continue
+                zone, state_key, dst = routed
                 needs_sync = (not dst.exists()) or (af.stat().st_mtime_ns > dst.stat().st_mtime_ns)
             if needs_sync:
                 if not dry_run:
                     dst.parent.mkdir(parents=True, exist_ok=True)
-                sync_tasks.append((af, dst, ai_rel, work_rel))
+                sync_tasks.append((af, dst, ai_rel, state_key))
+                route_zone[state_key] = (zone, dst)
 
         total = len(sync_tasks)
         if total >= 2 and w > 1:
@@ -2073,8 +2105,8 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
                 initargs=(sm.reverse, ci_fakes, rev_pattern, ci_rev),
             ) as ex:
                 futs = [
-                    ex.submit(_worker_sync_ai_file, (str(af), str(dst), ai_rel, work_rel, dry_run))
-                    for af, dst, ai_rel, work_rel in sync_tasks
+                    ex.submit(_worker_sync_ai_file, (str(af), str(dst), ai_rel, state_key, dry_run))
+                    for af, dst, ai_rel, state_key in sync_tasks
                 ]
                 sync_results = []
                 for idx, fut in enumerate(futs, 1):
@@ -2082,24 +2114,45 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
                     _progress_step(idx, total, "sync-unmask")
         else:
             sync_results = []
-            for idx, (af, dst, ai_rel, work_rel) in enumerate(sync_tasks, 1):
+            for idx, (af, dst, ai_rel, state_key) in enumerate(sync_tasks, 1):
                 sync_results.append(_run_sync_ai_file(
-                    af, dst, ai_rel, work_rel, dry_run, fn, map_regex, sm.reverse, ci_rev,
+                    af, dst, ai_rel, state_key, dry_run, fn, map_regex, sm.reverse, ci_rev,
                 ))
                 _progress_step(idx, total, "sync-unmask")
 
+        report_docx_to_update: list[tuple[str, Path]] = []
         for item in sync_results:
             unresolved.extend(item["unresolved"])
+            skey = item["work_rel"]
+            zone, dst_p = route_zone.get(skey, ("work", work_dir / skey))
             if item["locked"]:
-                locked.append(item["work_rel"])
+                locked.append(skey)
             if item["synced"]:
-                synced_files.append(item["work_rel"])
+                synced_files.append(skey)
+                if zone == "report":
+                    synced_report_files.append(skey)
+                    if not dry_run and dst_p.suffix.lower() == ".docx":
+                        report_docx_to_update.append((skey, dst_p))
+                else:
+                    synced_work_files.append(skey)
                 sync_hits.extend(item["resolved"])
                 if item["state"] is not None:
-                    sm.files[item["work_rel"]] = item["state"]
+                    sm.files[skey] = item["state"]
 
         if not dry_run and synced_files:
             sm.save(mpath)
+
+        if report_docx_to_update:
+            try:
+                from . import report as report_mod
+                for skey, dst_p in report_docx_to_update:
+                    ok, err = report_mod.update_toc(dst_p)
+                    if ok:
+                        toc_updated.append(skey)
+                    elif err:
+                        toc_warnings.append(f"{skey}: {err}")
+            except Exception as exc:
+                toc_warnings.append(str(exc))
 
     in_place_res = {
         "files_scanned": 0,
@@ -2125,6 +2178,10 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
     return {
         "map": str(mpath),
         "synced_files": synced_files,
+        "synced_work_files": synced_work_files,
+        "synced_report_files": synced_report_files,
+        "toc_updated": toc_updated,
+        "toc_warnings": toc_warnings,
         "sync_hits": sync_hits,
         "in_place_files": in_place_res["files_changed"],
         "in_place_replacements": in_place_res["replacements"],

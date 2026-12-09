@@ -424,6 +424,12 @@ def main() -> int:
 
         # 13. Bảo toàn Master, Numbers-Only --update-master, tô vàng thiết bị FFFFEB9C, bộ cờ --*-only
         test_master_safe_update_highlight_and_only_flags(san_mod, fails)
+
+        # 14. Luồng AI Sandbox khép kín (--masked) + unmask toàn diện .xlsx & .docx
+        test_masked_pipeline_and_unmask_docx(san_mod, fails)
+
+        # 15. Lệnh ncs.py assets trích xuất sheet 2. Danh mục tài sản từ .nessus
+        test_assets_command(fails)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -786,6 +792,174 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
             p_pdf_miss = run_ncs(ws, "report", "NO_DOCX", "--pdf-only")
             if p_pdf_miss.returncode == 0:
                 fails.append("report --pdf-only khi thiếu _Report.docx phải trả về exit code != 0")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_masked_pipeline_and_unmask_docx(san_mod, fails: list[str]) -> None:
+    ws = Path(tempfile.mkdtemp(prefix="ncs_v2_masked_"))
+    try:
+        if run_ncs(ws, "init", "DEMO").returncode != 0:
+            fails.append("init DEMO (masked pipeline) thất bại")
+            return
+        demo_root = ws / "projects" / "DEMO"
+        scan_in = demo_root / "input" / "scan.nessus"
+        shutil.copy2(FIX / "fixture_small.nessus", scan_in)
+        _prepare_master(demo_root / "input" / "Master_DEMO.xlsx")
+        pjson = demo_root / "input" / "project.json"
+        cfg = json.loads(pjson.read_text(encoding="utf-8"))
+        cfg["customer"] = "Tập đoàn Alpha"
+        cfg["keywords"] = ["Tập đoàn Alpha", "Core Demo Secret"]
+        pjson.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        in_sha_before = hashlib.sha256(scan_in.read_bytes()).hexdigest()
+
+        # 1. mask --nessus-only -> parse --masked -> review --masked (--apply) -> report --masked
+        if run_ncs(ws, "mask", "DEMO", "--nessus-only").returncode != 0:
+            fails.append("masked flow: mask DEMO --nessus-only thất bại")
+            return
+        if (demo_root / "work" / "manifest.json").exists():
+            fails.append("masked flow: trước parse không được có work/manifest.json")
+
+        p_pm = run_ncs(ws, "parse", "DEMO", "--masked")
+        ai_root = ws / "ai_workspace" / "DEMO"
+        if p_pm.returncode != 0 or not (ai_root / "manifest.json").is_file() or not list((ai_root / "xlsx").rglob("*_VA.xlsx")):
+            fails.append(f"masked flow: parse DEMO --masked thất bại: {_out_of(p_pm)}")
+            return
+        if (demo_root / "work" / "manifest.json").exists() or list((demo_root / "work").rglob("*.xlsx")):
+            fails.append("masked flow: parse --masked không được ghi vào projects/DEMO/work/")
+
+        p_rm = run_ncs(ws, "review", "DEMO", "--masked")
+        if p_rm.returncode != 0 or not (ai_root / "DEMO_Audit_Review.xlsx").is_file():
+            fails.append(f"masked flow: review DEMO --masked thất bại: {_out_of(p_rm)}")
+            return
+        p_ram = run_ncs(ws, "review", "DEMO", "--masked", "--apply")
+        if p_ram.returncode != 0:
+            fails.append(f"masked flow: review DEMO --masked --apply thất bại: {_out_of(p_ram)}")
+            return
+
+        p_repm = run_ncs(ws, "report", "DEMO", "--masked")
+        ai_docx = ai_root / "report" / "DEMO_Report.docx"
+        if p_repm.returncode != 0 or not ai_docx.is_file() or ai_docx.stat().st_size < 1000:
+            fails.append(f"masked flow: report DEMO --masked thất bại: {_out_of(p_repm)}")
+            return
+        if (demo_root / "report" / "DEMO_Report.docx").exists():
+            fails.append("masked flow: report --masked không được ghi vào projects/DEMO/report/")
+
+        smap_p = demo_root / ".secret_map.json"
+        leaks_doc = san_mod.check_path(ai_docx, smap_p)
+        if leaks_doc:
+            fails.append(f"masked flow: ai_workspace/DEMO/report/DEMO_Report.docx còn rò rỉ: {leaks_doc[:5]}")
+
+        # 2. unmask --dry-run liệt kê cả work/ lẫn report/DOCX, chưa ghi file
+        p_ud = run_ncs(ws, "unmask", "DEMO", "--dry-run")
+        if p_ud.returncode != 0 or "DEMO_Report.docx" not in (p_ud.stdout or ""):
+            fails.append(f"masked flow: unmask --dry-run thiếu DEMO_Report.docx: {_out_of(p_ud)}")
+        if (demo_root / "report" / "DEMO_Report.docx").exists():
+            fails.append("masked flow: unmask --dry-run không được tạo projects/DEMO/report/DEMO_Report.docx")
+
+        # 3. unmask -> tạo projects/DEMO/report/DEMO_Report.docx bản thật & không đụng input/scan.nessus
+        p_u = run_ncs(ws, "unmask", "DEMO")
+        real_docx = demo_root / "report" / "DEMO_Report.docx"
+        if p_u.returncode != 0 or not real_docx.is_file():
+            fails.append(f"masked flow: unmask DEMO thất bại hoặc thiếu DEMO_Report.docx thật: {_out_of(p_u)}")
+            return
+        if hashlib.sha256(scan_in.read_bytes()).hexdigest() != in_sha_before:
+            fails.append("masked flow: unmask đã ghi đè projects/DEMO/input/scan.nessus!")
+        if not list((demo_root / "work" / "xlsx").rglob("*_VA.xlsx")):
+            fails.append("masked flow: unmask chưa đồng bộ *_VA.xlsx về projects/DEMO/work/xlsx/")
+
+        smap = json.loads(smap_p.read_text(encoding="utf-8"))
+        ip1_f = smap["forward"].get("10.0.0.1")
+        ip2_f = smap["forward"].get("10.0.0.2")
+        h1_f = smap["forward"].get("fixture-lnx-01")
+        h2_f = smap["forward"].get("fixture-win-01")
+
+        doc_real = Document(str(real_docx))
+        blob = "\n".join(
+            [p.text or "" for p in doc_real.paragraphs]
+            + [c.text or "" for t in doc_real.tables for r in t.rows for c in r.cells]
+        )
+        for real_tok in ("10.0.0.1", "10.0.0.2", "fixture-lnx-01", "fixture-win-01"):
+            if real_tok not in blob:
+                fails.append(f"masked flow: DEMO_Report.docx sau unmask thiếu dữ liệu thật {real_tok!r}")
+        for fake_tok in (ip1_f, ip2_f, h1_f, h2_f):
+            if fake_tok and fake_tok in blob:
+                fails.append(f"masked flow: DEMO_Report.docx sau unmask vẫn còn token giả {fake_tok!r}")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_assets_command(fails: list[str]) -> None:
+    from src import master_input
+
+    ws = Path(tempfile.mkdtemp(prefix="ncs_v2_assets_"))
+    try:
+        out_xlsx = ws / "assets_only.xlsx"
+        p_as = run_ncs(ws, "assets", "--nessus", str(FIX / "fixture_small.nessus"), "--out", str(out_xlsx))
+        if p_as.returncode != 0 or not out_xlsx.is_file():
+            fails.append(f"ncs.py assets --nessus thất bại: {_out_of(p_as)}")
+            return
+
+        wb_out = load_workbook(out_xlsx)
+        wb_tpl = load_workbook(MASTER_TPL)
+        try:
+            if wb_out.sheetnames != ["2. Danh mục tài sản"]:
+                fails.append(f"assets_only.xlsx phải có đúng 1 sheet '2. Danh mục tài sản', có {wb_out.sheetnames}")
+                return
+            ws_o = wb_out["2. Danh mục tài sản"]
+            ws_t = wb_tpl["2. Danh mục tài sản"]
+            hdr_o = [ws_o.cell(5, c).value for c in range(1, 16)]
+            hdr_t = [ws_t.cell(5, c).value for c in range(1, 16)]
+            if hdr_o != hdr_t or ws_o.cell(5, 16).value != "Asset_ID":
+                fails.append(f"assets header dòng 5 không khớp Master.xlsx: {hdr_o!r} vs {hdr_t!r}, P5={ws_o.cell(5, 16).value!r}")
+
+            if not any("FFFFC7CE" in str(r.dxf.fill.bgColor.rgb or "")
+                       for cf in ws_o.conditional_formatting for r in cf.rules
+                       if r.dxf and r.dxf.fill and r.dxf.fill.bgColor):
+                fails.append("assets_only.xlsx thiếu CF tô đỏ nhạt FFFFC7CE")
+            dvs = {str(d.sqref): d for d in ws_o.data_validations.dataValidation}
+            for col in ("D", "H", "I", "J", "K", "M"):
+                if not any(k.startswith(f"{col}7:") for k in dvs):
+                    fails.append(f"assets_only.xlsx thiếu dropdown cột {col}")
+
+            if not str(ws_o.cell(7, 1).value or "").startswith("="):
+                fails.append(f"assets_only.xlsx dòng 7 STT phải là công thức, có {ws_o.cell(7, 1).value!r}")
+            if not str(ws_o.cell(7, 16).value or "").startswith("M"):
+                fails.append(f"assets_only.xlsx dòng 7 thiếu Asset_ID: {ws_o.cell(7, 16).value!r}")
+            ip_fill = str(ws_o.cell(7, 3).fill.fgColor.rgb or "").upper()
+            if not ip_fill.endswith("E8F4FD"):
+                fails.append(f"assets_only.xlsx ô IP dòng 7 phải tô AUTOFILL E8F4FD, có {ip_fill}")
+        finally:
+            wb_out.close()
+            wb_tpl.close()
+
+        read_back = master_input.read_assets(out_xlsx)
+        ips = {a["ip"] for a in read_back}
+        if ips != {"10.0.0.1", "10.0.0.2"}:
+            fails.append(f"master_input.read_assets(assets_only.xlsx) trả sai IP: {ips!r}")
+
+        # Chế độ project + --base giữ nguyên dữ liệu đã điền sẵn
+        if run_ncs(ws, "init", "PROJ_A").returncode != 0:
+            fails.append("init PROJ_A thất bại")
+            return
+        shutil.copy2(FIX / "fixture_small.nessus", ws / "projects" / "PROJ_A" / "input" / "scan.nessus")
+        base_ms = ws / "base_partial.xlsx"
+        _prepare_master(base_ms)
+        wb_b = load_workbook(base_ms)
+        wb_b["2. Danh mục tài sản"].cell(7, 6, "Web Proxy Core")
+        wb_b["2. Danh mục tài sản"].cell(7, 12, "Team Ops Alpha")
+        wb_b.save(base_ms)
+        wb_b.close()
+
+        p_pa = run_ncs(ws, "assets", "PROJ_A", "--base", str(base_ms))
+        pa_out = ws / "projects" / "PROJ_A" / "work" / "PROJ_A_Assets.xlsx"
+        if p_pa.returncode != 0 or not pa_out.is_file():
+            fails.append(f"ncs.py assets PROJ_A --base thất bại: {_out_of(p_pa)}")
+            return
+        pa_assets = {a["ip"]: a for a in master_input.read_assets(pa_out)}
+        if pa_assets.get("10.0.0.1", {}).get("role") != "Web Proxy Core" or pa_assets.get("10.0.0.1", {}).get("owner") != "Team Ops Alpha":
+            fails.append(f"ncs.py assets --base không bảo toàn cột đã điền sẵn: {pa_assets.get('10.0.0.1')!r}")
     finally:
         shutil.rmtree(ws, ignore_errors=True)
 

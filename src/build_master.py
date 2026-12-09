@@ -217,6 +217,63 @@ def build(ctx: dict, out_path: Path, template: Path | None = None,
             "matched": matched, "hosts": len(hosts), "highlighted": highlighted}
 
 
+def export_assets_sheet(hosts, out_path: Path, *, base_master: Path | None = None) -> dict:
+    """Xuất file .xlsx chỉ chứa sheet `2. Danh mục tài sản` điền từ danh sách host `.nessus`."""
+    default_tpl = Path(__file__).resolve().parent.parent / "Assets" / "Master.xlsx"
+    src = Path(base_master) if (base_master and Path(base_master).exists()) else default_tpl
+    wb = load_workbook(str(src))
+    try:
+        if master_input.ASSET_SHEET not in wb.sheetnames:
+            raise ValueError(f"{src.name}: thiếu sheet '{master_input.ASSET_SHEET}'")
+        for sname in list(wb.sheetnames):
+            if sname != master_input.ASSET_SHEET:
+                del wb[sname]
+
+        ws_asset = wb[master_input.ASSET_SHEET]
+        declared = master_input.read_assets(src)
+        matched = _reconcile(ws_asset, hosts, declared)
+        _write_asset_ids(ws_asset, declared)
+        filled = _autofill_assets(ws_asset, hosts, declared)
+
+        for r in range(ASSET_FIRST, ws_asset.max_row + 1):
+            stt_v = str(ws_asset.cell(r, 1).value or "").strip().casefold()
+            ip_v = str(ws_asset.cell(r, ASSET_COL["ip"]).value or "").strip()
+            if not ip_v or stt_v in ("vd", "ví dụ", "vi du"):
+                continue
+            id_cell = ws_asset.cell(r, ASSET_ID_COL)
+            if not str(id_cell.value or "").strip():
+                id_cell.value = f"M{r - ASSET_FIRST + 1:02d}"
+            id_cell.font = F(12, True, NAVY)
+            id_cell.alignment = AL("center", "center")
+            id_cell.fill = P("FFD9E2F3")
+
+        _fit_header(ws_asset, _sheet_widths(ws_asset), ASSET_HDR_ROW, ASSET_HDR_ROW, size=11)
+        _apply_survey_dropdowns(wb)
+
+        out = Path(out_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        wb.save(str(out))
+    finally:
+        wb.close()
+
+    os_counts = Counter()
+    for h in hosts:
+        fam = (getattr(h, "os_family", "") or "").upper()
+        if fam in ("WIN", "LNX", "NET"):
+            os_counts[fam] += 1
+        elif fam == "ESXI":
+            os_counts["ESXi"] += 1
+        else:
+            os_counts["OTHER"] += 1
+    return {
+        "path": str(out),
+        "hosts": len(hosts),
+        "matched": matched,
+        "filled": filled,
+        "os_counts": dict(os_counts),
+    }
+
+
 def highlight_reported_assets(ws_asset, hosts) -> int:
     """Tô nền vàng (FFFFEB9C) các dòng thiết bị thuộc phạm vi báo cáo trong sheet 2."""
     hdr_map: dict[str, int] = {}

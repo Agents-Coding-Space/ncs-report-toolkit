@@ -67,6 +67,7 @@ def workspace_root(root: Path | str | None = None) -> Path:
 class ProjectPaths:
     name: str
     root_base: Path = field(default_factory=workspace_root)
+    masked: bool = False
 
     @property
     def projects_root(self) -> Path:
@@ -78,7 +79,7 @@ class ProjectPaths:
 
     @property
     def root(self) -> Path:
-        return self.projects_root / self.name
+        return (self.root_base / AI_DIRNAME / self.name) if self.masked else (self.projects_root / self.name)
 
     @property
     def input_dir(self) -> Path:
@@ -86,7 +87,7 @@ class ProjectPaths:
 
     @property
     def work_dir(self) -> Path:
-        return self.root / "work"
+        return self.root if self.masked else (self.root / "work")
 
     @property
     def xlsx_dir(self) -> Path:
@@ -106,7 +107,7 @@ class ProjectPaths:
 
     @property
     def secret_map_path(self) -> Path:
-        return self.root / ".secret_map.json"
+        return self.projects_root / self.name / ".secret_map.json"
 
     @property
     def project_json_path(self) -> Path:
@@ -190,7 +191,7 @@ def read_project_config(pp: ProjectPaths) -> dict:
     cfg = json.loads(json.dumps(DEFAULT_PROJECT_CONFIG))
     cands = [pp.project_json_path]
     if pp.base_name and pp.base_name != pp.name:
-        cands.append(ProjectPaths(pp.base_name, pp.root_base).project_json_path)
+        cands.append(ProjectPaths(pp.base_name, pp.root_base, masked=pp.masked).project_json_path)
     for p in cands:
         if not p.is_file():
             continue
@@ -261,15 +262,59 @@ def discover_work_projects(root: Path | str | None = None, kind: str = "any") ->
     return out
 
 
+def discover_ai_projects(root: Path | str | None = None, kind: str = "any") -> list[str]:
+    """Liệt kê dự án trong `ai_workspace/` theo `kind`: nessus | va | audit | docx | any."""
+    base = workspace_root(root)
+    ai_root = base / AI_DIRNAME
+    if not ai_root.is_dir():
+        return []
+    out: list[str] = []
+    for p in sorted(d for d in ai_root.iterdir()
+                    if d.is_dir() and not d.name.startswith((".", "~$"))):
+        if kind == "nessus":
+            in_d = p / "input"
+            hit = in_d.is_dir() and any(_is_non_hidden_file(f) for f in in_d.rglob("*.nessus"))
+        elif kind == "va":
+            search = (p / "xlsx") if (p / "xlsx").is_dir() else p
+            hit = any(_is_non_hidden_file(f) and "input" not in f.relative_to(p).parts
+                      for f in search.rglob("*_VA.xlsx"))
+        elif kind == "audit":
+            search = (p / "xlsx") if (p / "xlsx").is_dir() else p
+            hit = any(
+                _is_non_hidden_file(f)
+                and not f.name.endswith("_Audit_Review.xlsx")
+                and "input" not in f.relative_to(p).parts
+                for f in search.rglob("*_Audit.xlsx")
+            )
+        elif kind == "docx":
+            hit = (p / "report" / f"{p.name}_Report.docx").is_file()
+        else:
+            hit = True
+        if hit:
+            out.append(p.name)
+    return out
+
+
+def _is_under_dir(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except Exception:
+        return False
+
+
 def resolve_path_in_project(raw: str | Path, pp: ProjectPaths) -> Path:
     """Chuyển chuỗi đường dẫn trong project.json / CLI thành Path tồn tại ưu tiên theo vùng dự án."""
     p = Path(str(raw or ""))
     if p.is_absolute():
         return p
-    for cand in (pp.input_dir / p, pp.root / p, pp.root_base / p, TOOLKIT_ROOT / p):
-        if cand.exists():
+    cands = (pp.input_dir / p, pp.root / p, TOOLKIT_ROOT / p) if pp.masked else (
+        pp.input_dir / p, pp.root / p, pp.root_base / p, TOOLKIT_ROOT / p
+    )
+    for cand in cands:
+        if cand.exists() and not (pp.masked and _is_under_dir(cand, pp.projects_root)):
             return cand
-    return pp.root_base / p
+    return (pp.root / p) if pp.masked else (pp.root_base / p)
 
 
 def _pick_xlsx(folder: Path, patterns: tuple[str, ...], prefer: tuple[str, ...] = ()) -> Path | None:
@@ -288,7 +333,7 @@ def _pick_xlsx(folder: Path, patterns: tuple[str, ...], prefer: tuple[str, ...] 
 def _input_search_dirs(pp: ProjectPaths) -> list[Path]:
     dirs = [pp.input_dir]
     if pp.base_name and pp.base_name != pp.name:
-        dirs.append(ProjectPaths(pp.base_name, pp.root_base).input_dir)
+        dirs.append(ProjectPaths(pp.base_name, pp.root_base, masked=pp.masked).input_dir)
     return dirs
 
 
@@ -309,7 +354,7 @@ def resolve_checklist(pp: ProjectPaths, cli_value: str | Path | None = None,
         p = Path(raw) if Path(raw).is_absolute() else (pp.root_base / raw)
         if not p.exists():
             p = pipeline.abs_path(raw)
-        if p.exists():
+        if p.exists() and not (pp.masked and _is_under_dir(p, pp.projects_root)):
             return p, "manifest.json"
     pats = ("Checklist*.xlsx", "*Checklist*.xlsx")
     pref = ("Checklist*_Mapped.xlsx", "*Checklist*_Mapped.xlsx")
@@ -317,9 +362,10 @@ def resolve_checklist(pp: ProjectPaths, cli_value: str | Path | None = None,
         hit = _pick_xlsx(folder, pats, prefer=pref)
         if hit:
             return hit, f"dự án ({hit.parent.parent.name}/{hit.parent.name}/)"
-    hit = _pick_xlsx(pp.shared_dir, pats, prefer=pref)
-    if hit:
-        return hit, "dùng chung (projects/_shared/)"
+    if not pp.masked:
+        hit = _pick_xlsx(pp.shared_dir, pats, prefer=pref)
+        if hit:
+            return hit, "dùng chung (projects/_shared/)"
     return pipeline.default_checklist()
 
 
@@ -340,16 +386,17 @@ def resolve_master(pp: ProjectPaths, cli_value: str | Path | None = None,
         p = Path(raw) if Path(raw).is_absolute() else (pp.root_base / raw)
         if not p.exists():
             p = pipeline.abs_path(raw)
-        if p.exists():
+        if p.exists() and not (pp.masked and _is_under_dir(p, pp.projects_root)):
             return p, "manifest.json"
     pats = ("Master*.xlsx", "*Master*.xlsx")
     for folder in _input_search_dirs(pp):
         hit = _pick_xlsx(folder, pats)
         if hit:
             return hit, f"dự án ({hit.parent.parent.name}/{hit.parent.name}/)"
-    hit = _pick_xlsx(pp.shared_dir, pats)
-    if hit:
-        return hit, "dùng chung (projects/_shared/)"
+    if not pp.masked:
+        hit = _pick_xlsx(pp.shared_dir, pats)
+        if hit:
+            return hit, "dùng chung (projects/_shared/)"
     return pipeline.DEFAULT_MASTER, "mặc định Assets/Master.xlsx"
 
 
@@ -375,7 +422,7 @@ def resolve_nessus_files(pp: ProjectPaths, cli_nessus: list[str] | None = None,
             p = Path(str(raw))
             if not p.is_absolute():
                 p = pp.root_base / p if (pp.root_base / p).exists() else pipeline.abs_path(raw)
-            if p.exists():
+            if p.exists() and not (pp.masked and _is_under_dir(p, pp.projects_root)):
                 m_paths.append(p)
         if m_paths:
             return m_paths

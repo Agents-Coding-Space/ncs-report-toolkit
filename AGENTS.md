@@ -13,7 +13,7 @@ projects/<DuAn>/
   ├── report/                      # <DuAn>_Report.docx (chỉ xuất .pdf khi truyền --pdf / --pdf-only)
   └── .secret_map.json             # Bảng ánh xạ 2 chiều (chặn tuyệt đối khỏi AI & Git)
 
-ai_workspace/<DuAn>/               # Vùng sạch duy nhất Agent CLI / Web AI được phép đọc
+ai_workspace/<DuAn>/               # Vùng sạch duy nhất Agent CLI / Web AI được phép đọc (hỗ trợ chạy khép kín --masked)
 ```
 
 | # | Việc | Lệnh / Skill |
@@ -21,11 +21,12 @@ ai_workspace/<DuAn>/               # Vùng sạch duy nhất Agent CLI / Web AI 
 | 1 | Khởi tạo dự án (`input/`, `work/`, `report/`, `project.json`) | `python ncs.py init <DuAn>` |
 | 2 | Dựng checklist riêng cho dự án (nếu cần) | Skill `Skills/ncs-checklist-builder/` → `projects/<DuAn>/input/Checklist_<DuAn>.xlsx` |
 | 3 | Map/cập nhật CIS ID chéo phiên bản OS | `python ncs.py cis map --checklist ... --source <os>.audit` |
-| 4 | Parse `.nessus` → Excel VA/Audit/Master (tô vàng `FFFFEB9C` dòng thiết bị khớp) | `python ncs.py parse <DuAn> [--mask] [--va-only\|--audit-only\|--master-only]` |
+| 4 | Parse `.nessus` → Excel VA/Audit/Master (tô vàng `FFFFEB9C` dòng thiết bị khớp) | `python ncs.py parse <DuAn> [--mask] [--masked] [--va-only\|--audit-only\|--master-only]` |
 | 5 | Rà soát nhóm & Việt hoá VA (cache 0 token) | Skill `Skills/ncs-va-grouper/` (`--system-dir projects/<DuAn>/work/xlsx`) |
-| 6 | Review Audit (tuỳ chọn) hoặc review trực tiếp Excel | `python ncs.py review <DuAn> [--mask]` → `python ncs.py review <DuAn> --apply` |
-| 7 | Đồng bộ & giải mã từ AI (nếu có chỉnh ở `ai_workspace/`) | `python ncs.py unmask <DuAn>` |
-| 8 | Sinh báo cáo (mặc định chỉ xuất `.docx`, giữ nguyên Master) | `python ncs.py report <DuAn> [--update-master] [--master-only\|--docx-only\|--pdf-only] [--pdf]` |
+| 6 | Review Audit (tuỳ chọn) hoặc review trực tiếp Excel | `python ncs.py review <DuAn> [--mask] [--masked]` → `python ncs.py review <DuAn> --apply [--masked]` |
+| 7 | Đồng bộ & giải mã từ AI (cả `.xlsx` về `work/` và `.docx` về `report/`) | `python ncs.py unmask <DuAn>` |
+| 8 | Sinh báo cáo (mặc định chỉ xuất `.docx`, giữ nguyên Master) | `python ncs.py report <DuAn> [--masked] [--update-master] [--master-only\|--docx-only\|--pdf-only] [--pdf]` |
+| 9 | Trích xuất nhanh danh sách máy chủ (chỉ sheet `2. Danh mục tài sản`) | `python ncs.py assets [<DuAn> \| --nessus <PATH> --out <XLSX>]` |
 
 Thứ tự ưu tiên dò input: CLI → `projects/<DuAn>/input/project.json` → `projects/<DuAn>/input/` (ưu tiên `*_Mapped.xlsx`) → `projects/_shared/` → `Assets/`.
 Mặc định `ncs.py report` đọc trực tiếp `work/xlsx/<DuAn>_Master.xlsx` (không sửa Master, không tự xuất PDF); truyền `--update-master` / `--master-only` để cập nhật chế độ *Numbers-Only* + tô vàng thiết bị, và `--pdf` / `--pdf-only` khi cần xuất PDF. `ncs.py report` tự đọc `projects/<DuAn>/work/manifest.json` → **không cần** `--nessus/--checklist/--master`.
@@ -37,6 +38,8 @@ Mặc định `ncs.py report` đọc trực tiếp `work/xlsx/<DuAn>_Master.xlsx
 | Chưa có checklist / checklist lệch cột / cần bộ CIS-TCVN mới | Skill `ncs-checklist-builder` |
 | Checklist đã có, chỉ cần map CIS ID giữa 2 phiên bản OS | `python ncs.py cis map ...` |
 | Có `.nessus` mới, cần Excel để review | `python ncs.py parse <DuAn>` |
+| Có `.nessus` mới, cần chạy trọn luồng AI an toàn trong sandbox | `mask --nessus-only` → `parse/review/report --masked` → `unmask` |
+| Chỉ cần trích danh mục máy chủ từ `.nessus` | `python ncs.py assets [<DuAn> \| --nessus PATH --out XLSX]` |
 | Ẩn danh dữ liệu để AI xử lý / đồng bộ kết quả AI về | `python ncs.py mask <DuAn> [--nessus-only\|--include-nessus]` / `python ncs.py unmask <DuAn>` |
 | Nhóm VA còn `Khác`/`Specific`, nội dung còn tiếng Anh thô | Skill `ncs-va-grouper` |
 | Đã review xong, cần DOCX/PDF | `python ncs.py report <DuAn>` |
