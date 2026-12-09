@@ -189,6 +189,43 @@ def _find_nessus_input_dir(pp: workspace.ProjectPaths) -> Path | None:
 def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
                       force: bool = False, include_nessus: bool = False,
                       workers: int | None = None, mask_only: str | None = None) -> int:
+    if mask_only == "nessus":
+        nessus_input_dir = _find_nessus_input_dir(pp)
+        if nessus_input_dir is None:
+            print(f"[ERR] {pp.name}: không thấy file *.nessus nào trong projects/{pp.name}/input/")
+            return 2
+        cfg = workspace.read_project_config(pp)
+        kws = _project_keywords(cfg, keywords_csv)
+        master = _find_master_for_mask(pp)
+        if master:
+            print(f"[INFO] {pp.name}: seed từ Master {master}")
+        res_nes = sanitizer.mask_path(
+            nessus_input_dir,
+            out_dir=pp.ai_dir / "input",
+            map_path=pp.secret_map_path,
+            master_path=master,
+            keywords=kws,
+            include_nessus=True,
+            only_exts={".nessus"},
+            incremental=False,
+            force=False,
+            track_state=False,
+            workers=workers,
+            check_leaks=True,
+        )
+        print(f"[OK] Mask input .nessus {pp.name}: {len(res_nes['files'])} file -> {res_nes['out']}")
+        print(f"     ai_workspace: {pp.ai_dir}")
+        print(f"     SecretMap   : {res_nes['map']}")
+        leaks = list(res_nes.get("leaks") or [])
+        checked_files = int(res_nes.get("checked_files", len(res_nes["files"])))
+        if leaks:
+            print(f"[FAIL] Phát hiện {len(leaks)} nguy cơ rò rỉ trong ai_workspace/{pp.name}/:")
+            for lk in leaks[:15]:
+                print(f"  - {lk['file']} ({lk['location']}): [{lk['kind']}] {lk['value']}")
+            return 1
+        print(f"[OK] Kiểm tra chống rò rỉ ({checked_files} file): 0 rò rỉ.")
+        return 0
+
     has_work = pp.work_dir.is_dir() and any(
         p.is_file() and not p.name.startswith((".", "~$")) for p in pp.work_dir.rglob("*")
     )
@@ -496,23 +533,37 @@ def cmd_review(args, root: Path) -> int:
 
 
 def cmd_mask(args, root: Path) -> int:
-    avail = workspace.discover_work_projects(root, kind="work")
-    if args.include_nessus:
-        nessus_projs = {name for name, _ in workspace.discover_nessus_projects(root)}
-        avail = sorted(set(avail) | nessus_projs)
-    targets = _pick_projects(
-        avail, args.project, args.all, "DỰ ÁN CẦN MASK SANG ai_workspace/",
-        empty_msg=f"[ERR] Không có dự án nào có dữ liệu work/ trong {root / 'projects'}",
-    )
-    if not targets:
-        return 2 if (args.project or not avail) else 0
-    mask_only = (
-        "review" if getattr(args, "review_only", False)
-        else "master" if getattr(args, "master_only", False)
-        else "va" if getattr(args, "va_only", False)
-        else "audit" if getattr(args, "audit_only", False)
-        else None
-    )
+    nessus_only = bool(getattr(args, "nessus_only", False))
+    if nessus_only:
+        avail = sorted({name for name, _ in workspace.discover_nessus_projects(root)})
+        if args.project and (root / "projects" / args.project).is_dir() and args.project not in avail:
+            targets = [args.project]
+        else:
+            targets = _pick_projects(
+                avail, args.project, args.all, "DỰ ÁN CẦN MASK .NESSUS SANG ai_workspace/",
+                empty_msg=f"[ERR] Không có dự án nào có *.nessus trong {root / 'projects'}/<DuAn>/input/",
+            )
+            if not targets:
+                return 2 if (args.project or not avail) else 0
+        mask_only = "nessus"
+    else:
+        avail = workspace.discover_work_projects(root, kind="work")
+        if args.include_nessus:
+            nessus_projs = {name for name, _ in workspace.discover_nessus_projects(root)}
+            avail = sorted(set(avail) | nessus_projs)
+        targets = _pick_projects(
+            avail, args.project, args.all, "DỰ ÁN CẦN MASK SANG ai_workspace/",
+            empty_msg=f"[ERR] Không có dự án nào có dữ liệu work/ trong {root / 'projects'}",
+        )
+        if not targets:
+            return 2 if (args.project or not avail) else 0
+        mask_only = (
+            "review" if getattr(args, "review_only", False)
+            else "master" if getattr(args, "master_only", False)
+            else "va" if getattr(args, "va_only", False)
+            else "audit" if getattr(args, "audit_only", False)
+            else None
+        )
     rc = 0
     for name in targets:
         pp = workspace.ProjectPaths(name, root)
@@ -885,6 +936,7 @@ def _interactive_menu(root: Path) -> int:
                 cmd_mask(argparse.Namespace(
                     project=proj, all=False, keywords="", force=False, include_nessus=False,
                     review_only=False, master_only=False, va_only=False, audit_only=False,
+                    nessus_only=False,
                 ), root)
             elif act == "5":
                 cmd_unmask(argparse.Namespace(
@@ -951,6 +1003,10 @@ def build_parser() -> argparse.ArgumentParser:
     mask_only_grp.add_argument("--master-only", action="store_true", help="Chỉ mask work/xlsx/<DuAn>_Master.xlsx.")
     mask_only_grp.add_argument("--va-only", action="store_true", help="Chỉ mask các file *_VA.xlsx.")
     mask_only_grp.add_argument("--audit-only", action="store_true", help="Chỉ mask các file *_Audit.xlsx (trừ Audit_Review).")
+    mask_only_grp.add_argument(
+        "--nessus-only", action="store_true",
+        help="Chỉ mask các file *.nessus trong input/ sang ai_workspace/<DuAn>/input/ (không cần parse trước, không mask work/).",
+    )
     _add_workers_arg(p_mask)
 
     p_um = sub.add_parser("unmask", help="Đồng bộ từ ai_workspace/ về work/ và giải mã tại chỗ token giả.")

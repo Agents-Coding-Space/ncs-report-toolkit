@@ -107,7 +107,7 @@ Cú pháp chung: `python ncs.py <lệnh> [TenDuAn] [flags]` (bỏ trống `TenDu
 | `init [DuAn]` | Tạo `projects/_shared/` + `ai_workspace/`, hoặc khung `projects/<DuAn>/` + `project.json` | `--force` |
 | `parse [DuAn]` | Đọc `.nessus` → Excel VA/Audit/Master trong `work/xlsx/` (tô vàng `FFFFEB9C` dòng thiết bị thuộc phạm vi trong Master) + `work/manifest.json` | `--all`, `--dry-run`, `--force`, `--mask`, `--va-only`, `--audit-only`, `--master-only`, `--nessus PATH` |
 | `review [DuAn]` | Xuất `work/<DuAn>_Audit_Review.xlsx` hoặc áp ngược về `*_Audit.xlsx` | `--all`, `--include-failed`, `--apply [XLSX]`, `--mask`, `--no-unmask` |
-| `mask [DuAn]` | Ẩn danh `work/` → `ai_workspace/<DuAn>/`, giữ map cũ, tự kiểm tra chống rò rỉ | `--all`, `--keywords "A,B"`, `--force`, `--include-nessus`, `--review-only`, `--master-only`, `--va-only`, `--audit-only` |
+| `mask [DuAn]` | Ẩn danh `work/` (hoặc chỉ `input/*.nessus` với `--nessus-only`) → `ai_workspace/<DuAn>/`, giữ map cũ, tự kiểm tra chống rò rỉ | `--all`, `--keywords "A,B"`, `--force`, `--include-nessus`, `--nessus-only`, `--review-only`, `--master-only`, `--va-only`, `--audit-only` |
 | `unmask [DuAn]` | Đồng bộ & giải mã file sửa từ `ai_workspace/` về `work/` + giải mã tại chỗ `work/` | `--all`, `--dry-run`, `--from-ai`, `--in-place`, `--include-nessus` |
 | `report [DuAn]` | Đọc `work/xlsx/<DuAn>_Master.xlsx` + review → xuất `.docx` vào `report/` (tạm tắt PDF mặc định, không ghi đè Master trừ khi dùng `--update-master`) | `--all`, `--update-master`, `--master-only`, `--docx-only`, `--pdf`, `--pdf-only`, `--no-master`, `--no-audit-read`, `--show-warning`, `--no-unmask` |
 | `status [DuAn]` | Bảng trạng thái: số `.nessus`, stages, mask, file AI mới, Review chưa `--apply`, token giả sót | `--all` |

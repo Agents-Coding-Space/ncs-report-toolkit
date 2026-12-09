@@ -502,6 +502,56 @@ def test_mask_include_nessus_masks_input_dir(
     if leaks_pre:
         fails.append(f"PREPARSE --include-nessus còn rò rỉ: {leaks_pre}")
 
+    # C. --nessus-only trước parse: chỉ mask input/*.nessus, không cần parse trước, không tạo xlsx/
+    if run_ncs(tmp, "init", "NES_ONLY").returncode != 0:
+        fails.append("init NES_ONLY thất bại")
+        return
+    nes_root = tmp / "projects" / "NES_ONLY"
+    shutil.copy2(FIX / "fixture_small.nessus", nes_root / "input" / "scan.nessus")
+    p_no = run_ncs(tmp, "mask", "NES_ONLY", "--nessus-only")
+    ai_no_dir = tmp / "ai_workspace" / "NES_ONLY"
+    ai_no_nes = ai_no_dir / "input" / "scan.nessus"
+    smap_no = nes_root / ".secret_map.json"
+    if p_no.returncode != 0 or not ai_no_nes.is_file() or not smap_no.is_file():
+        fails.append(f"mask NES_ONLY --nessus-only thất bại: {_out_of(p_no)}")
+        return
+    if (ai_no_dir / "xlsx").exists():
+        fails.append("mask NES_ONLY --nessus-only không được tạo ai_workspace/NES_ONLY/xlsx/")
+    try:
+        ET.fromstring(ai_no_nes.read_text(encoding="utf-8", errors="replace"))
+    except ET.ParseError as exc:
+        fails.append(f"NES_ONLY scan.nessus sau mask bị lỗi XML: {exc}")
+    if san_mod.check_path(ai_no_dir, smap_no):
+        fails.append("NES_ONLY --nessus-only còn rò rỉ trong ai_workspace/NES_ONLY/")
+
+    # D. --nessus-only trên DEMO đã có work/ & .secret_map.json: giữ map cũ và không đụng ai_workspace/DEMO/xlsx/
+    masked_nes.unlink()
+    xlsx_mtimes = {
+        p: p.stat().st_mtime_ns
+        for p in sorted((ai_dir / "xlsx").rglob("*"))
+        if p.is_file()
+    }
+    time.sleep(0.05)
+    p_demo_no = run_ncs(tmp, "mask", "DEMO", "--nessus-only")
+    if p_demo_no.returncode != 0 or not masked_nes.is_file():
+        fails.append(f"mask DEMO --nessus-only thất bại: {_out_of(p_demo_no)}")
+        return
+    demo_no_txt = masked_nes.read_text(encoding="utf-8", errors="replace")
+    if ip1_fake not in demo_no_txt or ip2_fake not in demo_no_txt:
+        fails.append("mask DEMO --nessus-only không giữ nguyên ánh xạ IP giả cũ")
+    if san_mod.check_path(ai_in, smap_path):
+        fails.append("mask DEMO --nessus-only còn rò rỉ trong ai_workspace/DEMO/input/")
+    for p, mt_before in xlsx_mtimes.items():
+        if not p.exists() or p.stat().st_mtime_ns != mt_before:
+            fails.append(f"mask DEMO --nessus-only đã đụng vào ai_workspace/DEMO/xlsx/{p.name}")
+            break
+
+    # E. --nessus-only khi dự án chưa có *.nessus phải báo lỗi rõ & trả exit code 2
+    if run_ncs(tmp, "init", "EMPTY_NES").returncode == 0:
+        p_emp = run_ncs(tmp, "mask", "EMPTY_NES", "--nessus-only")
+        if p_emp.returncode != 2:
+            fails.append(f"mask EMPTY_NES --nessus-only phải trả rc=2, có rc={p_emp.returncode}: {_out_of(p_emp)}")
+
 
 def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) -> None:
     ws = Path(tempfile.mkdtemp(prefix="ncs_v2_master_"))

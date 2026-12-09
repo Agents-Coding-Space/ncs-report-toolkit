@@ -37,7 +37,7 @@ Mặc định `ncs.py report` đọc trực tiếp `work/xlsx/<DuAn>_Master.xlsx
 | Chưa có checklist / checklist lệch cột / cần bộ CIS-TCVN mới | Skill `ncs-checklist-builder` |
 | Checklist đã có, chỉ cần map CIS ID giữa 2 phiên bản OS | `python ncs.py cis map ...` |
 | Có `.nessus` mới, cần Excel để review | `python ncs.py parse <DuAn>` |
-| Ẩn danh dữ liệu để AI xử lý / đồng bộ kết quả AI về | `python ncs.py mask <DuAn>` / `python ncs.py unmask <DuAn>` |
+| Ẩn danh dữ liệu để AI xử lý / đồng bộ kết quả AI về | `python ncs.py mask <DuAn> [--nessus-only\|--include-nessus]` / `python ncs.py unmask <DuAn>` |
 | Nhóm VA còn `Khác`/`Specific`, nội dung còn tiếng Anh thô | Skill `ncs-va-grouper` |
 | Đã review xong, cần DOCX/PDF | `python ncs.py report <DuAn>` |
 
