@@ -1,6 +1,6 @@
-"""Tests riêng cho tính năng v2.0.1 — chạy bằng pytest (offline).
+"""Tests riêng cho tính năng v2.0.1 — chạy trực tiếp như các file test còn lại (offline).
 
-    python -m pytest tests/test_v201_features.py -v
+    python tests/test_v201_features.py
 
 Bao phủ:
   1. `merge-audit`: gộp 2 file Audit lẻ đã sửa tay (đổi Kết quả, thêm Ghi chú,
@@ -18,10 +18,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import date, datetime
 from pathlib import Path
 
-import pytest
 from docx import Document
 from openpyxl import Workbook, load_workbook
 
@@ -464,3 +464,47 @@ def test_status_dir_counts_error_results(tmp_path):
 
     p_missing = run_ncs(tmp_path / "ws_status", "status", "--dir", str(tmp_path / "missing"))
     assert p_missing.returncode == 2
+
+
+def main() -> int:
+    fails: list[str] = []
+
+    def _run(label: str, fn, *args) -> None:
+        try:
+            fn(*args)
+        except Exception as exc:  # noqa: BLE001 - gom mọi lỗi vào fails như các test cũ
+            fails.append(f"{label}: {type(exc).__name__}: {exc}")
+        else:
+            print(f"  [OK] {label}")
+
+    # Mỗi nhóm dùng thư mục tạm riêng để không nhiễm trạng thái giữa các case.
+    print("=== v2.0.1: merge-audit ===")
+    with tempfile.TemporaryDirectory(prefix="ncs_v201_merge_") as td:
+        _run("merge-audit", test_merge_audit_preserves_manual_edits_and_report_reads_merged, Path(td))
+
+    print("=== v2.0.1: Phiên bản / Ngày phát hành ===")
+    _run("normalize units", test_normalize_version_and_issued_units)
+    with tempfile.TemporaryDirectory(prefix="ncs_v201_ver_") as td:
+        _run("read_info numeric/date", test_read_info_normalizes_excel_numeric_and_date_cells, Path(td))
+    with tempfile.TemporaryDirectory(prefix="ncs_v201_master_") as td:
+        _run("build_master defaults/preserve", test_build_master_defaults_normalizes_and_preserves_user_values, Path(td))
+
+    print("=== v2.0.1: parse --out / unmask --force / status --dir ===")
+    with tempfile.TemporaryDirectory(prefix="ncs_v201_parse_") as td:
+        _run("parse --out", test_parse_out_external_dir_and_audit_only, Path(td))
+    with tempfile.TemporaryDirectory(prefix="ncs_v201_force_") as td:
+        _run("unmask --force", test_unmask_force_resyncs_unchanged_files, Path(td))
+    with tempfile.TemporaryDirectory(prefix="ncs_v201_status_") as td:
+        _run("status --dir", test_status_dir_counts_error_results, Path(td))
+
+    if fails:
+        print("FAIL")
+        for f in fails:
+            print(" -", f)
+        return 1
+    print("PASS — v2.0.1 merge-audit + Phiên bản/Ngày phát hành + parse --out + unmask --force + status --dir OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

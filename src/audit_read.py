@@ -49,6 +49,7 @@ def _header_map(ws, row: int = HDR_ROW) -> dict[str, int]:
 def is_audit_file(path: Path) -> bool:
     return (
         path.is_file()
+        and "_legacy_audit" not in path.parts
         and not path.name.startswith("~$")
         and path.name.endswith("_Audit.xlsx")
         and not path.name.endswith("_Audit_Review.xlsx")
