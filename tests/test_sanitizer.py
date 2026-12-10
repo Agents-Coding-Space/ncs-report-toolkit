@@ -545,6 +545,7 @@ def main() -> int:
         fails.extend(test_ipv6_mask_restore_unmask_check(tmp, san_mod))
         fails.extend(test_nessus_excluded_by_default(tmp, san_mod))
         fails.extend(test_nessus_extended_seed_and_discover(tmp, san_mod))
+        fails.extend(test_docx_inline_breaks_and_splits(tmp, san_mod))
         fails.extend(test_restore_default_goes_to_restored_dir(tmp, san_mod))
         fails.extend(test_large_nessus_performance(tmp, san_mod))
     finally:
@@ -893,6 +894,121 @@ def test_restore_default_goes_to_restored_dir(tmp: Path, san_mod) -> list[str]:
         lines = [ln.strip() for ln in (ROOT / ig).read_text(encoding="utf-8").splitlines()]
         if "Restored/" not in lines:
             fails.append(f"{ig} chưa chặn 'Restored/'")
+    return fails
+
+
+def test_docx_inline_breaks_and_splits(tmp: Path, san_mod) -> list[str]:
+    fails: list[str] = []
+    src_dir = tmp / "docx_inline_src"
+    src_dir.mkdir(parents=True)
+    docx_p = src_dir / "inline.docx"
+
+    d = Document()
+    tbl = d.add_table(rows=1, cols=1)
+    cell_p = tbl.rows[0].cells[0].paragraphs[0]._element
+    r_tbl = OxmlElement("w:r")
+    rpr = OxmlElement("w:rPr")
+    rpr.append(OxmlElement("w:b"))
+    r_tbl.append(rpr)
+    for idx, ip_val in enumerate(("10.20.30.1", "10.20.30.2", "10.20.30.3")):
+        if idx > 0:
+            r_tbl.append(OxmlElement("w:br"))
+        t = OxmlElement("w:t")
+        t.text = ip_val
+        r_tbl.append(t)
+    cell_p.append(r_tbl)
+
+    # Run chứa <w:tab/>: cả phần trước lẫn sau <w:tab/> đều phải được mask
+    p_tab = d.add_paragraph()._element
+    r_tab = OxmlElement("w:r")
+    t_t1 = OxmlElement("w:t")
+    t_t1.text = "10.20.30.6"
+    t_t2 = OxmlElement("w:t")
+    t_t2.text = "SRV-TAB01"
+    r_tab.append(t_t1)
+    r_tab.append(OxmlElement("w:tab"))
+    r_tab.append(t_t2)
+    p_tab.append(r_tab)
+
+    # IP bị cắt đôi qua <w:lastRenderedPageBreak/> trong cùng <w:r>
+    p_lrpb = d.add_paragraph()._element
+    r_lrpb = OxmlElement("w:r")
+    t_l1 = OxmlElement("w:t")
+    t_l1.text = "10.20."
+    t_l2 = OxmlElement("w:t")
+    t_l2.text = "30.4"
+    r_lrpb.append(t_l1)
+    r_lrpb.append(OxmlElement("w:lastRenderedPageBreak"))
+    r_lrpb.append(t_l2)
+    p_lrpb.append(r_lrpb)
+
+    # IP bị cắt đôi qua <w:proofErr/> giữa 2 <w:r>
+    p_proof = d.add_paragraph()._element
+    r_p1 = OxmlElement("w:r")
+    t_p1 = OxmlElement("w:t")
+    t_p1.text = "10.20."
+    r_p1.append(t_p1)
+    pe_start = OxmlElement("w:proofErr")
+    pe_start.set(qn("w:type"), "spellStart")
+    r_p2 = OxmlElement("w:r")
+    t_p2 = OxmlElement("w:t")
+    t_p2.text = "30.5"
+    r_p2.append(t_p2)
+    pe_end = OxmlElement("w:proofErr")
+    pe_end.set(qn("w:type"), "spellEnd")
+    p_proof.extend([r_p1, pe_start, r_p2, pe_end])
+
+    d.save(str(docx_p))
+
+    masked_dir = tmp / "docx_inline_masked"
+    mpath = tmp / "docx_inline_map.json"
+    san_mod.mask_path(src_dir, out_dir=masked_dir, map_path=mpath, keywords=["SRV-TAB01"])
+
+    masked_docx = masked_dir / "inline.docx"
+    if not masked_docx.is_file():
+        return [f"mask_path không tạo {masked_docx}"]
+
+    dm = Document(str(masked_docx))
+    joined_all = "".join(t.text or "" for t in dm.element.body.iter(qn("w:t")))
+    secrets = ("10.20.30.1", "10.20.30.2", "10.20.30.3", "10.20.30.4", "10.20.30.5", "10.20.30.6", "SRV-TAB01")
+    for sec in secrets:
+        if sec in joined_all:
+            fails.append(f"DOCX sau mask vẫn còn '{sec}' sau <w:br/>/<w:tab/>/<w:lastRenderedPageBreak/>/<w:proofErr/>")
+
+    br_cnt = len(list(dm.element.body.iter(qn("w:br"))))
+    tab_cnt = len(list(dm.element.body.iter(qn("w:tab"))))
+    lrpb_cnt = len(list(dm.element.body.iter(qn("w:lastRenderedPageBreak"))))
+    if br_cnt != 2 or tab_cnt != 1 or lrpb_cnt != 1:
+        fails.append(f"DOCX mất thẻ cấu trúc sau mask: br={br_cnt}, tab={tab_cnt}, lrpb={lrpb_cnt}")
+
+    leaks = san_mod.check_path(masked_dir, mpath)
+    if leaks:
+        fails.append(f"check_path(inline.docx) vẫn báo rò rỉ: {leaks}")
+
+    # Kiểm tra unmask_in_place trên .docx
+    um_dir = tmp / "docx_inline_unmask"
+    shutil.copytree(masked_dir, um_dir)
+    um_res = san_mod.unmask_in_place(um_dir, mpath, extensions={".docx"})
+    if um_res.get("files_changed") != ["inline.docx"]:
+        fails.append(f"unmask_in_place(.docx) danh sách file đổi sai: {um_res}")
+    du = Document(str(um_dir / "inline.docx"))
+    du_txt = "".join(t.text or "" for t in du.element.body.iter(qn("w:t")))
+    for sec in secrets:
+        if sec not in du_txt:
+            fails.append(f"unmask_in_place(.docx) thiếu giá trị gốc '{sec}'")
+    if len(list(du.element.body.iter(qn("w:br")))) != 2:
+        fails.append("unmask_in_place(.docx) làm mất <w:br/>")
+
+    # Kiểm tra restore_path trên .docx
+    restored_dir = tmp / "docx_inline_restored"
+    san_mod.restore_path(masked_dir, mpath, out_dir=restored_dir)
+    dr = Document(str(restored_dir / "inline.docx"))
+    dr_txt = "".join(t.text or "" for t in dr.element.body.iter(qn("w:t")))
+    for sec in secrets:
+        if sec not in dr_txt:
+            fails.append(f"restore_path(.docx) thiếu giá trị gốc '{sec}'")
+    if len(list(dr.element.body.iter(qn("w:br")))) != 2:
+        fails.append("restore_path(.docx) làm mất <w:br/>")
     return fails
 
 

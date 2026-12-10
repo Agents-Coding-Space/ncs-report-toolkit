@@ -488,8 +488,8 @@ def _replace_excel_formula(formula: str, fn: Callable[[str], str]) -> str:
     return re.sub(r'"((?:[^"]|"")*)"', _lit, formula)
 
 
-def _iter_docx_runs_groups(doc: Document):
-    """Duyệt mọi nhóm `<w:r>` text liên tiếp cùng parent XML trong DOCX."""
+def _iter_docx_text_groups(doc: Document):
+    """Duyệt mọi nhóm `<w:t>` liên tiếp theo đúng thứ tự XML trong `<w:p>` của DOCX."""
     roots = [doc.element.body]
     seen_roots = {doc.element.body}
     for rel in doc.part.rels.values():
@@ -505,10 +505,29 @@ def _iter_docx_runs_groups(doc: Document):
                 roots.append(part_el)
 
     p_tag = f"{{{_W_NS}}}p"
-    hl_tag = f"{{{_W_NS}}}hyperlink"
+    ppr_tag = f"{{{_W_NS}}}pPr"
     r_tag = f"{{{_W_NS}}}r"
-    rpr_tag = f"{{{_W_NS}}}rPr"
     t_tag = f"{{{_W_NS}}}t"
+    ignore_in_r = {f"{{{_W_NS}}}rPr", f"{{{_W_NS}}}lastRenderedPageBreak"}
+    ignore_inline = {
+        f"{{{_W_NS}}}proofErr",
+        f"{{{_W_NS}}}bookmarkStart",
+        f"{{{_W_NS}}}bookmarkEnd",
+        f"{{{_W_NS}}}permStart",
+        f"{{{_W_NS}}}permEnd",
+        f"{{{_W_NS}}}commentRangeStart",
+        f"{{{_W_NS}}}commentRangeEnd",
+        f"{{{_W_NS}}}sdtPr",
+        f"{{{_W_NS}}}sdtEndPr",
+    }
+    inline_containers = {
+        f"{{{_W_NS}}}hyperlink",
+        f"{{{_W_NS}}}ins",
+        f"{{{_W_NS}}}sdt",
+        f"{{{_W_NS}}}sdtContent",
+        f"{{{_W_NS}}}smartTag",
+        f"{{{_W_NS}}}fldSimple",
+    }
 
     seen_p = set()
     for root in roots:
@@ -516,28 +535,53 @@ def _iter_docx_runs_groups(doc: Document):
             if p_el in seen_p:
                 continue
             seen_p.add(p_el)
-            containers = [p_el]
-            containers.extend(p_el.findall(hl_tag))
-            for container in containers:
-                group: list = []
+            t_group: list = []
+
+            def _walk(container):
+                nonlocal t_group
                 for child in list(container):
-                    if child.tag == r_tag:
-                        # Chỉ gom run chứa thuần text (không chứa drawing/tab/br/field)
-                        non_text = [c for c in child if c.tag not in (rpr_tag, t_tag)]
-                        if not non_text and child.findall(t_tag):
-                            group.append(child)
-                            continue
-                    if group:
-                        yield group
-                        group = []
-                if group:
-                    yield group
+                    ctag = child.tag
+                    if ctag == ppr_tag or ctag in ignore_inline:
+                        continue
+                    if ctag == p_tag:
+                        if t_group:
+                            yield t_group
+                            t_group = []
+                        continue
+                    if ctag == r_tag:
+                        for rc in list(child):
+                            rtag = rc.tag
+                            if rtag in ignore_in_r:
+                                continue
+                            if rtag == t_tag:
+                                t_group.append(rc)
+                            else:
+                                if t_group:
+                                    yield t_group
+                                    t_group = []
+                    elif ctag in inline_containers:
+                        yield from _walk(child)
+                    else:
+                        if t_group:
+                            yield t_group
+                            t_group = []
+
+            yield from _walk(p_el)
+            if t_group:
+                yield t_group
 
 
-def _replace_run_group(runs: list, fn: Callable[[str], str]) -> str:
-    """Thay nội dung qua nhiều `<w:r>` ghép nối mà vẫn giữ `<w:rPr>` từng đoạn."""
-    t_tag = f"{{{_W_NS}}}t"
-    texts = ["".join(t.text or "" for t in r.findall(t_tag)) for r in runs]
+def _set_docx_t_text(t_el, val: str) -> None:
+    t_el.text = val
+    if val.startswith(" ") or val.endswith(" "):
+        t_el.set(_XML_SPACE, "preserve")
+    elif _XML_SPACE in t_el.attrib:
+        del t_el.attrib[_XML_SPACE]
+
+
+def _replace_text_group(t_els: list, fn: Callable[[str], str]) -> str:
+    """Thay nội dung trực tiếp trên nhóm `<w:t>`, giữ nguyên `<w:r>`, `<w:br/>`, `<w:tab/>`."""
+    texts = [t.text or "" for t in t_els]
     joined = "".join(texts)
     if not joined:
         return ""
@@ -545,19 +589,11 @@ def _replace_run_group(runs: list, fn: Callable[[str], str]) -> str:
     if updated == joined:
         return joined
 
-    # Tìm ánh xạ vị trí từ chuỗi cũ sang chuỗi mới bằng difflib-free: vì các run chỉ
-    # thay từng token dài->ngắn trên `joined`, ta đặt chuỗi mới vào `<w:t>` đầu tiên của
-    # nhóm nếu có nhiều run bị cắt ngang, giữ nguyên rPr của run đầu và xoá text dư ở các run sau.
-    if len(runs) == 1:
-        t_els = runs[0].findall(t_tag)
-        t_els[0].text = updated
-        if updated.startswith(" ") or updated.endswith(" "):
-            t_els[0].set(_XML_SPACE, "preserve")
-        for extra in t_els[1:]:
-            extra.text = ""
+    if len(t_els) == 1:
+        _set_docx_t_text(t_els[0], updated)
         return updated
 
-    # Giữ rPr riêng nếu phần prefix/suffix hoàn toàn không nằm trong vùng thay đổi
+    # Giữ phần prefix/suffix từng `<w:t>` nếu nằm ngoài vùng thay đổi
     pref = 0
     while pref < len(joined) and pref < len(updated) and joined[pref] == updated[pref]:
         pref += 1
@@ -566,7 +602,6 @@ def _replace_run_group(runs: list, fn: Callable[[str], str]) -> str:
             and joined[len(joined) - 1 - suf] == updated[len(updated) - 1 - suf]:
         suf += 1
 
-    # Phân bổ vị trí run [start, end)
     spans: list[tuple[int, int]] = []
     pos = 0
     for txt in texts:
@@ -601,20 +636,8 @@ def _replace_run_group(runs: list, fn: Callable[[str], str]) -> str:
             keep_right = orig[max(0, old_mid_end - s):] if e > old_mid_end else ""
             new_texts.append(keep_left + keep_right)
 
-    for r_el, val in zip(runs, new_texts):
-        t_els = r_el.findall(t_tag)
-        if not val:
-            parent = r_el.getparent()
-            if parent is not None:
-                parent.remove(r_el)
-            continue
-        t_els[0].text = val
-        if val.startswith(" ") or val.endswith(" "):
-            t_els[0].set(_XML_SPACE, "preserve")
-        elif _XML_SPACE in t_els[0].attrib:
-            del t_els[0].attrib[_XML_SPACE]
-        for extra in t_els[1:]:
-            extra.text = ""
+    for t_el, val in zip(t_els, new_texts):
+        _set_docx_t_text(t_el, val)
     return updated
 
 
@@ -623,8 +646,8 @@ def _transform_docx(src: Path, dst: Path, fn: Callable[[str], str], *,
                     rel_label: str = "",
                     leaks: list[dict] | None = None) -> None:
     doc = Document(str(src))
-    for idx, group in enumerate(_iter_docx_runs_groups(doc), 1):
-        final_txt = _replace_run_group(group, fn)
+    for idx, group in enumerate(_iter_docx_text_groups(doc), 1):
+        final_txt = _replace_text_group(group, fn)
         if leaks is not None and final_txt.strip():
             _scan_text_leaks(final_txt, rel_label, f"docx:segment#{idx}", secret_regex, leaks)
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -676,9 +699,8 @@ def _transform_text(src: Path, dst: Path, fn: Callable[[str], str], *,
 def _extract_docx_texts(path: Path) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     doc = Document(str(path))
-    for i, group in enumerate(_iter_docx_runs_groups(doc), 1):
-        t_tag = f"{{{_W_NS}}}t"
-        txt = "".join(t.text or "" for r in group for t in r.findall(t_tag))
+    for i, group in enumerate(_iter_docx_text_groups(doc), 1):
+        txt = "".join(t.text or "" for t in group)
         if txt.strip():
             out.append((f"docx:segment#{i}", txt))
     return out
