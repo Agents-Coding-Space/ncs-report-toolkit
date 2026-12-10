@@ -175,7 +175,6 @@ class Host:
     env: str = ""
     virt: str = ""
     note: str = ""
-    audit_review_results: dict[str, str] = field(default_factory=dict)
 
     @property
     def label(self) -> str:
