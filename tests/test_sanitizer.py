@@ -32,7 +32,7 @@ def run_cli(*args: str) -> subprocess.CompletedProcess:
 def _build_master(path: Path) -> None:
     wb = Workbook()
     ws1 = wb.active
-    ws1.title = "1. Thông tin khách hàng"
+    ws1.title = "2. Thông tin chung"
     ws1.append(["Trường", "Giá trị"])
     ws1.append(["", ""])
     ws1.append(["", ""])
@@ -41,7 +41,7 @@ def _build_master(path: Path) -> None:
     ws1.append(["Số hợp đồng", "HD-2026/ALPHA-99"])
     ws1.append(["Nhân sự thực hiện", "Nguyễn Văn An, Trần Thị Bình"])
 
-    ws2 = wb.create_sheet("2. Danh mục tài sản")
+    ws2 = wb.create_sheet("3. Danh mục tài sản")
     for _ in range(4):
         ws2.append([])
     ws2.append(["STT", "Tên máy chủ / Hostname", "Địa chỉ IP", "Loại thiết bị",
@@ -405,7 +405,7 @@ def main() -> int:
         ext_master = tmp / "ext_master.xlsx"
         _build_master(ext_master)
         ewb = load_workbook(ext_master)
-        ewb["1. Thông tin khách hàng"]["B5"] = "KhachHang_External_Only"
+        ewb["2. Thông tin chung"]["B5"] = "KhachHang_External_Only"
         ewb.save(ext_master)
         ewb.close()
 

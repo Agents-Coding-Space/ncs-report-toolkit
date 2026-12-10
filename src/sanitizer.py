@@ -2057,7 +2057,8 @@ def find_modified_ai_files(project_paths, *, include_nessus: bool = False) -> li
 def sync_unmask_project(project_paths, *, dry_run: bool = False,
                         from_ai: bool = True, in_place: bool = True,
                         include_nessus: bool = False,
-                        workers: int | None = None) -> dict:
+                        workers: int | None = None,
+                        force: bool = False) -> dict:
     """Đồng bộ & giải mã từ `ai_workspace/<DuAn>/` về `work/` và `report/` + giải mã tại chỗ `work/`."""
     mpath = Path(project_paths.secret_map_path)
     if not mpath.is_file():
@@ -2105,13 +2106,13 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
             if rec is not None:
                 state_key, st = rec
                 zone, dst = _dest_from_state_key(state_key, work_dir, report_dir)
-                needs_sync = (_sha256_file(af) != st.get("ai_sha256")) or (not dst.is_file())
+                needs_sync = bool(force) or (_sha256_file(af) != st.get("ai_sha256")) or (not dst.is_file())
             else:
                 routed = _route_ai_rel(ai_rel, fn, work_dir, report_dir)
                 if routed is None:
                     continue
                 zone, state_key, dst = routed
-                needs_sync = (not dst.exists()) or (af.stat().st_mtime_ns > dst.stat().st_mtime_ns)
+                needs_sync = bool(force) or (not dst.exists()) or (af.stat().st_mtime_ns > dst.stat().st_mtime_ns)
             if needs_sync:
                 if not dry_run:
                     dst.parent.mkdir(parents=True, exist_ok=True)

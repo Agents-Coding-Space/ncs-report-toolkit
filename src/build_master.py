@@ -1,7 +1,7 @@
 """Xuất file Master tổng hợp: giữ nguyên sheet khảo sát 0–5, điền lại VA + Audit.
 
 Nguyên tắc (theo Docs/Master_guilde):
-  · 2. Danh mục tài sản là nguồn chuẩn; thêm cột Asset_ID làm khóa chính.
+  · 3. Danh mục tài sản là nguồn chuẩn; thêm cột Asset_ID làm khóa chính.
   · Chỉ ghi vào vùng kết quả (VA, Audit, Audit_Failed_Detail, VA_Grouped);
     tuyệt đối không sửa nội dung khảo sát ở sheet 0–5.
   · Luôn backup Master cũ trước khi ghi đè.
@@ -25,7 +25,7 @@ from .theme import (AUTOFILL, BORDER, F, NAVY, P, P_CF, RESULT_FILL, RESULT_RANK
 from .xlsx_util import add_dropdown, cf_level, fit_header_block, fit_height
 from . import config, master_input
 
-SURVEY_SHEETS = ["0. Mô tả", "1. Thông tin khách hàng", "2. Danh mục tài sản",
+SURVEY_SHEETS = ["0. Mô tả", "2. Thông tin chung", "3. Danh mục tài sản",
                  "3. Compromise Assessment", "4. VA & Security Audit", "5. Pentest ứng dụng"]
 
 ASSET_HDR_ROW = master_input.ASSET_HDR_ROW
@@ -100,14 +100,16 @@ def _snapshot_grouped_file(path: Path | None) -> tuple[dict[str, dict[str, str]]
 
 def _merge_empty_info_from_template(wb, template: Path | None) -> None:
     """Nếu template có thêm thông tin ở ô còn trống trong sheet 1, chỉ bổ sung vào ô trống."""
-    if not template or not Path(template).is_file() or "1. Thông tin khách hàng" not in wb.sheetnames:
+    info_name = master_input.find_info_sheet(wb)
+    if not template or not Path(template).is_file() or info_name is None:
         return
     t_wb = None
     try:
         t_wb = load_workbook(str(template), data_only=True, read_only=True)
-        if "1. Thông tin khách hàng" not in t_wb.sheetnames:
+        t_info_name = master_input.find_info_sheet(t_wb)
+        if t_info_name is None:
             return
-        t_ws = t_wb["1. Thông tin khách hàng"]
+        t_ws = t_wb[t_info_name]
         t_vals: dict[str, object] = {}
         for row in t_ws.iter_rows(min_col=1, max_col=2, values_only=True):
             lbl = str(row[0] or "").strip().lower() if len(row) > 0 else ""
@@ -116,7 +118,7 @@ def _merge_empty_info_from_template(wb, template: Path | None) -> None:
                 t_vals[lbl] = val
         if not t_vals:
             return
-        ws1 = wb["1. Thông tin khách hàng"]
+        ws1 = wb[info_name]
         for r in range(1, ws1.max_row + 1):
             lbl = str(ws1.cell(r, 1).value or "").strip().lower()
             if lbl not in t_vals:
@@ -170,6 +172,10 @@ def build(ctx: dict, out_path: Path, template: Path | None = None,
         else:
             wb = load_workbook(str(Path(__file__).resolve().parent.parent / "Assets" / "Master.xlsx"))
 
+    # Chuẩn hoá tên sheet khảo sát về tên chuẩn hiện hành (file cũ có tên
+    # `1. Thông tin khách hàng`/`2. Danh mục tài sản` vẫn đọc được qua alias).
+    master_input.canonicalize_master_sheets(wb)
+
     keep_vg_inplace = (
         use_existing
         and "VA_Grouped" in wb.sheetnames
@@ -183,7 +189,7 @@ def build(ctx: dict, out_path: Path, template: Path | None = None,
         if name in wb.sheetnames:
             del wb[name]
 
-    ws_asset = wb["2. Danh mục tài sản"]
+    ws_asset = wb["3. Danh mục tài sản"]
     declared = ctx.get("declared")
     if declared is None or use_existing:
         declared = master_input.read_assets(src)
@@ -197,7 +203,7 @@ def build(ctx: dict, out_path: Path, template: Path | None = None,
     _write_asset_ids(ws_asset, declared)
     _autofill_assets(ws_asset, hosts, declared)
     _fit_header(ws_asset, _sheet_widths(ws_asset), ASSET_HDR_ROW, ASSET_HDR_ROW, size=11)
-    _autofill_info(wb["1. Thông tin khách hàng"], hosts)
+    _autofill_info(wb[master_input.INFO_SHEET], hosts, ctx.get("date") or "")
     _apply_survey_cf(wb)
     _apply_survey_dropdowns(wb)
     highlighted = highlight_reported_assets(ws_asset, hosts)
@@ -218,11 +224,12 @@ def build(ctx: dict, out_path: Path, template: Path | None = None,
 
 
 def export_assets_sheet(hosts, out_path: Path, *, base_master: Path | None = None) -> dict:
-    """Xuất file .xlsx chỉ chứa sheet `2. Danh mục tài sản` điền từ danh sách host `.nessus`."""
+    """Xuất file .xlsx chỉ chứa sheet `3. Danh mục tài sản` điền từ danh sách host `.nessus`."""
     default_tpl = Path(__file__).resolve().parent.parent / "Assets" / "Master.xlsx"
     src = Path(base_master) if (base_master and Path(base_master).exists()) else default_tpl
     wb = load_workbook(str(src))
     try:
+        master_input.canonicalize_master_sheets(wb)
         if master_input.ASSET_SHEET not in wb.sheetnames:
             raise ValueError(f"{src.name}: thiếu sheet '{master_input.ASSET_SHEET}'")
         for sname in list(wb.sheetnames):
@@ -355,9 +362,10 @@ def update_metrics_only(ctx: dict, master_path: Path) -> dict:
     checklist = ctx["checklist"]
     benchmark = ((ctx.get("meta") or {}).get("benchmark") or "").strip()
 
+    asset_name = master_input.find_asset_sheet(wb)
     highlighted = (
-        highlight_reported_assets(wb["2. Danh mục tài sản"], hosts)
-        if "2. Danh mục tài sản" in wb.sheetnames
+        highlight_reported_assets(wb[asset_name], hosts)
+        if asset_name is not None
         else 0
     )
 
@@ -452,7 +460,7 @@ def _clear_static_yellow(ws, first_row: int, last_row: int, last_col: int = 15) 
 
 
 def _autofill_assets(ws, hosts, declared: list[dict]) -> int:
-    """Chỉ điền ô TRỐNG trong «2. Danh mục tài sản» + thêm dòng cho host chưa khai báo.
+    """Chỉ điền ô TRỐNG trong «3. Danh mục tài sản» + thêm dòng cho host chưa khai báo.
 
     Ô do script tự phát hiện + STT tương ứng → fill xanh nhạt (AUTOFILL);
     ô trống trên dòng đã có dữ liệu → Conditional Formatting tô đỏ nhạt (FFFFC7CE).
@@ -513,8 +521,9 @@ def _autofill_assets(ws, hosts, declared: list[dict]) -> int:
 
 def _apply_survey_cf(wb) -> None:
     """Tô đỏ nhạt (FFFFC7CE) các ô giá trị còn trống ở sheet khảo sát khi dòng có nhãn."""
-    if "1. Thông tin khách hàng" in wb.sheetnames:
-        ws1 = wb["1. Thông tin khách hàng"]
+    info_name = master_input.find_info_sheet(wb)
+    if info_name is not None:
+        ws1 = wb[info_name]
         if ws1.max_row >= 4 and not _has_cf_sqref(ws1, "B4:"):
             ws1.conditional_formatting.add(
                 f"B4:B{ws1.max_row}",
@@ -543,8 +552,9 @@ def _apply_survey_cf(wb) -> None:
 
 def _apply_survey_dropdowns(wb) -> None:
     """Gắn 10 dropdown chuẩn cho sheet 1 (Thông tin) và sheet 2 (Danh mục tài sản)."""
-    if "2. Danh mục tài sản" in wb.sheetnames:
-        ws = wb["2. Danh mục tài sản"]
+    asset_name = master_input.find_asset_sheet(wb)
+    if asset_name is not None:
+        ws = wb[asset_name]
         last = max(ws.max_row, 100)
         asset_dvs = (
             ("D", ["Máy chủ", "Máy trạm", "Router", "Switch", "Firewall",
@@ -566,8 +576,9 @@ def _apply_survey_dropdowns(wb) -> None:
             add_dropdown(ws, f"{col}{ASSET_FIRST}:{col}{last}", vals,
                          title=title, error_style=style)
 
-    if "1. Thông tin khách hàng" in wb.sheetnames:
-        ws1 = wb["1. Thông tin khách hàng"]
+    info_name = master_input.find_info_sheet(wb)
+    if info_name is not None:
+        ws1 = wb[info_name]
         info_dvs = (
             ("B10", ["On-site (Trực tiếp)", "Remote (Từ xa)", "Kết hợp (On-site & Remote)"],
              "Hình thức đánh giá", "stop"),
@@ -583,8 +594,22 @@ def _apply_survey_dropdowns(wb) -> None:
             add_dropdown(ws1, cell_ref, vals, title=title, error_style=style)
 
 
-def _autofill_info(ws, hosts) -> None:
-    """Điền «1. Thông tin khách hàng» từ dữ liệu quét (chỉ ô trống)."""
+def _issued_default(report_date: str = "") -> str:
+    """Ngày phát hành mặc định `MM/YYYY` suy từ ngày chạy báo cáo (`ctx["date"]`)."""
+    cand = master_input.normalize_issued(report_date) if report_date else ""
+    if len(cand) == 7 and cand[2] == "/" and cand[:2].isdigit() and cand[3:].isdigit():
+        return cand
+    return datetime.now().strftime("%m/%Y")
+
+
+def _autofill_info(ws, hosts, report_date: str = "") -> None:
+    """Điền «sheet thông tin khách hàng» từ dữ liệu quét (chỉ ô trống).
+
+    Phiên bản/Ngày phát hành: ô trống → mặc định `v1.0` / `MM/YYYY` theo
+    `report_date`; ô đã có giá trị số/ngày (kiểu Excel) → chuẩn hoá định dạng
+    (`1.0` → `v1.0`, date → `MM/YYYY`) mà không đổi ngữ nghĩa; chuỗi người
+    dùng đã nhập (`v2.0`, `12/2026`) giữ nguyên.
+    """
     starts = sorted(_as_date(h.start) for h in hosts if h.start)
     ends = sorted(_as_date(h.end) for h in hosts if h.end)
     benches = []
@@ -600,13 +625,28 @@ def _autofill_info(ws, hosts) -> None:
         "rà quét lỗ hổng": tools,
         "kiểm tra cấu hình": audit_tool,
         "benchmark áp dụng": "; ".join(benches),
+        "phiên bản": "v1.0",
+        "ngày phát hành": _issued_default(report_date),
     }
     for r in range(1, ws.max_row + 1):
         label = str(ws.cell(r, 1).value or "").strip().lower()
+        cell = ws.cell(r, 2)
+        if label in ("phiên bản", "ngày phát hành"):
+            raw = cell.value
+            if is_missing(raw):
+                cell.value = wanted[label]
+                cell.font = F(11)
+                cell.fill = P(AUTOFILL)
+                cell.alignment = AL("left", "center")
+            else:
+                norm = (master_input.normalize_version(raw) if label == "phiên bản"
+                        else master_input.normalize_issued(raw))
+                if norm and norm != raw:
+                    cell.value = norm
+            continue
         val = wanted.get(label)
         if not val:
             continue
-        cell = ws.cell(r, 2)
         if str(cell.value or "").strip():
             continue
         cell.value = val

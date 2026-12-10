@@ -32,6 +32,8 @@ COLS = {
     "evidence": "Bằng chứng",
     "note": "Ghi chú",
     "n": "Số sub-control",
+    "cis_id": "CIS ID",
+    "form": "Hình thức",
 }
 
 
@@ -182,6 +184,93 @@ def read(path: str | Path) -> dict:
     if not rows:
         warn.append(f"{path.name}: sheet Checklist không có dòng dữ liệu")
     return {"rows": rows, "warn": warn}
+
+
+def read_summary_host(path: str | Path) -> dict:
+    """Đọc metadata 1 máy từ sheet Summary của file Audit lẻ.
+
+    Trả {hostname, ip, mac, os, benchmark}; cột tìm theo header dòng 6
+    (fallback vị trí chuẩn B/C/D/E/F). Ô thiếu dữ liệu `[Cần điền …]` → "".
+    """
+    path = Path(path)
+    out = {"hostname": "", "ip": "", "mac": "", "os": "", "benchmark": ""}
+    if not path.is_file():
+        return out
+    wb = None
+    try:
+        wb = load_workbook(str(path), data_only=True, read_only=True)
+        if "Summary" not in wb.sheetnames:
+            return out
+        ws = wb["Summary"]
+        hdr_row = next(ws.iter_rows(min_row=6, max_row=6, values_only=True), ())
+        hdr = {}
+        for idx, name in enumerate(hdr_row):
+            if isinstance(name, str) and name.strip():
+                hdr.setdefault(name.strip(), idx)
+        colmap = {
+            "hostname": hdr.get("Hostname", 1),
+            "ip": hdr.get("IP", 2),
+            "mac": hdr.get("MAC", 3),
+            "os": hdr.get("Hệ điều hành & phiên bản", hdr.get("HĐH & phiên bản", 4)),
+            "benchmark": hdr.get("Tiêu chuẩn đánh giá", hdr.get("Tiêu chuẩn", 5)),
+        }
+        for row_vals in ws.iter_rows(min_row=8, values_only=True):
+            if not row_vals:
+                continue
+
+            def _cell(key, _rv=row_vals):
+                idx = colmap.get(key)
+                if idx is None or idx >= len(_rv):
+                    return ""
+                v = _rv[idx]
+                if v is None:
+                    return ""
+                s = str(v).strip()
+                if s.startswith("[Cần điền") or s in ("—", "-", "…"):
+                    return ""
+                return s
+
+            ip = _cell("ip")
+            hostname = _cell("hostname")
+            if not ip and not hostname:
+                continue
+            out = {"hostname": hostname, "ip": ip, "mac": _cell("mac"),
+                   "os": _cell("os"), "benchmark": _cell("benchmark")}
+            break
+    except Exception:
+        return out
+    finally:
+        if wb is not None:
+            wb.close()
+    return out
+
+
+def count_error_results_in_dir(root: str | Path) -> dict[str, int]:
+    """Đếm số dòng Kết quả = 'Lỗi thực thi' trong mọi *_Audit.xlsx đệ quy dưới `root`.
+
+    Trả {đường_dẫn_tương_đối_posix: số_dòng}. Bỏ qua file khoá `~$` và
+    `*_Audit_Review.xlsx`; file lỗi đọc → bỏ qua (không ném).
+    """
+    base = Path(root)
+    if not base.is_dir():
+        return {}
+    out: dict[str, int] = {}
+    for p in sorted(base.rglob("*_Audit.xlsx")):
+        if not is_audit_file(p):
+            continue
+        try:
+            data = read(p)
+        except Exception:
+            continue
+        n_err = sum(1 for r in data.get("rows") or []
+                    if (r.get("result") or "").strip() == "Lỗi thực thi")
+        if n_err:
+            try:
+                rel = p.relative_to(base).as_posix()
+            except ValueError:
+                rel = p.as_posix()
+            out[rel] = n_err
+    return out
 
 
 def apply_to_audits(host, rows: list[dict]) -> int:

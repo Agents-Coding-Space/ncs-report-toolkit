@@ -626,9 +626,9 @@ def load_master_meta(master: Path) -> dict:
     wb = load_workbook(str(master), data_only=True, read_only=True)
     out: dict[str, str] = {}
     try:
-        if "1. Thông tin khách hàng" not in wb.sheetnames:
+        if "2. Thông tin chung" not in wb.sheetnames:
             return {}
-        ws = wb["1. Thông tin khách hàng"]
+        ws = wb["2. Thông tin chung"]
         mapping = {
             "tên khách hàng": "Dự án / Khách hàng",
             "hệ thống thông tin": "Hệ thống thông tin",

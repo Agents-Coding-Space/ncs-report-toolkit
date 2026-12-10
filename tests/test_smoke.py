@@ -371,8 +371,8 @@ def main() -> int:
         if "Audit_Failed_Detail" in wb.sheetnames:
             fails.append("Master không tạo Audit_Failed_Detail khi config tắt (mặc định)")
         _check_cf_bgcolor(wb, "Master")
-        if "2. Danh mục tài sản" in wb.sheetnames:
-            wsa = wb["2. Danh mục tài sản"]
+        if "3. Danh mục tài sản" in wb.sheetnames:
+            wsa = wb["3. Danh mục tài sản"]
             for r in range(7, wsa.max_row + 1):
                 if str(wsa.cell(r, 2).value or "").strip().lower() == "test" and not wsa.cell(r, 3).value:
                     fails.append(f"Master/2. Danh mục tài sản còn dòng rác 'Test' không có IP ở dòng {r}")
@@ -393,8 +393,8 @@ def main() -> int:
             for r_a in range(7, wsa.max_row + 1):
                 if wsa.cell(r_a, 3).value and str(wsa.cell(r_a, 15).value or "").strip():
                     fails.append(f"Master/2. Danh mục tài sản dòng {r_a} cột Ghi chú phải trống mặc định")
-        if "1. Thông tin khách hàng" in wb.sheetnames:
-            ws1 = wb["1. Thông tin khách hàng"]
+        if "2. Thông tin chung" in wb.sheetnames:
+            ws1 = wb["2. Thông tin chung"]
             if not ws1.conditional_formatting:
                 fails.append("Master/1. Thông tin khách hàng thiếu CF tô đỏ nhạt ô trống")
             dvs_1 = {str(d.sqref): d for d in ws1.data_validations.dataValidation}
@@ -474,13 +474,15 @@ def main() -> int:
         if not any("Nessus" in t for t in texts):
             fails.append("DOCX phải tự điền công cụ rà quét 'Nessus' từ .nessus")
 
-        # 7.2 Bảng Thông tin tài liệu: ô 'Phiên bản' thiếu → phải highlight vàng
+        # 7.2 Bảng Thông tin tài liệu: Master mặc định được điền v1.0/MMYYYY nên ô
+        # 'Phiên bản' phải có giá trị chuẩn, không còn token [Cần điền] + highlight.
         info_tbls = [t for t in doc.tables if "Tên tài liệu" in (t.rows[0].cells[0].text or "")]
         if info_tbls:
             for row in info_tbls[0].rows:
                 if (row.cells[0].text or "").strip() == "Phiên bản":
-                    if not list(row.cells[1]._tc.iter(qn("w:highlight"))):
-                        fails.append("DOCX Bảng Thông tin tài liệu ô 'Phiên bản' thiếu highlight vàng")
+                    ver_txt = (row.cells[1].text or "").strip()
+                    if not re.fullmatch(r"v\d+\.\d+ / \d{2}/\d{4}", ver_txt):
+                        fails.append(f"DOCX Bảng Thông tin tài liệu ô 'Phiên bản' sai chuẩn v1.0 / MMYYYY: {ver_txt!r}")
 
         # 7.3 Mục 5.3 có hyperlink Appendix_X_Y trỏ đúng bookmarkStart tồn tại
         bookmarks = {el.get(qn("w:name")) for el in doc.element.body.iter(qn("w:bookmarkStart"))}
@@ -1509,7 +1511,7 @@ def main() -> int:
         # 13. Map Hạng mục / Hình thức / Phiên bản (.0) từ Master + mặc định không xuất PDF + đọc lại VA_Grouped
         from src import master_input as _mi_mod
         ver_wb_path = out / "Master_VerCheck.xlsx"
-        for raw_ver, exp_ver in ((1.0, "1.0"), (2.0, "2.0"), (1, "1.0"), ("1.0.1", "1.0.1"), ("v2.0", "v2.0")):
+        for raw_ver, exp_ver in ((1.0, "v1.0"), (2.0, "v2.0"), (1, "v1.0"), ("1.0.1", "1.0.1"), ("v2.0", "v2.0")):
             vwb = openpyxl.Workbook()
             vws = vwb.active
             vws.title = _mi_mod.INFO_SHEET
@@ -1523,7 +1525,7 @@ def main() -> int:
 
         custom_master = out / "Master_Custom.xlsx"
         wb_cm = openpyxl.load_workbook(str(MASTER))
-        ws_cm1 = wb_cm["1. Thông tin khách hàng"]
+        ws_cm1 = wb_cm["2. Thông tin chung"]
         for r in range(1, ws_cm1.max_row + 1):
             lbl = str(ws_cm1.cell(r, 1).value or "").strip().lower()
             if lbl == "hạng mục thực hiện":
@@ -1577,8 +1579,8 @@ def main() -> int:
                    for r in t0_2.rows if len(r.cells) >= 2}
         if t0_2_kv.get("Hạng mục") != "Đánh giá an toàn thông tin cụm máy chủ giao dịch nội bộ" \
                 or t0_2_kv.get("Hình thức đánh giá") != "Rà quét có xác thực và rà soát cấu hình CIS Level 1" \
-                or not t0_2_kv.get("Phiên bản", "").startswith("1.0 /"):
-            fails.append(f"DOCX không map đúng Hạng mục / Hình thức / Phiên bản (1.0) từ Master: {t0_2_kv}")
+                or not t0_2_kv.get("Phiên bản", "").startswith("v1.0 /"):
+            fails.append(f"DOCX không map đúng Hạng mục / Hình thức / Phiên bản (v1.0) từ Master: {t0_2_kv}")
 
         mc_idx = next((i for i, p in enumerate(doc2.paragraphs)
                        if not (p.style is not None and (p.style.name or "").lower().startswith("toc"))
@@ -1679,7 +1681,7 @@ def main() -> int:
         ws_hg.cell(2, desc_c).value = hand_desc
         ws_hg.cell(2, sol_c).value = hand_sol
         ws_hg.cell(2, imp_c).value = hand_imp
-        ws_h1 = wb_h["1. Thông tin khách hàng"]
+        ws_h1 = wb_h["2. Thông tin chung"]
         for r1 in range(1, ws_h1.max_row + 1):
             if str(ws_h1.cell(r1, 1).value or "").strip().lower() == "kết luận":
                 ws_h1.cell(r1, 2).value = hand_conclusion
@@ -1688,7 +1690,8 @@ def main() -> int:
         wb_h.close()
 
         # Đổi kết quả 1 file Audit và điểm/mức độ trong 1 file VA để kiểm chứng vẫn cập nhật kết quả số liệu
-        first_audit = next(d.rglob("*_Audit.xlsx"))
+        first_audit = next(p for p in sorted(d.rglob("*_Audit.xlsx"))
+                           if p.is_file() and not p.name.startswith("~$"))
         wb_au_edit = openpyxl.load_workbook(str(first_audit))
         ws_ck_edit = wb_au_edit["Checklist"]
         au_hdr_e = [str(ws_ck_edit.cell(6, c).value or "").strip() for c in range(1, ws_ck_edit.max_column + 1)]
@@ -1719,13 +1722,13 @@ def main() -> int:
             ws_hg2.cell(2, imp_c).value,
         )
         got_concl = next(
-            (wb_h2["1. Thông tin khách hàng"].cell(r1, 2).value
-             for r1 in range(1, wb_h2["1. Thông tin khách hàng"].max_row + 1)
-             if str(wb_h2["1. Thông tin khách hàng"].cell(r1, 1).value or "").strip().lower() == "kết luận"),
+            (wb_h2["2. Thông tin chung"].cell(r1, 2).value
+             for r1 in range(1, wb_h2["2. Thông tin chung"].max_row + 1)
+             if str(wb_h2["2. Thông tin chung"].cell(r1, 1).value or "").strip().lower() == "kết luận"),
             None,
         )
         n_cf_vg = len(list(ws_hg2.conditional_formatting))
-        n_cf_s1 = len(list(wb_h2["1. Thông tin khách hàng"].conditional_formatting))
+        n_cf_s1 = len(list(wb_h2["2. Thông tin chung"].conditional_formatting))
         pass_tot_after = sum(int(wb_h2["Audit"].cell(r_a, 7).value or 0)
                              for r_a in range(3, wb_h2["Audit"].max_row + 1))
         wb_h2.close()

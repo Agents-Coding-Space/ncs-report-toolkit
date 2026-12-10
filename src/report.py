@@ -23,7 +23,7 @@ from docx.shared import Pt, RGBColor
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-from . import cvss, theme
+from . import cvss, master_input, theme
 from .theme import (PRIO_FILL, PRIO_FONT, PRIO_LABEL, RESULT_RANK, RESULT_VI)
 
 # ---------------------------------------------------------------- helpers
@@ -673,8 +673,8 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
     system = (meta.get("system") or project or "").strip()
     period = (meta.get("period") or "").strip()
     staff = (meta.get("staff") or "").strip()
-    version = (meta.get("version") or "").strip()
-    issued = (meta.get("issued") or "").strip()
+    version = master_input.normalize_version(meta.get("version"))
+    issued = master_input.normalize_issued(meta.get("issued"))
     contract = (meta.get("contract") or "").strip()
     contract_no = (meta.get("contract_no") or "").strip()
     contract_date = (meta.get("contract_date") or "").strip()
@@ -797,11 +797,15 @@ def _fill_metadata(doc, meta, project, date, hosts, cvss_label="CVSS v3.1"):
 
 
 def _month_year(date: str) -> str:
-    """'04/12/2026' → 'tháng 12 năm 2026'."""
-    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", (date or "").strip())
-    if not m:
-        return date or ""
-    return f"tháng {int(m.group(2))} năm {m.group(3)}"
+    """'04/12/2026' hoặc '12/2026' → 'tháng 12 năm 2026'."""
+    s = (date or "").strip()
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", s)
+    if m:
+        return f"tháng {int(m.group(2))} năm {m.group(3)}"
+    m = re.fullmatch(r"(\d{1,2})/(\d{4})", s)
+    if m:
+        return f"tháng {int(m.group(1))} năm {m.group(2)}"
+    return s
 
 
 # ---------------------------------------------------------------- 2. phạm vi

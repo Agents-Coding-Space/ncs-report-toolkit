@@ -490,7 +490,7 @@ def warn_inputs(info: dict, hosts, rows) -> list[str]:
             "staff": "Nhân sự thực hiện", "start": "Ngày bắt đầu đánh giá"}
     miss = [lab for key, lab in need.items() if not info.get(key)]
     if miss:
-        out.append("Thiếu input bắt buộc trong Master «1. Thông tin khách hàng»: "
+        out.append("Thiếu input bắt buộc trong Master «2. Thông tin chung»: "
                    + ", ".join(miss) + " — vẫn chạy, các ô này để trống.")
     soft = [lab for key, lab in (("contract_no", "Số hợp đồng"),
                                  ("contract_date", "Ngày ký hợp đồng"),
@@ -505,10 +505,10 @@ def warn_inputs(info: dict, hosts, rows) -> list[str]:
     no_asset = [h.ip for h in hosts if not h.asset_id]
     if no_role or no_owner:
         out.append(f"{len(no_role)} host chưa có Vai trò, {len(no_owner)} host chưa có Owner "
-                   f"trong «2. Danh mục tài sản» — báo cáo dùng giá trị suy diễn.")
+                   f"trong «3. Danh mục tài sản» — báo cáo dùng giá trị suy diễn.")
     if no_asset:
         sample = ", ".join(no_asset[:3]) + ("…" if len(no_asset) > 3 else "")
-        out.append(f"{len(no_asset)} host chưa có dòng trong «2. Danh mục tài sản» ({sample}) — "
+        out.append(f"{len(no_asset)} host chưa có dòng trong «3. Danh mục tài sản» ({sample}) — "
                    f"cần bổ sung để có Asset_ID / Vai trò / Vùng mạng.")
     n_manual = sum(1 for r in rows if r.get("manual"))
     if n_manual:

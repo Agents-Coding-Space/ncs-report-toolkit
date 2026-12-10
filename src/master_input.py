@@ -1,8 +1,8 @@
 """Đọc dữ liệu khảo sát từ Master (nguồn chuẩn duy nhất).
 
-  · Sheet `1. Thông tin khách hàng`  → metadata báo cáo (khách hàng, hệ thống,
+  · Sheet `2. Thông tin chung`  → metadata báo cáo (khách hàng, hệ thống,
     thời gian, nhân sự, hợp đồng, người lập/soát xét/phê duyệt...).
-  · Sheet `2. Danh mục tài sản`      → danh sách tài sản (IP, hostname, vai trò,
+  · Sheet `3. Danh mục tài sản`      → danh sách tài sản (IP, hostname, vai trò,
     vùng mạng, owner, Asset_ID...) dùng để map sang host trong `.nessus`.
 
 Không bao giờ ghi vào 2 sheet này — chỉ đọc.
@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import date, datetime
 from pathlib import Path
 
 from openpyxl import load_workbook
 
-INFO_SHEET = "1. Thông tin khách hàng"
-ASSET_SHEET = "2. Danh mục tài sản"
+INFO_SHEET = "2. Thông tin chung"
+ASSET_SHEET = "3. Danh mục tài sản"
 
 INFO_LABEL_COL = 1
 INFO_VALUE_COL = 2
@@ -88,6 +89,42 @@ INFO_KEYS = {
 # khóa nào bắt buộc phải có để báo cáo không bị rỗng
 REQUIRED = ["customer", "system", "staff", "start"]
 
+# Tên sheet chuẩn hiện hành (Assets/Master.xlsx mới) và tên cũ — code đọc/ghi
+# phải nhận cả hai để Master cũ lẫn Master mới đều chạy được; khi ghi ra file
+# mới luôn chuẩn hoá về tên chuẩn hiện hành.
+INFO_SHEETS = ("2. Thông tin chung", "1. Thông tin khách hàng")
+ASSET_SHEETS = ("3. Danh mục tài sản", "2. Danh mục tài sản")
+
+
+def find_info_sheet(wb) -> str | None:
+    """Tên sheet thông tin khách hàng trong workbook (ưu tiên tên mới), hoặc None."""
+    for name in INFO_SHEETS:
+        if name in wb.sheetnames:
+            return name
+    return None
+
+
+def find_asset_sheet(wb) -> str | None:
+    """Tên sheet danh mục tài sản trong workbook (ưu tiên tên mới), hoặc None."""
+    for name in ASSET_SHEETS:
+        if name in wb.sheetnames:
+            return name
+    return None
+
+
+def canonicalize_master_sheets(wb):
+    """Đổi tên sheet khảo sát về tên chuẩn hiện hành (`INFO_SHEET`/`ASSET_SHEET`).
+
+    Chỉ đổi khi tên chuẩn chưa tồn tại — không đụng dữ liệu. Trả về workbook.
+    """
+    info = find_info_sheet(wb)
+    if info is not None and info != INFO_SHEET and INFO_SHEET not in wb.sheetnames:
+        wb[info].title = INFO_SHEET
+    asset = find_asset_sheet(wb)
+    if asset is not None and asset != ASSET_SHEET and ASSET_SHEET not in wb.sheetnames:
+        wb[asset].title = ASSET_SHEET
+    return wb
+
 
 def _clean(v) -> str:
     if v is None:
@@ -103,8 +140,60 @@ def _clean(v) -> str:
     return "" if s in ("—", "-", "…", "") else s
 
 
+def normalize_version(raw) -> str:
+    """Chuẩn hoá Phiên bản → dạng `vX.Y`.
+
+    Ô số (`1`/`1.0`/`2.0` trong Excel) → `v1.0`/`v2.0`; chuỗi bare-number
+    (`"1"`, `"1.0"`) cũng vậy. Giá trị người dùng đã nhập dạng `v1.1`/`v2.0`
+    giữ nguyên; chuỗi phức tạp hơn (vd `1.0.1`) hay ghi chú tự do giữ nguyên.
+    """
+    if raw is None or isinstance(raw, bool) or isinstance(raw, (datetime, date)):
+        return ""
+    if isinstance(raw, (int, float)):
+        fv = float(raw)
+        if fv.is_integer():
+            return f"v{int(fv)}.0"
+        s = ("%.10f" % fv).rstrip("0").rstrip(".")
+        return f"v{s}"
+    s = _clean(raw)
+    if not s:
+        return ""
+    m = re.fullmatch(r"[vV]?(\d+)(?:\.(\d+))?", s)
+    if m:
+        return f"v{m.group(1)}.{m.group(2) or '0'}"
+    return s
+
+
+def normalize_issued(raw) -> str:
+    """Chuẩn hoá Ngày phát hành → `MM/YYYY`.
+
+    Ô kiểu date/datetime trong Excel và chuỗi `DD/MM/YYYY`/`YYYY-MM-DD`
+    đều format về `MM/YYYY`; chuỗi đã đúng `MM/YYYY` giữ nguyên.
+    """
+    if raw is None or isinstance(raw, bool) or isinstance(raw, (int, float)):
+        return ""
+    if isinstance(raw, (datetime, date)):
+        return f"{raw.month:02d}/{raw.year}"
+    s = _clean(raw)
+    if not s:
+        return ""
+    m = re.fullmatch(r"(\d{1,2})/(\d{4})", s)
+    if m and 1 <= int(m.group(1)) <= 12:
+        return f"{int(m.group(1)):02d}/{m.group(2)}"
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", s)
+    if m and 1 <= int(m.group(2)) <= 12:
+        return f"{int(m.group(2)):02d}/{m.group(3)}"
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})(?:-\d{1,2})?(?:[ T].*)?", s)
+    if m and 1 <= int(m.group(2)) <= 12:
+        return f"{int(m.group(2)):02d}/{m.group(1)}"
+    m = re.fullmatch(r"(\d{1,2})-(\d{4})", s)
+    if m and 1 <= int(m.group(1)) <= 12:
+        return f"{int(m.group(1)):02d}/{m.group(2)}"
+    return s
+
+
 def read_info(master_path: str | Path) -> dict[str, str]:
-    """Đọc sheet `1. Thông tin khách hàng` → dict meta (khóa tiếng Anh)."""
+    """Đọc sheet thông tin khách hàng (`2. Thông tin chung` mới / `1. Thông tin khách hàng` cũ) → dict meta."""
     p = Path(master_path)
     if not p.exists():
         return {}
@@ -113,10 +202,11 @@ def read_info(master_path: str | Path) -> dict[str, str]:
         wb = load_workbook(str(p), data_only=True, read_only=True)
     except Exception:
         return {}
-    if INFO_SHEET not in wb.sheetnames:
+    info_name = find_info_sheet(wb)
+    if info_name is None:
         wb.close()
         return {}
-    ws = wb[INFO_SHEET]
+    ws = wb[info_name]
     for row in ws.iter_rows(min_row=INFO_FIRST, max_col=INFO_VALUE_COL, values_only=True):
         label = (str(row[0]).strip().lower() if row and row[0] else "")
         if not label:
@@ -131,11 +221,9 @@ def read_info(master_path: str | Path) -> dict[str, str]:
             if val in ("—", "-", "…"):
                 val = ""
         elif key == "version":
-            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                fv = float(raw)
-                val = f"{fv:.1f}" if fv.is_integer() else str(raw).strip()
-            else:
-                val = _clean(raw)
+            val = normalize_version(raw)
+        elif key == "issued":
+            val = normalize_issued(raw)
         else:
             val = _clean(raw)
         if val:
@@ -150,7 +238,7 @@ def _asset_header(value) -> str:
 
 
 def read_assets(master_path: str | Path) -> list[dict]:
-    """Đọc sheet `2. Danh mục tài sản` → list dòng tài sản (bỏ dòng VD / không có IP)."""
+    """Đọc sheet `3. Danh mục tài sản` → list dòng tài sản (bỏ dòng VD / không có IP)."""
     p = Path(master_path)
     if not p.exists():
         return []
@@ -158,11 +246,12 @@ def read_assets(master_path: str | Path) -> list[dict]:
         wb = load_workbook(str(p), data_only=True, read_only=True)
     except Exception:
         return []
-    if ASSET_SHEET not in wb.sheetnames:
+    asset_name = find_asset_sheet(wb)
+    if asset_name is None:
         wb.close()
         return []
     try:
-        ws = wb[ASSET_SHEET]
+        ws = wb[asset_name]
         with_headers = ws.iter_rows(min_row=ASSET_HDR_ROW, max_row=ASSET_HDR_ROW,
                                     values_only=True)
         positions = {}

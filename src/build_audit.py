@@ -76,6 +76,227 @@ RESULT_REV = {v: k for k, v in RESULT_VI.items()}
 SUM_W_IDX = {i: w for i, w in enumerate(SUM_W.values(), 1)}
 
 
+def build_merged(project: str, date: str, hosts_meta: list[dict], rows: list[dict],
+                 out_path: Path) -> dict:
+    """Dựng file Audit gộp từ các file lẻ đã chỉnh tay — giữ nguyên 100% nội dung cột.
+
+    `hosts_meta`: [{hostname, ip, mac, os, benchmark, os_family}] từ Summary từng file lẻ
+    (thiếu một số trường được bổ sung từ manifest ở tầng CLI).
+    `rows`: [{hostname, ip, code, group, title, risk, criteria, method, recommend,
+    reference, result, evidence, note, n, cis_id, form}] đọc nguyên vẹn từ sheet Checklist.
+    """
+    wb = Workbook()
+    ws_sum = wb.active
+    ws_sum.title = "Summary"
+    ws_ck = wb.create_sheet("Checklist")
+    ws_grp = wb.create_sheet("Tổng hợp nhóm")
+    ws_cov = wb.create_sheet("Đối soát mã")
+
+    last_row = _sheet_checklist_merged(ws_ck, project, date, hosts_meta, rows)
+    meta_hosts = [
+        _MergedHost(
+            hostname=h.get("hostname") or "",
+            ip=h.get("ip") or "",
+            mac=h.get("mac") or "",
+            os=h.get("os") or "",
+            benchmark_name=h.get("benchmark") or "",
+        )
+        for h in hosts_meta
+    ]
+    _sheet_summary(ws_sum, project, date, meta_hosts, {}, "", last_row, unified=True)
+    ngroups = len({(r.get("group") or "").strip() for r in rows if (r.get("group") or "").strip()})
+    _sheet_groups(ws_grp, project, date, last_row, {"cats": {i: 0 for i in range(ngroups)}},
+                  unified=True)
+    _sheet_coverage_merged(ws_cov, project, date, hosts_meta, rows)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.calculation.fullCalcOnLoad = True
+    wb.save(out_path)
+    return {"path": str(out_path), "hosts": len(hosts_meta),
+            "rows": max(0, last_row - CHECK_FIRST + 1), "unified": True}
+
+
+class _MergedHost:
+    __slots__ = ("hostname", "ip", "mac", "os", "benchmark_name")
+
+    def __init__(self, hostname="", ip="", mac="", os="", benchmark_name=""):
+        self.hostname = hostname
+        self.ip = ip
+        self.mac = mac
+        self.os = os
+        self.benchmark_name = benchmark_name
+
+    @property
+    def label(self) -> str:
+        return self.hostname or self.ip
+
+
+def _result_fill_font(result: str):
+    key = RESULT_REV.get((result or "").strip())
+    if key in RESULT_FILL:
+        fill_c, font_c = RESULT_FILL[key]
+        return P(fill_c), F(9, True, font_c)
+    return P("FFFFFFFF"), F(9, True, "FF000000")
+
+
+def _merged_cell_value(v):
+    if v is None or v == "":
+        return ""
+    return v
+
+
+def _sheet_checklist_merged(ws, project, date, hosts_meta, rows) -> int:
+    set_widths(ws, U_CHECK_W)
+    title_block(ws, "R", "CHI TIẾT KIỂM TRA CẤU HÌNH AN TOÀN (TỔNG HỢP)", project, date,
+                "Mỗi dòng = 1 mã kiểm tra của 1 máy chủ. Dùng AutoFilter trên dòng tiêu đề "
+                "để lọc theo Hostname/IP, Mã kiểm tra hoặc Kết quả. Dropdown ở cột G (mức độ), J (kết quả), Q (hình thức).")
+    header_row(ws, 6, U_CHECK_HDR, height=46)
+
+    widths = {i: U_CHECK_W[k] for i, k in enumerate(U_CHECK_W, 1)}
+    f9 = F(9)
+    al_left_top = AL("left", "top")
+    al_center = AL("center", "center")
+    fill_band = P("FFF7F9FC")
+
+    r = CHECK_FIRST
+    for stt, row in enumerate(rows, 1):
+        vals = [stt,
+                row.get("hostname") or "",
+                row.get("ip") or "",
+                row.get("code") or "",
+                row.get("group") or "—",
+                row.get("title") or "",
+                row.get("risk") or "—",
+                row.get("criteria") or "—",
+                row.get("method") or "—",
+                row.get("result") or "",
+                row.get("evidence") or "",
+                row.get("note") or "",
+                row.get("recommend") or "—",
+                row.get("reference") or "—",
+                row.get("n") if isinstance(row.get("n"), int) else 0,
+                row.get("cis_id") or "—",
+                row.get("form") or "Automated"]
+        for c, v in enumerate(vals, 1):
+            cell = ws.cell(r, c, clip(_merged_cell_value(v)))
+            cell.font = f9
+            cell.border = BORDER
+            cell.alignment = al_left_top if c in U_CHECK_TEXT_COLS else al_center
+            if r % 2 == 0:
+                cell.fill = fill_band
+        rc = ws.cell(r, U_RESULT_COL)
+        fill_c, font_c = _result_fill_font(str(row.get("result") or ""))
+        rc.fill = fill_c
+        rc.font = font_c
+        autoheight_all(ws, r, widths, len(U_CHECK_HDR), cap=ROW_CAP)
+        r += 1
+
+    last_row = max(r - 1, 6)
+    span = max(last_row + 100, 300)
+
+    hdr = ws.cell(6, U_GROUPIDX_COL, "GroupIdx")
+    hdr.font = F(9, True, WHITE)
+    hdr.fill = P("FF7F7F7F")
+    hdr.alignment = al_center
+    for row_no in range(CHECK_FIRST, span + 1):
+        grp = f"$E{row_no}"
+        f = (f'=IF(OR({grp}="",{grp}="—"),"",'
+             f'IF(COUNTIF($E${CHECK_FIRST}:{grp},{grp})=1,'
+             f'MAX($R${CHECK_FIRST - 1}:$R{row_no - 1})+1,""))')
+        cell = ws.cell(row_no, U_GROUPIDX_COL, f)
+        cell.font = f9
+        cell.alignment = al_center
+    ws.column_dimensions["R"].hidden = True
+
+    add_dropdown(ws, f"G{CHECK_FIRST}:G{span}", sev_levels(include_info=False), title="Mức độ rủi ro")
+    add_dropdown(ws, f"J{CHECK_FIRST}:J{span}", RESULTS, title="Kết quả")
+    add_dropdown(ws, f"Q{CHECK_FIRST}:Q{span}", ["Automated", "Manual"], title="Hình thức")
+
+    cf_level(ws, f"G{CHECK_FIRST}:G{span}", size=9)
+    res_rng = f"J{CHECK_FIRST}:J{span}"
+    for key in ("PASSED", "FAILED", "CAUTION", "ERROR", "WARNING", "N/A", "UNASSESSED"):
+        fill_c, font_c = RESULT_FILL[key]
+        ws.conditional_formatting.add(res_rng, CellIsRule(
+            operator="equal", formula=[f'"{RESULT_VI[key]}"'],
+            stopIfTrue=True, fill=P_CF(fill_c), font=F(9, True, font_c)))
+    ws.conditional_formatting.add(res_rng, FormulaRule(
+        formula=[f'AND($E{CHECK_FIRST}<>"",$E{CHECK_FIRST}<>"—",J{CHECK_FIRST}="")'],
+        stopIfTrue=True, fill=P_CF("FFFFEB9C")))
+
+    ws.protection.sheet = False
+    prot_unlock = Protection(locked=False)
+    for row_no in range(CHECK_FIRST, span + 1):
+        for col in (U_RISK_COL, U_RESULT_COL, U_FORM_COL):
+            ws.cell(row_no, col).protection = prot_unlock
+    page(ws, "Q", last_row, 6, "D7")
+    return last_row
+
+
+def _sheet_coverage_merged(ws, project, date, hosts_meta, rows) -> None:
+    hdrs = U_COVER_HDR
+    widths_map = {"A": 5, "B": 10, "C": 16, "D": 52, "E": 16, "F": 14, "G": 14, "H": 16, "I": 42}
+    widths_idx = {i: v for i, v in enumerate(widths_map.values(), 1)}
+    last_col = get_column_letter(len(hdrs))
+    set_widths(ws, widths_map)
+    title_block(ws, last_col, "ĐỐI SOÁT MÃ KIỂM TRA", project, date,
+                "Kiểm tra mọi mã trong checklist gốc có xuất hiện trong kết quả .nessus hay không.")
+    header_row(ws, 6, hdrs, height=36)
+
+    by_key: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        key = (row.get("os_family") or "", row.get("code") or "")
+        if not key[1]:
+            continue
+        acc = by_key.setdefault(key, {"title": row.get("title") or "", "rows": [],
+                                       "manual": str(row.get("form") or "").lower().startswith("manual")})
+        if not acc["title"] and row.get("title"):
+            acc["title"] = row["title"]
+        acc["rows"].append(row)
+
+    fam_hosts: dict[str, list[str]] = defaultdict(list)
+    for h in hosts_meta:
+        fam_hosts[h.get("os_family") or ""].append(h.get("ip") or "")
+
+    r = 7
+    stt = 0
+    for (fam, code), acc in by_key.items():
+        stt += 1
+        rs = acc["rows"]
+        n_sub = sum(int(x.get("n") or 0) for x in rs)
+        ips = {(x.get("ip") or "") for x in rs}
+        matched = len(ips - {""})
+        total_hosts = len(fam_hosts.get(fam) or [])
+        host_cov = f"{matched}/{total_hosts}" if total_hosts else f"{matched}/0"
+        worst_key = ""
+        worst_rank = -1
+        for x in rs:
+            k = RESULT_REV.get((x.get("result") or "").strip(), "")
+            if k and RESULT_RANK.get(k, 0) > worst_rank:
+                worst_rank = RESULT_RANK.get(k, 0)
+                worst_key = k
+        worst_vi = RESULT_VI.get(worst_key, worst_key) or "—"
+        has = n_sub > 0
+        manual = acc["manual"]
+        note = "" if has else ("Cần kiểm tra thủ công" if manual else "Control không có trong kết quả quét")
+        vals = [stt, fam, code, acc["title"], "Có" if has else "KHÔNG", host_cov,
+                n_sub, worst_vi, note]
+        for c, v in enumerate(vals, 1):
+            cell = ws.cell(r, c, v)
+            cell.font = F(10)
+            cell.border = BORDER
+            cell.alignment = AL("left" if c in (4, 9) else "center", "center")
+        zebra(ws, r, len(hdrs))
+        if not has and not manual:
+            ws.cell(r, 5).fill = P("FFFFC7CE")
+            ws.cell(r, 5).font = F(10, True, "FF9C0006")
+        elif not has and manual:
+            ws.cell(r, 5).fill = P(YELLOW)
+        autoheight_all(ws, r, widths_idx, len(hdrs), cap=ROW_CAP)
+        r += 1
+
+    page(ws, last_col, r - 1, 6, "A7", landscape=True)
+
+
 def build(ctx: dict, out_path: Path, *, unified: bool = False) -> dict:
     project = ctx["project"]
     date = ctx["date"]

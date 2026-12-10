@@ -66,8 +66,8 @@ Script đọc:
 
 | Sheet | Lấy gì |
 |---|---|
-| `1. Thông tin khách hàng` | Khách hàng, hệ thống, tiêu chuẩn/benchmark đã khai báo, phạm vi, nhân sự, công cụ |
-| `2. Danh mục tài sản` | Hostname, IP, Loại thiết bị, Hệ điều hành **& phiên bản**, Vai trò, Môi trường, Mức độ quan trọng, Vùng mạng/VLAN, Ảo hóa/Vật lý |
+| `2. Thông tin chung` | Khách hàng, hệ thống, tiêu chuẩn/benchmark đã khai báo, phạm vi, nhân sự, công cụ |
+| `3. Danh mục tài sản` | Hostname, IP, Loại thiết bị, Hệ điều hành **& phiên bản**, Vai trò, Môi trường, Mức độ quan trọng, Vùng mạng/VLAN, Ảo hóa/Vật lý |
 
 Đầu ra: danh sách tài sản đã gom nhóm + `targets` gợi ý (`suggested_sheet`), danh sách
 `info_missing` (ô trống ở sheet 1) và `asset_gaps` (cột trống ở từng dòng tài sản).
@@ -83,7 +83,7 @@ Script đọc:
 Quy tắc gom nhóm: **cùng họ HĐH + cùng phiên bản + cùng vai trò** ⇒ cùng 1 sheet.
 Khác vai trò DC/MS của Windows ⇒ **bắt buộc tách sheet** (CIS tách 2 bộ tiêu chí).
 
-> **GATE 1.** Nếu không có `Master.xlsx`, hoặc sheet `2. Danh mục tài sản` không có dòng
+> **GATE 1.** Nếu không có `Master.xlsx`, hoặc sheet `3. Danh mục tài sản` không có dòng
 > nào có IP (exit code 4) ⇒ **DỪNG**, yêu cầu người dùng cung cấp tối thiểu:
 > danh sách máy + IP/hostname + hệ điều hành kèm phiên bản + vai trò. Không tự suy ra
 > từ tên file, không tự thêm máy.
@@ -272,7 +272,7 @@ python scripts/build_checklist_xlsx.py `
   thiết lập trong ngoặc kép của tiêu đề (`Ensure 'Maximum password age' is set to …`
   ⇔ khoá `maximum password age`), nên `minimum password length` **không** khớp nhầm
   `relax minimum password length limits`. Không khớp gì thì để trống, **không suy diễn**.
-- `--master` tự lấy metadata từ sheet `1. Thông tin khách hàng` (không bắt buộc).
+- `--master` tự lấy metadata từ sheet `2. Thông tin chung` (không bắt buộc).
 
 File sinh ra tuân thủ tuyệt đối [`references/checklist_schema.md`](references/checklist_schema.md):
 

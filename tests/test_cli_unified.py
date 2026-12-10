@@ -45,12 +45,12 @@ def _out_of(p: subprocess.CompletedProcess) -> str:
 def _prepare_master(dst: Path) -> None:
     shutil.copy2(MASTER_TPL, dst)
     wb = load_workbook(dst)
-    ws1 = wb["1. Thông tin khách hàng"]
+    ws1 = wb["2. Thông tin chung"]
     ws1["B4"] = "Tập đoàn Alpha"
     ws1["B5"] = "Hệ thống Core Demo"
     ws1["B6"] = "HD-2026/ALPHA-01"
     ws1["B7"] = "Nguyễn Văn An"
-    ws2 = wb["2. Danh mục tài sản"]
+    ws2 = wb["3. Danh mục tài sản"]
     ws2["B7"] = "SRV-LNX01"
     ws2["C7"] = "10.0.0.1"
     ws2["K7"] = "DMZ"
@@ -468,7 +468,7 @@ def main() -> int:
         # 14. Luồng AI Sandbox khép kín (--masked) + unmask toàn diện .xlsx & .docx
         test_masked_pipeline_and_unmask_docx(san_mod, fails)
 
-        # 15. Lệnh ncs.py assets trích xuất sheet 2. Danh mục tài sản từ .nessus
+        # 15. Lệnh ncs.py assets trích xuất sheet 3. Danh mục tài sản từ .nessus
         test_assets_command(fails)
 
         # 16. Sửa Host A trực tiếp trong DEMO_Audit.xlsx + Benchmark hiệu năng 50 host (~5.000 dòng)
@@ -615,7 +615,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
         ms_in = s_root / "input" / "Master_SAFE.xlsx"
         _prepare_master(ms_in)
         wbm = load_workbook(ms_in)
-        ws2 = wbm["2. Danh mục tài sản"]
+        ws2 = wbm["3. Danh mục tài sản"]
         extra_assets = [
             (9, "10.0.0.101", "SRV-DB03", "LAN"),
             (10, "10.0.0.102", "SRV-APP04", "DMZ"),
@@ -640,7 +640,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
 
         def _check_asset_highlight(mpath: Path, tag: str) -> None:
             wb_chk = load_workbook(mpath)
-            ws_a = wb_chk["2. Danh mục tài sản"]
+            ws_a = wb_chk["3. Danh mục tài sản"]
             for r_chk in (7, 8):
                 for c_chk in range(1, 17):
                     rgb = str(ws_a.cell(r_chk, c_chk).fill.fgColor.rgb or "").upper()
@@ -663,7 +663,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
 
         # B. Điền tay Master + thêm sheet tùy biến + cột phụ VA_Grouped -> chạy report mặc định
         wb_ed = load_workbook(work_master)
-        ws1 = wb_ed["1. Thông tin khách hàng"]
+        ws1 = wb_ed["2. Thông tin chung"]
         for rr in range(4, ws1.max_row + 1):
             if str(ws1.cell(rr, 1).value or "").strip().lower() == "tên khách hàng":
                 ws1.cell(rr, 2, "Ngân hàng An Toàn Test")
@@ -757,7 +757,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
         wb_after = load_workbook(work_master, data_only=True)
         if "Ghi chú khách hàng" not in wb_after.sheetnames or wb_after["Ghi chú khách hàng"]["A1"].value != "Không được mất sheet này":
             fails.append("--update-master làm mất sheet custom 'Ghi chú khách hàng'")
-        ws1_a = wb_after["1. Thông tin khách hàng"]
+        ws1_a = wb_after["2. Thông tin chung"]
         cust_a = next((ws1_a.cell(rr, 2).value for rr in range(4, ws1_a.max_row + 1)
                        if str(ws1_a.cell(rr, 1).value or "").strip().lower() == "tên khách hàng"), None)
         if cust_a != "Ngân hàng An Toàn Test":
@@ -956,11 +956,11 @@ def test_assets_command(fails: list[str]) -> None:
         wb_out = load_workbook(out_xlsx)
         wb_tpl = load_workbook(MASTER_TPL)
         try:
-            if wb_out.sheetnames != ["2. Danh mục tài sản"]:
-                fails.append(f"assets_only.xlsx phải có đúng 1 sheet '2. Danh mục tài sản', có {wb_out.sheetnames}")
+            if wb_out.sheetnames != ["3. Danh mục tài sản"]:
+                fails.append(f"assets_only.xlsx phải có đúng 1 sheet '3. Danh mục tài sản', có {wb_out.sheetnames}")
                 return
-            ws_o = wb_out["2. Danh mục tài sản"]
-            ws_t = wb_tpl["2. Danh mục tài sản"]
+            ws_o = wb_out["3. Danh mục tài sản"]
+            ws_t = wb_tpl["3. Danh mục tài sản"]
             hdr_o = [ws_o.cell(5, c).value for c in range(1, 16)]
             hdr_t = [ws_t.cell(5, c).value for c in range(1, 16)]
             if hdr_o != hdr_t or ws_o.cell(5, 16).value != "Asset_ID":
@@ -999,8 +999,8 @@ def test_assets_command(fails: list[str]) -> None:
         base_ms = ws / "base_partial.xlsx"
         _prepare_master(base_ms)
         wb_b = load_workbook(base_ms)
-        wb_b["2. Danh mục tài sản"].cell(7, 6, "Web Proxy Core")
-        wb_b["2. Danh mục tài sản"].cell(7, 12, "Team Ops Alpha")
+        wb_b["3. Danh mục tài sản"].cell(7, 6, "Web Proxy Core")
+        wb_b["3. Danh mục tài sản"].cell(7, 12, "Team Ops Alpha")
         wb_b.save(base_ms)
         wb_b.close()
 

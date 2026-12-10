@@ -23,8 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _common as C  # noqa: E402
 
-INFO_SHEET = "1. Thông tin khách hàng"
-ASSET_SHEET = "2. Danh mục tài sản"
+INFO_SHEET = "2. Thông tin chung"
+ASSET_SHEET = "3. Danh mục tài sản"
 INFO_FIRST = 4
 ASSET_HDR_ROW = 5
 ASSET_FIRST = 7
@@ -247,7 +247,7 @@ def print_report(data: dict) -> None:
     C.say(f"File: {data['master']}")
     C.say(f"Sheet: {', '.join(data['sheets'])}")
 
-    C.hr("1. Thông tin khách hàng")
+    C.hr("2. Thông tin chung")
     labels = {
         "customer": "Khách hàng", "unit": "Đơn vị sử dụng", "system": "Hệ thống",
         "scope": "Hạng mục", "target": "Đối tượng", "vendor": "Đơn vị thực hiện",
@@ -257,7 +257,7 @@ def print_report(data: dict) -> None:
         "standard": "Tiêu chuẩn", "benchmark": "Benchmark áp dụng",
     }
     if not data["info"]:
-        C.warn("sheet '1. Thông tin khách hàng' trống hoặc không có nhãn khớp.")
+        C.warn("sheet '2. Thông tin chung' trống hoặc không có nhãn khớp.")
     for key, label in labels.items():
         val = data["info"].get(key, "")
         mark = "" if val else "   <-- THIẾU"
@@ -265,7 +265,7 @@ def print_report(data: dict) -> None:
 
     C.hr(f"2. Danh mục tài sản — {data['asset_count']} dòng có IP")
     if not data["asset_count"]:
-        C.warn("sheet '2. Danh mục tài sản' không có dòng nào có IP.")
+        C.warn("sheet '3. Danh mục tài sản' không có dòng nào có IP.")
         C.say("  → DỪNG: cần bổ sung danh sách máy (hostname, IP, OS, vai trò) trước khi đi tiếp.")
         return
 
