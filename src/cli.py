@@ -460,7 +460,9 @@ def cmd_parse(args, root: Path) -> int:
             continue
 
         pp.xlsx_dir.mkdir(parents=True, exist_ok=True)
-        outputs = pipeline.write_workbooks(ctx, pp.xlsx_dir, opts, only=parse_only)
+        outputs = pipeline.write_workbooks(
+            ctx, pp.xlsx_dir, opts, only=parse_only, unified_audit=True,
+        )
         manifest = pipeline.write_manifest(
             ctx, pp.work_dir, nessus_paths, outputs, opts,
             preserve_va_vi=(parse_only in ("audit", "master")),

@@ -9,7 +9,7 @@ Luồng chuẩn v2 dùng cổng CLI duy nhất `ncs.py` với 2 vùng tách bi�
 projects/<DuAn>/
   ├── input/                       # *.nessus, Checklist_<DuAn>.xlsx, Master.xlsx, project.json
   ├── work/                        # manifest.json, <DuAn>_Audit_Review.xlsx, va_groups_vi.json
-  │   └── xlsx/                    # <Hostname>-<IP>/*_{VA,Audit}.xlsx, <DuAn>_Master.xlsx (nguồn chuẩn)
+  │   └── xlsx/                    # <DuAn>_Audit.xlsx (gộp 1 sheet), <DuAn>_Master.xlsx, <Hostname>-<IP>/*_VA.xlsx
   ├── report/                      # <DuAn>_Report.docx (chỉ xuất .pdf khi truyền --pdf / --pdf-only)
   └── .secret_map.json             # Bảng ánh xạ 2 chiều (chặn tuyệt đối khỏi AI & Git)
 
@@ -76,7 +76,7 @@ python tests\test_cli_unified.py
 
 ```json
 {"project":"<DuAn>","nessus_paths":["..."],"checklist":"...","master":"...",
- "config":"...","hosts":[{"label":"","ip":"","os_family":"","va":"","audit":""}],
+ "config":"...","audit_workbook":"...","hosts":[{"label":"","ip":"","os_family":"","va":"","audit":""}],
  "va_groups_vi":false,"stages_done":["parse"]}
 ```
 

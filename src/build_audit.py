@@ -1,20 +1,15 @@
-"""Xuất file <Hostname>-<IP>_Audit.xlsx (1 file / máy).
+"""Xuất Audit Excel (file gộp `<DuAn>_Audit.xlsx` cho toàn bộ máy, hoặc từng máy `<Host>-<IP>_Audit.xlsx`).
 
-Sheet 1  Summary        — bảng ngang: STT | Hostname | IP | MAC | HĐH & phiên bản |
+Sheet 1  Summary        — bảng ngang 1 dòng / máy: STT | Hostname | IP | MAC | HĐH & phiên bản |
                           Tiêu chuẩn | Pass | Failed | N/A | Chưa đánh giá
-Sheet 2  Checklist      — 1 dòng / (máy, mã kiểm tra); cột J = dropdown kết quả,
-                          cột P = GroupIdx (ẩn) đánh số nhóm động
+Sheet 2  Checklist      — 1 dòng / (máy, mã kiểm tra); dropdown cột Kết quả,
+                          cột ẩn GroupIdx đánh số nhóm động
 Sheet 3  Tổng hợp nhóm  — INDEX/MATCH + COUNTIFS trên Checklist → tự nhận nhóm mới
-Sheet 4  Đối soát mã    — mã checklist ↔ mã trong .nessus (coverage)
+Sheet 4  Đối soát mã    — mã checklist ↔ mã trong .nessus (coverage theo Họ HĐH)
 
 Nguyên tắc: Summary và Tổng hợp nhóm dùng CÙNG một nguồn đếm là sheet Checklist
-(công thức Excel, không phải số tĩnh của Python) → người dùng thêm dòng/nhóm trong
-Checklist thì cả 2 sheet tự cập nhật.
-
-Quy tắc gộp sub-control:
-  Kết quả = mức XẤU NHẤT (ERROR > FAILED > WARNING > PASSED)
-  Bằng chứng = mọi actual_value, mỗi block có tiền tố [<check text>] khi >1 sub-control
-  Ghi chú = trống mặc định; chỉ ghi cảnh báo ngắn khi có lỗi thực thi (ERROR).
+(công thức Excel, không phải số tĩnh của Python) → người dùng thêm/sửa dòng trong
+Checklist thì cả 2 sheet tự cập nhật ngay.
 """
 from __future__ import annotations
 
@@ -41,12 +36,27 @@ CHECK_W = {"A": 5, "B": 13, "C": 26, "D": 44, "E": 11, "F": 40, "G": 40,
 # cột text dài → căn trên để 3 dòng đầu đọc được khi dòng bị giới hạn chiều cao
 CHECK_TEXT_COLS = {2, 3, 4, 6, 7, 9, 10, 11, 12}
 
+U_CHECK_HDR = ["STT", "Hostname", "IP", "Mã kiểm tra", "Nhóm", "Hạng mục kiểm tra",
+               "Mức độ rủi ro", "Tiêu chí đạt (khuyến nghị)", "Cách thức đánh giá",
+               "Kết quả", "Bằng chứng", "Ghi chú", "Khuyến nghị khắc phục",
+               "Tham chiếu", "Số sub-control", "CIS ID", "Hình thức"]
+U_CHECK_W = {"A": 5, "B": 22, "C": 15, "D": 13, "E": 26, "F": 44, "G": 11,
+             "H": 40, "I": 40, "J": 15, "K": 60, "L": 34, "M": 46, "N": 22,
+             "O": 9, "P": 18, "Q": 11}
+U_CHECK_TEXT_COLS = {2, 4, 5, 6, 8, 9, 11, 12, 13, 14}
+U_GROUPIDX_COL = 18        # cột R (ẩn, sau Hình thức)
+U_RESULT_COL = 10          # cột J
+U_RISK_COL = 7             # cột G
+U_FORM_COL = 17            # cột Q
+
 GROUP_HDR = ["STT", "Nhóm nội dung", "Số tiêu chí", "Pass", "Failed", "N/A",
              "Chưa đánh giá", "Tỉ lệ Pass"]
 GROUP_W = {"A": 5, "B": 56, "C": 12, "D": 10, "E": 10, "F": 10, "G": 14, "H": 12}
 
 COVER_HDR = ["STT", "Mã kiểm tra", "Hạng mục", "Có trong .nessus", "Số sub-control",
              "Kết quả gộp", "Ghi chú"]
+U_COVER_HDR = ["STT", "Họ HĐH", "Mã kiểm tra", "Hạng mục", "Có trong .nessus",
+               "Số máy khớp", "Số sub-control", "Kết quả gộp", "Ghi chú"]
 
 # Bảng ngang của sheet Summary (giống sheet Audit trong Master)
 SUM_HDR = ["STT", "Hostname", "IP", "MAC", "Hệ điều hành & phiên bản",
@@ -66,7 +76,7 @@ RESULT_REV = {v: k for k, v in RESULT_VI.items()}
 SUM_W_IDX = {i: w for i, w in enumerate(SUM_W.values(), 1)}
 
 
-def build(ctx: dict, out_path: Path) -> dict:
+def build(ctx: dict, out_path: Path, *, unified: bool = False) -> dict:
     project = ctx["project"]
     date = ctx["date"]
     hosts = ctx["hosts"]
@@ -82,27 +92,34 @@ def build(ctx: dict, out_path: Path) -> dict:
     ws_cov = wb.create_sheet("Đối soát mã")
 
     stats = _collect(hosts, checklist)
-    last_row = _sheet_checklist(ws_ck, project, date, hosts, checklist)
-    _sheet_summary(ws_sum, project, date, hosts, meta, note, last_row)
-    _sheet_groups(ws_grp, project, date, last_row, stats)
-    _sheet_coverage(ws_cov, project, date, hosts, checklist, stats)
+    last_row = _sheet_checklist(ws_ck, project, date, hosts, checklist, unified=unified)
+    _sheet_summary(ws_sum, project, date, hosts, meta, note, last_row, unified=unified)
+    _sheet_groups(ws_grp, project, date, last_row, stats, unified=unified)
+    _sheet_coverage(ws_cov, project, date, hosts, checklist, stats, unified=unified)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb.calculation.fullCalcOnLoad = True
     wb.save(out_path)
-    return {"path": str(out_path), "hosts": len(hosts), "stats": stats}
+    return {"path": str(out_path), "hosts": len(hosts), "stats": stats,
+            "rows": max(0, last_row - CHECK_FIRST + 1), "unified": unified}
 
 
 # ---------------------------------------------------------------- roll-up
-def rollup(host, crit, code_index) -> dict:
+def rollup(host, crit, code_index, aud_by_code: dict[str, list] | None = None) -> dict:
     """Gộp mọi sub-control của 1 (host, mã) → 1 dòng.
 
     Khớp theo `Mã kiểm tra` (TCVN/nội bộ) HOẶC bất kỳ CIS ID nào của tiêu chí
     (1 tiêu chí ↔ nhiều CIS ID). Không có kết quả → để trống, trừ khi tiêu chí
     là Manual → "Cần kiểm tra thủ công".
     """
-    wanted = {crit.code} | set(crit.cis_ids)
-    items = [a for a in host.audits if a.code in wanted]
+    if aud_by_code is not None:
+        items = []
+        for code_key in (crit.code, *crit.cis_ids):
+            if code_key in aud_by_code:
+                items.extend(aud_by_code[code_key])
+    else:
+        wanted = {crit.code} | set(crit.cis_ids)
+        items = [a for a in host.audits if a.code in wanted]
     if not items:
         manual = crit.is_manual
         return {"result": "", "evidence": "", "note": "", "n": 0,
@@ -146,7 +163,7 @@ def _collect(hosts, checklist) -> dict:
 
 
 # ---------------------------------------------------------------- sheet 1
-def _sheet_summary(ws, project, date, hosts, meta, note, last_row):
+def _sheet_summary(ws, project, date, hosts, meta, note, last_row, *, unified: bool = False):
     """Bảng ngang 1 dòng / máy — số liệu là COUNTIFS trên sheet Checklist."""
     set_widths(ws, SUM_W)
     title_block(ws, "J", "BÁO CÁO KIỂM TRA CẤU HÌNH AN TOÀN (AUDIT)",
@@ -195,19 +212,35 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row):
                 ws.cell(r, c).fill = P(YELLOW)
         if auto_bench:
             ws.cell(r, 6).fill = P(AUTOFILL)
-        # 1 file = 1 máy → không cần lọc theo IP, đếm trực tiếp trên Checklist
-        grp = f"Checklist!$C${CHECK_FIRST}:$C${n}"
-        res = f"Checklist!$H${CHECK_FIRST}:$H${n}"
-        formulas = [
-            f'=COUNTIFS({grp},"<>",{res},"Đạt")',
-            f'=COUNTIFS({grp},"<>",{res},"Không đạt")'
-            f'+COUNTIFS({grp},"<>",{res},"Lỗi thực thi")',
-            f'=COUNTIFS({grp},"<>",{res},"Không áp dụng")',
-            f'=COUNTIFS({grp},"<>",{res},"Cần kiểm tra thủ công")'
-            f'+COUNTIFS({grp},"<>",{res},"Cảnh báo")'
-            f'+COUNTIFS({grp},"<>",{res},"Chưa đánh giá")'
-            f'+COUNTIFS({grp},"<>",{res},"")',
-        ]
+        if unified:
+            ip_col = f"Checklist!$C${CHECK_FIRST}:$C${n}"
+            code_col = f"Checklist!$D${CHECK_FIRST}:$D${n}"
+            res = f"Checklist!$J${CHECK_FIRST}:$J${n}"
+            ip_ref = f"$C{r}"
+            formulas = [
+                f'=COUNTIFS({ip_col},{ip_ref},{res},"Đạt")',
+                f'=COUNTIFS({ip_col},{ip_ref},{res},"Không đạt")'
+                f'+COUNTIFS({ip_col},{ip_ref},{res},"Lỗi thực thi")',
+                f'=COUNTIFS({ip_col},{ip_ref},{res},"Không áp dụng")',
+                f'=COUNTIFS({ip_col},{ip_ref},{res},"Cần kiểm tra thủ công")'
+                f'+COUNTIFS({ip_col},{ip_ref},{res},"Cảnh báo")'
+                f'+COUNTIFS({ip_col},{ip_ref},{res},"Chưa đánh giá")'
+                f'+COUNTIFS({ip_col},{ip_ref},{code_col},"<>",{res},"")',
+            ]
+        else:
+            # 1 file = 1 máy → không cần lọc theo IP, đếm trực tiếp trên Checklist
+            grp = f"Checklist!$C${CHECK_FIRST}:$C${n}"
+            res = f"Checklist!$H${CHECK_FIRST}:$H${n}"
+            formulas = [
+                f'=COUNTIFS({grp},"<>",{res},"Đạt")',
+                f'=COUNTIFS({grp},"<>",{res},"Không đạt")'
+                f'+COUNTIFS({grp},"<>",{res},"Lỗi thực thi")',
+                f'=COUNTIFS({grp},"<>",{res},"Không áp dụng")',
+                f'=COUNTIFS({grp},"<>",{res},"Cần kiểm tra thủ công")'
+                f'+COUNTIFS({grp},"<>",{res},"Cảnh báo")'
+                f'+COUNTIFS({grp},"<>",{res},"Chưa đánh giá")'
+                f'+COUNTIFS({grp},"<>",{res},"")',
+            ]
         fills = ("FFC6EFCE", "FFFFC7CE", "FFF2F2F2", YELLOW)
         for j, f in enumerate(formulas):
             cell = ws.cell(r, 7 + j, f)
@@ -255,97 +288,138 @@ def _mac_cell(mac: str, keep: int = 3) -> str:
 
 
 # ---------------------------------------------------------------- sheet 2
-def _sheet_checklist(ws, project, date, hosts, checklist) -> int:
-    set_widths(ws, CHECK_W)
-    title_block(ws, "P", "CHI TIẾT KIỂM TRA CẤU HÌNH AN TOÀN", project, date,
-                "Mỗi dòng = 1 mã kiểm tra của máy này. Cột Kết quả/Bằng chứng/Ghi chú "
-                "được điền tự động từ kết quả .nessus; nhiều sub-control được gộp theo mức "
-                "xấu nhất. Dropdown ở cột E (mức độ), H (kết quả), O (hình thức).")
-    header_row(ws, 6, CHECK_HDR, height=46)
+def _sheet_checklist(ws, project, date, hosts, checklist, *, unified: bool = False) -> int:
+    col_w = U_CHECK_W if unified else CHECK_W
+    col_hdr = U_CHECK_HDR if unified else CHECK_HDR
+    text_cols = U_CHECK_TEXT_COLS if unified else CHECK_TEXT_COLS
+    grp_col = U_GROUPIDX_COL if unified else GROUPIDX_COL
+    res_col = U_RESULT_COL if unified else RESULT_COL
+    risk_col = U_RISK_COL if unified else RISK_COL
+    form_col = U_FORM_COL if unified else FORM_COL
+    last_col_letter = get_column_letter(grp_col)
+    grp_letter = "E" if unified else "C"
+    risk_letter = get_column_letter(risk_col)
+    res_letter = get_column_letter(res_col)
+    form_letter = get_column_letter(form_col)
 
-    widths = {i: CHECK_W[k] for i, k in enumerate(CHECK_W, 1)}
+    set_widths(ws, col_w)
+    if unified:
+        title_block(ws, last_col_letter, "CHI TIẾT KIỂM TRA CẤU HÌNH AN TOÀN (TỔNG HỢP)", project, date,
+                    "Mỗi dòng = 1 mã kiểm tra của 1 máy chủ. Dùng AutoFilter trên dòng tiêu đề "
+                    "để lọc theo Hostname/IP, Mã kiểm tra hoặc Kết quả. Dropdown ở cột G (mức độ), J (kết quả), Q (hình thức).")
+    else:
+        title_block(ws, last_col_letter, "CHI TIẾT KIỂM TRA CẤU HÌNH AN TOÀN", project, date,
+                    "Mỗi dòng = 1 mã kiểm tra của máy này. Cột Kết quả/Bằng chứng/Ghi chú "
+                    "được điền tự động từ kết quả .nessus; nhiều sub-control được gộp theo mức "
+                    "xấu nhất. Dropdown ở cột E (mức độ), H (kết quả), O (hình thức).")
+    header_row(ws, 6, col_hdr, height=46)
+
+    widths = {i: col_w[k] for i, k in enumerate(col_w, 1)}
+    n_cols = len(col_hdr)
+    # Pre-allocate style dùng chung để tối ưu 5.000+ dòng
+    f9 = F(9)
+    f9_manual_warn = F(9, True, "FF9C0006")
+    al_left_top = AL("left", "top")
+    al_center = AL("center", "center")
+    fill_band = P("FFF7F9FC")
+    fill_yellow = P(YELLOW)
+    res_fills = {k: P(v[0]) for k, v in RESULT_FILL.items()}
+    res_fonts = {k: F(9, True, v[1]) for k, v in RESULT_FILL.items()}
+    fill_default_res = P("FFFFFFFF")
+    font_default_res = F(9, True, "FF000000")
+    prot_unlock = Protection(locked=False)
+
     r = CHECK_FIRST
     stt = 0
     for h in hosts:
         idx = checklist.index(h.os_family)
         if not idx:
             continue
+        aud_by_code: dict[str, list] = defaultdict(list)
+        for a in h.audits:
+            aud_by_code[a.code].append(a)
         for crit in checklist.criteria(h.os_family):
             stt += 1
-            ro = rollup(h, crit, idx)
+            ro = rollup(h, crit, idx, aud_by_code=aud_by_code)
             shown = RESULT_VI.get(ro["result"], ro["result"]) or ro.get("display", "")
-            vals = [stt, crit.code, crit.group or "—", crit.title,
-                    crit.risk or "—", crit.criteria or "—", crit.method or "—",
-                    shown,
-                    clip(ro["evidence"]) if ro["evidence"] else "",
-                    ro["note"], crit.recommend or "—",
-                    crit.cis or crit.tcvn or "—",
-                    ro["n"], "; ".join(crit.cis_ids) or "—",
-                    "Manual" if crit.is_manual else "Automated"]
+            ev_txt = clip(ro["evidence"]) if ro["evidence"] else ""
+            cis_txt = "; ".join(crit.cis_ids) or "—"
+            form_txt = "Manual" if crit.is_manual else "Automated"
+            if unified:
+                vals = [stt, h.label, h.ip, crit.code, crit.group or "—", crit.title,
+                        crit.risk or "—", crit.criteria or "—", crit.method or "—",
+                        shown, ev_txt, ro["note"], crit.recommend or "—",
+                        crit.cis or crit.tcvn or "—", ro["n"], cis_txt, form_txt]
+            else:
+                vals = [stt, crit.code, crit.group or "—", crit.title,
+                        crit.risk or "—", crit.criteria or "—", crit.method or "—",
+                        shown, ev_txt, ro["note"], crit.recommend or "—",
+                        crit.cis or crit.tcvn or "—", ro["n"], cis_txt, form_txt]
+            is_even = (r % 2 == 0)
             for c, v in enumerate(vals, 1):
                 cell = ws.cell(r, c, clip(v))
-                cell.font = F(9)
+                cell.font = f9
                 cell.border = BORDER
-                cell.alignment = (AL("left", "top") if c in CHECK_TEXT_COLS
-                                  else AL("center", "center"))
-            zebra(ws, r, len(CHECK_HDR))
-            fill, font = RESULT_FILL.get(ro["result"], ("FFFFFFFF", "FF000000"))
-            rc = ws.cell(r, RESULT_COL)
-            rc.fill = P(fill)
-            rc.font = F(9, True, font)
+                cell.alignment = al_left_top if c in text_cols else al_center
+                if is_even:
+                    cell.fill = fill_band
+            rc = ws.cell(r, res_col)
             if ro.get("manual") and not ro["result"]:
-                rc.fill = P(YELLOW)
-                rc.font = F(9, True, "FF9C0006")
-            autoheight_all(ws, r, widths, len(CHECK_HDR), cap=ROW_CAP)
+                rc.fill = fill_yellow
+                rc.font = f9_manual_warn
+            else:
+                rc.fill = res_fills.get(ro["result"], fill_default_res)
+                rc.font = res_fonts.get(ro["result"], font_default_res)
+            autoheight_all(ws, r, widths, n_cols, cap=ROW_CAP)
             r += 1
 
     last_row = max(r - 1, 6)
     span = max(last_row + 100, 300)
 
-    # cột P — GroupIdx: đánh số nhóm theo lần xuất hiện đầu tiên (ẩn)
-    hdr = ws.cell(6, GROUPIDX_COL, "GroupIdx")
+    # cột GroupIdx (ẩn): đánh số nhóm theo lần xuất hiện đầu tiên
+    hdr = ws.cell(6, grp_col, "GroupIdx")
     hdr.font = F(9, True, WHITE)
     hdr.fill = P("FF7F7F7F")
-    hdr.alignment = AL("center", "center")
+    hdr.alignment = al_center
     for row in range(CHECK_FIRST, span + 1):
-        grp = f"$C{row}"
+        grp = f"${grp_letter}{row}"
         f = (f'=IF(OR({grp}="",{grp}="—"),"",'
-             f'IF(COUNTIF($C${CHECK_FIRST}:{grp},{grp})=1,'
-             f'MAX($P${CHECK_FIRST - 1}:$P{row - 1})+1,""))')
-        cell = ws.cell(row, GROUPIDX_COL, f)
-        cell.font = F(9)
-        cell.alignment = AL("center", "center")
-    ws.column_dimensions[get_column_letter(GROUPIDX_COL)].hidden = True
+             f'IF(COUNTIF(${grp_letter}${CHECK_FIRST}:{grp},{grp})=1,'
+             f'MAX(${last_col_letter}${CHECK_FIRST - 1}:${last_col_letter}{row - 1})+1,""))')
+        cell = ws.cell(row, grp_col, f)
+        cell.font = f9
+        cell.alignment = al_center
+    ws.column_dimensions[last_col_letter].hidden = True
 
-    # 3 dropdown: Mức độ rủi ro (E), Kết quả (H), Hình thức (O)
-    add_dropdown(ws, f"E{CHECK_FIRST}:E{span}", sev_levels(include_info=False),
-                 title="Mức độ rủi ro")
-    add_dropdown(ws, f"H{CHECK_FIRST}:H{span}", RESULTS, title="Kết quả")
-    add_dropdown(ws, f"O{CHECK_FIRST}:O{span}", ["Automated", "Manual"],
-                 title="Hình thức")
+    # Đúng 1 dropdown theo dải cho mỗi cột: Mức độ rủi ro, Kết quả, Hình thức
+    add_dropdown(ws, f"{risk_letter}{CHECK_FIRST}:{risk_letter}{span}",
+                 sev_levels(include_info=False), title="Mức độ rủi ro")
+    add_dropdown(ws, f"{res_letter}{CHECK_FIRST}:{res_letter}{span}", RESULTS, title="Kết quả")
+    add_dropdown(ws, f"{form_letter}{CHECK_FIRST}:{form_letter}{span}",
+                 ["Automated", "Manual"], title="Hình thức")
 
-    # Conditional Formatting: cột E (mức độ rủi ro) và cột H (kết quả) tự đổi màu theo dropdown
-    cf_level(ws, f"E{CHECK_FIRST}:E{span}", size=9)
-    res_rng = f"H{CHECK_FIRST}:H{span}"
+    # Conditional Formatting theo dải chung (không tạo rule theo từng dòng)
+    cf_level(ws, f"{risk_letter}{CHECK_FIRST}:{risk_letter}{span}", size=9)
+    res_rng = f"{res_letter}{CHECK_FIRST}:{res_letter}{span}"
     for key in ("PASSED", "FAILED", "CAUTION", "ERROR", "WARNING", "N/A", "UNASSESSED"):
         fill_c, font_c = RESULT_FILL[key]
         ws.conditional_formatting.add(res_rng, CellIsRule(
             operator="equal", formula=[f'"{RESULT_VI[key]}"'],
             stopIfTrue=True, fill=P_CF(fill_c), font=F(9, True, font_c)))
     ws.conditional_formatting.add(res_rng, FormulaRule(
-        formula=[f'AND($C{CHECK_FIRST}<>"",H{CHECK_FIRST}="")'],
+        formula=[f'AND(${grp_letter}{CHECK_FIRST}<>"",{res_letter}{CHECK_FIRST}="")'],
         stopIfTrue=True, fill=P_CF("FFFFEB9C")))
 
     ws.protection.sheet = False
     for row in range(CHECK_FIRST, span + 1):
-        for col in (RISK_COL, RESULT_COL, FORM_COL):
-            ws.cell(row, col).protection = Protection(locked=False)
-    page(ws, "P", last_row, 6, "C7")
+        for col in (risk_col, res_col, form_col):
+            ws.cell(row, col).protection = prot_unlock
+    page(ws, get_column_letter(n_cols), last_row, 6, "D7" if unified else "C7")
     return last_row
 
 
 # ---------------------------------------------------------------- sheet 3
-def _sheet_groups(ws, project, date, last_row, stats):
+def _sheet_groups(ws, project, date, last_row, stats, *, unified: bool = False):
     """Toàn bộ số liệu là công thức trên Checklist → tự nhận nhóm mới."""
     set_widths(ws, GROUP_W)
     title_block(ws, "H", "THỐNG KÊ KẾT QUẢ THEO NHÓM NỘI DUNG", project, date,
@@ -357,9 +431,12 @@ def _sheet_groups(ws, project, date, last_row, stats):
     n_rows = max(50, len(stats.get("cats") or {}) + 5)
     first = 8
     last = first + n_rows - 1
-    e = f"Checklist!$C${CHECK_FIRST}:$C${span}"
-    j = f"Checklist!$H${CHECK_FIRST}:$H${span}"
-    p = f"Checklist!$P${CHECK_FIRST}:$P${span}"
+    grp_col = "E" if unified else "C"
+    res_col = "J" if unified else "H"
+    gidx_col = "R" if unified else "P"
+    e = f"Checklist!${grp_col}${CHECK_FIRST}:${grp_col}${span}"
+    j = f"Checklist!${res_col}${CHECK_FIRST}:${res_col}${span}"
+    p = f"Checklist!${gidx_col}${CHECK_FIRST}:${gidx_col}${span}"
 
     # Dòng 7: Tổng cộng cố định ở đầu bảng (để thêm tới 50 nhóm không bao giờ đụng)
     ws.cell(7, 2, "Tổng cộng").font = F(10, True)
@@ -415,11 +492,19 @@ def _sheet_groups(ws, project, date, last_row, stats):
 
 
 # ---------------------------------------------------------------- sheet 4
-def _sheet_coverage(ws, project, date, hosts, checklist, stats):
-    set_widths(ws, {"A": 5, "B": 16, "C": 56, "D": 16, "E": 14, "F": 16, "G": 46})
-    title_block(ws, "G", "ĐỐI SOÁT MÃ KIỂM TRA", project, date,
+def _sheet_coverage(ws, project, date, hosts, checklist, stats, *, unified: bool = False):
+    hdrs = U_COVER_HDR if unified else COVER_HDR
+    widths_map = (
+        {"A": 5, "B": 10, "C": 16, "D": 52, "E": 16, "F": 14, "G": 14, "H": 16, "I": 42}
+        if unified
+        else {"A": 5, "B": 16, "C": 56, "D": 16, "E": 14, "F": 16, "G": 46}
+    )
+    widths_idx = {i: v for i, v in enumerate(widths_map.values(), 1)}
+    last_col = get_column_letter(len(hdrs))
+    set_widths(ws, widths_map)
+    title_block(ws, last_col, "ĐỐI SOÁT MÃ KIỂM TRA", project, date,
                 "Kiểm tra mọi mã trong checklist gốc có xuất hiện trong kết quả .nessus hay không.")
-    header_row(ws, 6, COVER_HDR, height=36)
+    header_row(ws, 6, hdrs, height=36)
 
     r = 7
     stt = 0
@@ -432,13 +517,19 @@ def _sheet_coverage(ws, project, date, hosts, checklist, stats):
         if not crits:
             continue
         fam_hosts = [h for h in hosts if h.os_family == fam]
+        fam_auds = []
+        for h in fam_hosts:
+            amap: dict[str, list] = defaultdict(list)
+            for a in h.audits:
+                amap[a.code].append(a)
+            fam_auds.append((h, amap))
         for crit in crits:
             stt += 1
-            wanted = {crit.code} | set(crit.cis_ids)
-            n_items = sum(len([a for a in h.audits if a.code in wanted]) for h in fam_hosts)
+            ros = [rollup(h, crit, None, aud_by_code=amap) for h, amap in fam_auds]
+            n_items = sum(x["n"] for x in ros)
+            matched_hosts = sum(1 for x in ros if x["n"] > 0)
             worst = "—"
             if fam_hosts:
-                ros = [rollup(h, crit, None) for h in fam_hosts]
                 worst = max((x["result"] for x in ros), key=lambda s: RESULT_RANK.get(s, 0))
             manual = crit.is_manual
             if n_items:
@@ -447,21 +538,29 @@ def _sheet_coverage(ws, project, date, hosts, checklist, stats):
                 note = "Cần kiểm tra thủ công"
             else:
                 note = "Control không có trong kết quả quét"
-            vals = [stt, crit.code, crit.title, "Có" if n_items else "KHÔNG",
-                    n_items, RESULT_VI.get(worst, worst), note]
+            if unified:
+                host_cov = f"{matched_hosts}/{len(fam_hosts)}" if fam_hosts else "0/0"
+                vals = [stt, fam, crit.code, crit.title, "Có" if n_items else "KHÔNG",
+                        host_cov, n_items, RESULT_VI.get(worst, worst), note]
+                left_cols = (4, 9)
+                mark_col = 5
+            else:
+                vals = [stt, crit.code, crit.title, "Có" if n_items else "KHÔNG",
+                        n_items, RESULT_VI.get(worst, worst), note]
+                left_cols = (3, 7)
+                mark_col = 4
             for c, v in enumerate(vals, 1):
                 cell = ws.cell(r, c, v)
                 cell.font = F(10)
                 cell.border = BORDER
-                cell.alignment = AL("left" if c in (3, 7) else "center", "center")
-            zebra(ws, r, len(COVER_HDR))
+                cell.alignment = AL("left" if c in left_cols else "center", "center")
+            zebra(ws, r, len(hdrs))
             if not n_items and not manual:
-                ws.cell(r, 4).fill = P("FFFFC7CE")
-                ws.cell(r, 4).font = F(10, True, "FF9C0006")
+                ws.cell(r, mark_col).fill = P("FFFFC7CE")
+                ws.cell(r, mark_col).font = F(10, True, "FF9C0006")
             elif not n_items and manual:
-                ws.cell(r, 4).fill = P(YELLOW)
-            autoheight_all(ws, r, {1: 5, 2: 16, 3: 56, 4: 16, 5: 14, 6: 16, 7: 46},
-                           len(COVER_HDR), cap=ROW_CAP)
+                ws.cell(r, mark_col).fill = P(YELLOW)
+            autoheight_all(ws, r, widths_idx, len(hdrs), cap=ROW_CAP)
             r += 1
 
-    page(ws, "G", r - 1, 6, "A7", landscape=False)
+    page(ws, last_col, r - 1, 6, "A7", landscape=unified)

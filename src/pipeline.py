@@ -325,11 +325,14 @@ def write_manifest(ctx: dict, out_dir: Path, nessus_paths: list[Path],
             "audit": rel_path(rec.get("audit", "")),
         })
     va_vi = bool(read_manifest(out_dir).get("va_groups_vi", False)) if preserve_va_vi else False
+    extra: dict = {}
+    if outputs.get("audit_workbook"):
+        extra["audit_workbook"] = rel_path(outputs["audit_workbook"])
     return update_manifest(
         out_dir, stages=["parse"], project=ctx.get("project") or out_dir.name,
         nessus_paths=[rel_path(p) for p in nessus_paths],
         checklist=rel_path(opts.checklist), master=rel_path(opts.master),
-        config=rel_path(opts.config_path), hosts=hosts, va_groups_vi=va_vi)
+        config=rel_path(opts.config_path), hosts=hosts, va_groups_vi=va_vi, **extra)
 
 
 def next_output_dir(base: Path, name: str) -> Path:
@@ -709,8 +712,9 @@ def print_qa(ctx: dict, opts: Options) -> int:
 
 
 # ---------------------------------------------------------------- xuất file
-def write_workbooks(ctx: dict, out_dir: Path, opts: Options, *, only: str | None = None) -> dict:
-    """Ghi VA/Audit theo TỪNG MÁY + Master tổng hợp ở gốc thư mục.
+def write_workbooks(ctx: dict, out_dir: Path, opts: Options, *,
+                    only: str | None = None, unified_audit: bool = False) -> dict:
+    """Ghi VA theo từng máy + Audit (1 file gộp nếu `unified_audit=True`, hoặc lẻ từng máy) + Master.
 
     `only` hỗ trợ: `None` (full), `"va"`, `"audit"`, `"master"`.
     """
@@ -726,8 +730,23 @@ def write_workbooks(ctx: dict, out_dir: Path, opts: Options, *, only: str | None
     do_audit = only in (None, "audit")
     do_master = only in (None, "master")
 
-    if do_va or do_audit:
-        tag = "VA" if (do_va and not do_audit) else ("Audit" if (do_audit and not do_va) else "VA + Audit")
+    unified_au_target = out_dir / f"{project}_Audit.xlsx"
+    unified_au_path = ""
+    if unified_audit:
+        if do_audit:
+            print(f"[1/3] Xuất Audit gộp 1 file ({len(hosts)} máy) …")
+            au_res = build_audit.build(ctx, unified_au_target, unified=True)
+            unified_au_path = str(au_res["path"])
+            outputs["audit_workbook"] = unified_au_path
+            print(f"      {unified_au_target.name}: {au_res['rows']} dòng ({len(hosts)} máy)")
+        elif unified_au_target.is_file():
+            unified_au_path = str(unified_au_target)
+            outputs["audit_workbook"] = unified_au_path
+
+    if do_va or (do_audit and not unified_audit):
+        tag = "VA" if (do_va or unified_audit) and not (do_audit and not unified_audit) else (
+            "Audit" if (do_audit and not do_va and not unified_audit) else "VA + Audit"
+        )
         print(f"[1/3] Xuất {tag} theo từng máy ({len(hosts)}) …")
     for h in hosts:
         h_rows = [r for r in rows if r.get("host") is h]
@@ -735,16 +754,19 @@ def write_workbooks(ctx: dict, out_dir: Path, opts: Options, *, only: str | None
         sub = ctx.copy()
         sub.update({"hosts": [h], "rows": h_rows, "groups": h_groups})
         folder = out_dir / naming.host_dir(h)
-        if do_va or do_audit:
+        if do_va or (do_audit and not unified_audit):
             folder.mkdir(parents=True, exist_ok=True)
         va_target = folder / naming.host_file(h, "VA.xlsx")
         au_target = folder / naming.host_file(h, "Audit.xlsx")
         va_path = str(build_va.build(sub, va_target)["path"]) if do_va else (str(va_target) if va_target.is_file() else "")
-        au_path = str(build_audit.build(sub, au_target)["path"]) if do_audit else (str(au_target) if au_target.is_file() else "")
+        if unified_audit:
+            au_path = unified_au_path
+        else:
+            au_path = str(build_audit.build(sub, au_target)["path"]) if do_audit else (str(au_target) if au_target.is_file() else "")
         outputs["hosts"].append({"host": h.ip, "dir": str(folder),
                                  "va": va_path, "audit": au_path,
                                  "groups": len(h_groups), "rows": len(h_rows)})
-        if do_va or do_audit:
+        if do_va or (do_audit and not unified_audit):
             print(f"      {folder.name}: {len(h_groups)} nhóm · {len(h_rows)} dòng")
 
     if do_master:
@@ -1154,9 +1176,11 @@ def _ip_from_name(path: Path) -> str:
 
 
 def apply_audit_edits(ctx: dict, sys_dir: Path) -> int:
-    """Đọc lại sheet Checklist từ các file *_Audit.xlsx trong cây thư mục hệ thống."""
+    """Đọc lại sheet Checklist từ `<DuAn>_Audit.xlsx` (file gộp) hoặc các `*_Audit.xlsx` lẻ."""
     from . import audit_read
-    by_ip = {h.ip: h for h in ctx["hosts"]}
+    hosts = list(ctx["hosts"])
+    by_ip = {h.ip: h for h in hosts if h.ip}
+    by_name = {master_input.norm_name(h.label): h for h in hosts if h.label}
     n = 0
     for f in sorted(Path(sys_dir).rglob("*_Audit.xlsx")):
         if f.name.startswith("~$") or f.name.endswith("_Audit_Review.xlsx") or not f.is_file():
@@ -1167,13 +1191,34 @@ def apply_audit_edits(ctx: dict, sys_dir: Path) -> int:
         rows = data.get("rows") or []
         if not rows:
             continue
-        ip = _ip_from_name(f)
-        host = by_ip.get(ip) or next((h for h in ctx["hosts"] if h.ip in f.name), None)
-        if host is None:
-            print(f"  [WARN] {f.name}: không khớp được host nào")
-            continue
-        audit_read.apply_to_audits(host, rows)
-        n += 1
+        has_host_cols = any((r.get("ip") or r.get("hostname")) for r in rows)
+        if has_host_cols:
+            grouped_rows: dict[tuple[str, str], list[dict]] = {}
+            for r in rows:
+                rip = (r.get("ip") or "").strip()
+                rhn = (r.get("hostname") or "").strip()
+                key = (rip, master_input.norm_name(rhn) if not rip else "")
+                grouped_rows.setdefault(key, []).append(r)
+            for (rip, norm_hn), hrows in grouped_rows.items():
+                host = by_ip.get(rip) if rip else by_name.get(norm_hn)
+                if host is None and hrows:
+                    hn_raw = (hrows[0].get("hostname") or "").strip()
+                    if hn_raw:
+                        host = by_name.get(master_input.norm_name(hn_raw))
+                if host is None:
+                    label = rip or (hrows[0].get("hostname") if hrows else "") or "?"
+                    print(f"  [WARN] {f.name}: không khớp được host '{label}'")
+                    continue
+                audit_read.apply_to_audits(host, hrows)
+            n += 1
+        else:
+            ip = _ip_from_name(f)
+            host = by_ip.get(ip) or next((h for h in hosts if h.ip in f.name), None)
+            if host is None:
+                print(f"  [WARN] {f.name}: không khớp được host nào")
+                continue
+            audit_read.apply_to_audits(host, rows)
+            n += 1
     return n
 
 

@@ -7,7 +7,7 @@ Chuyển đổi dữ liệu quét **Nessus (`.nessus`)** + **Checklist (`.xlsx`)
 ```mermaid
 flowchart LR
     A["projects/&lt;DuAn&gt;/input/<br/>*.nessus · project.json · Master/Checklist"] --> B["python ncs.py parse &lt;DuAn&gt;"]
-    B --> C["projects/&lt;DuAn&gt;/work/xlsx/<br/>_VA.xlsx · _Audit.xlsx · _Master.xlsx"]
+    B --> C["projects/&lt;DuAn&gt;/work/xlsx/<br/>_VA.xlsx · &lt;DuAn&gt;_Audit.xlsx · _Master.xlsx"]
     C --> D["Review Excel hoặc ncs.py review<br/>(Dropdown · Ảnh hưởng · Ctrl+S)"]
     D --> E["python ncs.py report &lt;DuAn&gt;<br/>(Đọc Master tại work/xlsx · Xuất DOCX)"]
     E --> F["projects/&lt;DuAn&gt;/report/<br/>_Report.docx (--pdf / --pdf-only nếu cần PDF)"]
@@ -79,7 +79,7 @@ ncs-report-toolkit/
 │   └── <DuAn>/
 │       ├── input/                   # *.nessus, Master*.xlsx, Checklist*.xlsx, project.json
 │       ├── work/                    # manifest.json, <DuAn>_Audit_Review.xlsx, va_groups_vi.json
-│       │   └── xlsx/                # <Hostname>-<IP>/*_{VA,Audit}.xlsx, <DuAn>_Master.xlsx (nguồn chuẩn)
+│       │   └── xlsx/                # <DuAn>_Audit.xlsx (gộp 1 sheet), <DuAn>_Master.xlsx, <Hostname>-<IP>/*_VA.xlsx
 │       ├── report/                  # Thành phẩm cuối: <DuAn>_Report.docx (thêm .pdf khi dùng --pdf/--pdf-only)
 │       └── .secret_map.json         # Bảng ánh xạ 2 chiều nằm ngay trong vùng thật
 │

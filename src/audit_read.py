@@ -1,11 +1,11 @@
-"""Đọc ngược sheet `Checklist` trong <Hostname>-<IP>_Audit.xlsx.
+"""Đọc ngược sheet `Checklist` trong `<DuAn>_Audit.xlsx` (file gộp) hoặc `<Host>-<IP>_Audit.xlsx` (lẻ cũ).
 
-Mục đích: người dùng có thể thêm dòng / thêm nhóm tiêu chí ngay trong file Audit
-của từng máy; bước 2 (generate_report) đọc lại để Master + DOCX phản ánh đúng
+Mục đích: người dùng có thể sửa/thêm dòng trực tiếp trong file Audit (chung hoặc từng
+máy); bước 2 (generate_report / ncs.py report) đọc lại để Master + DOCX phản ánh đúng
 những gì đã review — không cần chạy lại bước 1.
 
 Trả về danh sách bản ghi phẳng:
-    {code, group, title, criteria, risk, method, recommend, reference,
+    {hostname, ip, code, group, title, criteria, risk, method, recommend, reference,
      result, evidence, note, n}
 `result` là nhãn tiếng Việt đúng như trong file (`Đạt`, `Không đạt`, …).
 """
@@ -18,6 +18,8 @@ from openpyxl import load_workbook
 SHEET = "Checklist"
 HDR_ROW = 6
 COLS = {
+    "hostname": "Hostname",
+    "ip": "IP",
     "code": "Mã kiểm tra",
     "group": "Nhóm",
     "title": "Hạng mục kiểm tra",
@@ -48,42 +50,55 @@ def read(path: str | Path) -> dict:
     warn: list[str] = []
     if not path.exists():
         return {"rows": [], "warn": [f"không thấy {path.name}"]}
+    wb = None
     try:
-        wb = load_workbook(str(path), data_only=True)
+        wb = load_workbook(str(path), data_only=True, read_only=True)
+        if SHEET not in wb.sheetnames:
+            return {"rows": [], "warn": [f"{path.name}: thiếu sheet '{SHEET}'"]}
+
+        ws = wb[SHEET]
+        hdr_row = next(ws.iter_rows(min_row=HDR_ROW, max_row=HDR_ROW, values_only=True), ())
+        hdr = {}
+        for idx, name in enumerate(hdr_row):
+            if isinstance(name, str) and name.strip():
+                hdr.setdefault(name.strip(), idx)
+        cmap = {k: hdr.get(name) for k, name in COLS.items()}
+        c_code = cmap.get("code")
+        if c_code is None:
+            return {"rows": [], "warn": [f"{path.name}: thiếu cột 'Mã kiểm tra'"]}
+
+        rows: list[dict] = []
+        col_items = list(cmap.items())
+        for row_vals in ws.iter_rows(min_row=HDR_ROW + 1, values_only=True):
+            if c_code >= len(row_vals):
+                continue
+            code_raw = row_vals[c_code]
+            if not code_raw:
+                continue
+            code = str(code_raw).strip()
+            if not code:
+                continue
+            rec: dict = {}
+            rlen = len(row_vals)
+            for key, idx in col_items:
+                if idx is None or idx >= rlen:
+                    rec[key] = "" if key != "n" else 0
+                    continue
+                val = row_vals[idx]
+                if key == "n":
+                    try:
+                        rec[key] = int(val or 0)
+                    except (TypeError, ValueError):
+                        rec[key] = 0
+                else:
+                    rec[key] = str(val).strip() if val is not None else ""
+            rec["code"] = code
+            rows.append(rec)
     except Exception as exc:
         return {"rows": [], "warn": [f"không đọc được {path.name}: {exc}"]}
-    if SHEET not in wb.sheetnames:
-        wb.close()
-        return {"rows": [], "warn": [f"{path.name}: thiếu sheet '{SHEET}'"]}
-
-    ws = wb[SHEET]
-    hdr = _header_map(ws)
-    cmap = {k: hdr.get(name) for k, name in COLS.items()}
-    if not cmap.get("code"):
-        wb.close()
-        return {"rows": [], "warn": [f"{path.name}: thiếu cột 'Mã kiểm tra'"]}
-
-    rows: list[dict] = []
-    for r in range(HDR_ROW + 1, ws.max_row + 1):
-        code = ws.cell(r, cmap["code"]).value
-        if not code or not str(code).strip():
-            continue
-        rec = {}
-        for key, col in cmap.items():
-            if not col:
-                rec[key] = "" if key != "n" else 0
-                continue
-            val = ws.cell(r, col).value
-            if key == "n":
-                try:
-                    rec[key] = int(val or 0)
-                except (TypeError, ValueError):
-                    rec[key] = 0
-            else:
-                rec[key] = str(val).strip() if val is not None else ""
-        rec["code"] = str(rec["code"]).strip()
-        rows.append(rec)
-    wb.close()
+    finally:
+        if wb is not None:
+            wb.close()
     if not rows:
         warn.append(f"{path.name}: sheet Checklist không có dòng dữ liệu")
     return {"rows": rows, "warn": warn}

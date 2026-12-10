@@ -40,7 +40,7 @@ projects/
 └── <DuAn>/
     ├── input/                    # *.nessus, Master*.xlsx, Checklist*.xlsx, project.json
     ├── work/                     # manifest.json, <DuAn>_Audit_Review.xlsx, va_groups_vi.json
-    │   └── xlsx/                 # <Hostname>-<IP>/*_{VA,Audit}.xlsx, <DuAn>_Master.xlsx
+    │   └── xlsx/                 # <DuAn>_Audit.xlsx, <DuAn>_Master.xlsx, <Hostname>-<IP>/*_VA.xlsx
     ├── report/                   # Thành phẩm cuối: <DuAn>_Master.xlsx, _Report.docx, _Report.pdf
     └── .secret_map.json          # Bảng ánh xạ 2 chiều nằm ngay trong vùng thật
 ```
@@ -96,6 +96,10 @@ class ProjectPaths:
     @property
     def work_master_path(self) -> Path:
         return self.xlsx_dir / f"{self.name}_Master.xlsx"
+
+    @property
+    def work_audit_path(self) -> Path:
+        return self.xlsx_dir / f"{self.name}_Audit.xlsx"
 
     @property
     def report_dir(self) -> Path:

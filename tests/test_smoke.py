@@ -1846,6 +1846,74 @@ def main() -> int:
                     if jc is None or jc.get(qn("w:val")) != "both":
                         fails.append("MC-01 Ảnh hưởng mất pPr căn đều Justify (w:jc=both) trên đoạn tách")
 
+        # 17. Đánh số Phụ lục động (A, B, C, D, E...) cho cả 3 kịch bản: chỉ Linux, WIN+LNX, và 4 họ OS
+        def _heading_texts(doc_obj):
+            out_h = []
+            for p in doc_obj.paragraphs:
+                if p.style is not None and (p.style.name or "").lower().startswith("toc"):
+                    continue
+                t = (p.text or "").strip()
+                if t.upper().startswith("PHỤ LỤC ") or re.match(r"^[A-Z]\.\d+\.\s*Kết quả chi tiết", t):
+                    out_h.append(t)
+            return out_h
+
+        # (a) Chỉ có Linux/Ubuntu -> PHỤ LỤC A (LINUX) + A.1 + PHỤ LỤC B (CVSS), không có PHỤ LỤC C
+        lnx_only_docx = out / "apx_lnx_only.docx"
+        h_lnx = NesHost(
+            ip="10.50.0.1", hostname="LNX-ONLY-01",
+            os="Ubuntu 24.04", os_family="LNX",
+            audits=[NesAudit(code=au_ck.criteria("LNX")[0].code, check_name="L1", result="FAILED")],
+        )
+        report.build({"project": PROJ, "date": "10/12/2026", "hosts": [h_lnx],
+                      "groups": [], "checklist": au_ck, "meta": {}},
+                     lnx_only_docx, ROOT / "Assets" / "SAMPLE.docx")
+        d_lnx = Document(str(lnx_only_docx))
+        h_lnx_list = _heading_texts(d_lnx)
+        bms_lnx = {el.get(qn("w:name")) for el in d_lnx.element.body.iter(qn("w:bookmarkStart"))}
+        hl_lnx = [el.get(qn("w:anchor")) for el in d_lnx.element.body.iter(qn("w:hyperlink"))
+                  if (el.get(qn("w:anchor")) or "").startswith("Appendix_")]
+        if not any(t.startswith("PHỤ LỤC A.") and "LINUX" in t.upper() for t in h_lnx_list) \
+                or not any(t.startswith("A.1.") for t in h_lnx_list) \
+                or not any(t.startswith("PHỤ LỤC B.") and "CVSS" in t.upper() for t in h_lnx_list) \
+                or any(t.startswith("PHỤ LỤC C.") for t in h_lnx_list):
+            fails.append(f"Phụ lục động (chỉ Linux) sai tiêu đề: {h_lnx_list!r}")
+        if "Appendix_A_1" not in bms_lnx or hl_lnx != ["Appendix_A_1"]:
+            fails.append(f"Phụ lục động (chỉ Linux) sai bookmark/hyperlink 5.2: bm={bms_lnx!r}, hl={hl_lnx!r}")
+
+        # (b) Windows + Linux -> PHỤ LỤC A (WINDOWS), PHỤ LỤC B (LINUX), PHỤ LỤC C (CVSS)
+        win_lnx_docx = out / "apx_win_lnx.docx"
+        h_win = NesHost(ip="10.50.0.2", hostname="WIN-01", os="Windows Server 2022", os_family="WIN")
+        report.build({"project": PROJ, "date": "10/12/2026", "hosts": [h_win, h_lnx],
+                      "groups": [], "checklist": au_ck, "meta": {}},
+                     win_lnx_docx, ROOT / "Assets" / "SAMPLE.docx")
+        h_wl = _heading_texts(Document(str(win_lnx_docx)))
+        if not any(t.startswith("PHỤ LỤC A.") and "WINDOWS" in t.upper() for t in h_wl) \
+                or not any(t.startswith("PHỤ LỤC B.") and "LINUX" in t.upper() for t in h_wl) \
+                or not any(t.startswith("PHỤ LỤC C.") and "CVSS" in t.upper() for t in h_wl):
+            fails.append(f"Phụ lục động (WIN+LNX) sai tiêu đề: {h_wl!r}")
+
+        # (c) 4 họ OS (WIN + LNX + NET + ESXI) -> PHỤ LỤC A..D và CVSS tự nhảy sang PHỤ LỤC E
+        four_docx = out / "apx_4fam.docx"
+        h_net = NesHost(ip="10.50.0.3", hostname="SW-CORE-01", os="Cisco IOS XE", os_family="NET")
+        h_esx = NesHost(ip="10.50.0.4", hostname="ESXI-01", os="VMware ESXi 8.0", os_family="ESXI")
+        report.build({"project": PROJ, "date": "10/12/2026", "hosts": [h_win, h_lnx, h_net, h_esx],
+                      "groups": [], "checklist": au_ck, "meta": {}},
+                     four_docx, ROOT / "Assets" / "SAMPLE.docx")
+        d_4 = Document(str(four_docx))
+        h_4 = _heading_texts(d_4)
+        for want_pfx, want_kw in (
+            ("PHỤ LỤC A.", "WINDOWS"),
+            ("PHỤ LỤC B.", "LINUX"),
+            ("PHỤ LỤC C.", "THIẾT BỊ MẠNG"),
+            ("PHỤ LỤC D.", "ESXI"),
+            ("PHỤ LỤC E.", "CVSS"),
+        ):
+            if not any(t.startswith(want_pfx) and want_kw in t.upper() for t in h_4):
+                fails.append(f"Phụ lục động (4 họ) thiếu '{want_pfx} ... {want_kw}': {h_4!r}")
+        for sub_pfx in ("A.1.", "B.1.", "C.1.", "D.1."):
+            if not any(t.startswith(sub_pfx) for t in h_4):
+                fails.append(f"Phụ lục động (4 họ) thiếu mục con {sub_pfx}: {h_4!r}")
+
     shutil.rmtree(out, ignore_errors=True)
 
     if fails:

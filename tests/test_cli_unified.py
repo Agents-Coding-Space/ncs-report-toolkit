@@ -100,18 +100,51 @@ def main() -> int:
         work_dir = demo_root / "work"
         ai_dir = tmp / "ai_workspace" / "DEMO"
         smap_path = demo_root / ".secret_map.json"
+        unified_audit = work_dir / "xlsx" / "DEMO_Audit.xlsx"
         if not (work_dir / "manifest.json").is_file():
             fails.append("parse không tạo work/manifest.json")
         if not list((work_dir / "xlsx").rglob("*_VA.xlsx")):
             fails.append("parse không tạo *_VA.xlsx trong work/xlsx/")
-        if not ai_dir.is_dir() or not list(ai_dir.rglob("*_VA.xlsx")):
-            fails.append("parse --mask không tạo file sạch trong ai_workspace/DEMO/")
+        if not unified_audit.is_file():
+            fails.append("parse không tạo file gộp work/xlsx/DEMO_Audit.xlsx")
+        split_audits = [p for p in (work_dir / "xlsx").glob("*/*_Audit.xlsx")]
+        if split_audits:
+            fails.append(f"parse mới không được đẻ thêm <Host>-<IP>_Audit.xlsx lẻ: {split_audits}")
+        if not ai_dir.is_dir() or not list(ai_dir.rglob("*_VA.xlsx")) or not list(ai_dir.rglob("*_Audit.xlsx")):
+            fails.append("parse --mask không tạo đủ _VA/_Audit sạch trong ai_workspace/DEMO/")
         if not smap_path.is_file():
             fails.append("parse --mask không tạo projects/DEMO/.secret_map.json")
         if list(ai_dir.rglob("*.nessus")):
             fails.append("ai_workspace/DEMO/ không được chứa .nessus")
         if (tmp / "Restored").exists() or (tmp / "Masked").exists():
             fails.append("Luồng mới không được tạo Restored/ hay Masked/")
+
+        # Kiểm tra cấu trúc chống lag + COUNTIFS đa máy trên DEMO_Audit.xlsx
+        if unified_audit.is_file():
+            wb_u = load_workbook(unified_audit, data_only=False)
+            ws_u_ck = wb_u["Checklist"]
+            ck_hdrs = [str(ws_u_ck.cell(6, c).value or "").strip() for c in range(1, ws_u_ck.max_column + 1)]
+            if ck_hdrs[1:4] != ["Hostname", "IP", "Mã kiểm tra"]:
+                fails.append(f"Checklist gộp thiếu cột Hostname/IP ngay sau STT: {ck_hdrs[:5]}")
+            ck_ips = {str(ws_u_ck.cell(rr, 3).value or "").strip()
+                      for rr in range(7, ws_u_ck.max_row + 1) if ws_u_ck.cell(rr, 3).value}
+            if ck_ips != {"10.0.0.1", "10.0.0.2"}:
+                fails.append(f"Checklist gộp thiếu đủ 2 IP host: {ck_ips}")
+            if ws_u_ck.freeze_panes != "D7" or not str(ws_u_ck.auto_filter.ref or "").startswith("A6:Q"):
+                fails.append(f"Checklist gộp sai FreezePanes/AutoFilter: freeze={ws_u_ck.freeze_panes}, af={ws_u_ck.auto_filter.ref}")
+            dvs_u = ws_u_ck.data_validations.dataValidation
+            res_dvs = [dv for dv in dvs_u if "J7:" in str(dv.sqref)]
+            if len(res_dvs) != 1 or len(dvs_u) != 3:
+                fails.append(f"Checklist gộp phải có đúng 3 DV dải (1 DV cho cột J Kết quả), có {len(dvs_u)}: {[str(d.sqref) for d in dvs_u]}")
+            tall_u = [rr for rr in range(7, ws_u_ck.max_row + 1) if (ws_u_ck.row_dimensions[rr].height or 0) > 90]
+            if tall_u:
+                fails.append(f"Checklist gộp có dòng vượt cap chiều cao: {tall_u[:5]}")
+            ws_u_sum = wb_u["Summary"]
+            sum_ips = [str(ws_u_sum.cell(rr, 3).value or "").strip() for rr in (8, 9)]
+            f_pass = str(ws_u_sum["G8"].value or "")
+            if sum_ips != ["10.0.0.1", "10.0.0.2"] or "Checklist!$C$" not in f_pass or "Checklist!$J$" not in f_pass:
+                fails.append(f"Summary gộp sai IP hoặc COUNTIFS tham chiếu C/J: ips={sum_ips}, G8={f_pass!r}")
+            wb_u.close()
 
         smap_before = json.loads(smap_path.read_text(encoding="utf-8"))
         ip1_fake = smap_before["forward"].get("10.0.0.1")
@@ -165,12 +198,16 @@ def main() -> int:
         else:
             edited_code = ""
 
-        real_audit = next(work_dir.rglob("*10.0.0.2*_Audit.xlsx"))
+        real_audit = unified_audit
         wb_au = load_workbook(real_audit)
         ws_au = wb_au["Checklist"]
+        au_hdr_map = {str(ws_au.cell(6, c).value or "").strip(): c for c in range(1, ws_au.max_column + 1)}
+        target_au_row = 7
         for rr in range(7, ws_au.max_row + 1):
-            if str(ws_au.cell(rr, 2).value or "").strip():
-                ws_au.cell(rr, 10, f"Tham chiếu từ {ip2_fake}")
+            if str(ws_au.cell(rr, au_hdr_map["IP"]).value or "").strip() == "10.0.0.2" \
+                    and str(ws_au.cell(rr, au_hdr_map["Mã kiểm tra"]).value or "").strip():
+                ws_au.cell(rr, au_hdr_map["Ghi chú"], f"Tham chiếu từ {ip2_fake}")
+                target_au_row = rr
                 break
         wb_au.save(real_audit)
         wb_au.close()
@@ -208,10 +245,10 @@ def main() -> int:
             fails.append(f"unmask đồng bộ Audit_Review từ ai_workspace sai: {synced_txt!r}")
 
         wb_au_chk = load_workbook(real_audit, data_only=False)
-        in_place_txt = str(wb_au_chk["Checklist"].cell(7, 10).value or "")
+        in_place_txt = str(wb_au_chk["Checklist"].cell(target_au_row, au_hdr_map["Ghi chú"]).value or "")
         wb_au_chk.close()
         if "10.0.0.2" not in in_place_txt or ip2_fake in in_place_txt:
-            fails.append(f"unmask giải mã tại chỗ *_Audit.xlsx sai: {in_place_txt!r}")
+            fails.append(f"unmask giải mã tại chỗ DEMO_Audit.xlsx sai: {in_place_txt!r}")
 
         # 7. review DEMO --apply -> touch Audit_Review mới hơn -> status + report DEMO
         p_app = run_ncs(tmp, "review", "DEMO", "--apply")
@@ -370,8 +407,10 @@ def main() -> int:
         if chk_w1 != chk_w2 or not chk_w1:
             fails.append(f"check_path w1 vs w2 không khớp: {chk_w1} vs {chk_w2}")
 
-        # Parallel export_review & apply_review trên 4 file *_Audit.xlsx (w1 vs w2)
-        tpl_au = next(work_dir.rglob("*10.0.0.2*_Audit.xlsx"))
+        # Parallel export_review & apply_review trên 4 file *_Audit.xlsx lẻ cũ (w1 vs w2) + file gộp
+        from src import build_audit as ba_mod, checklist as ck_mod, nessus as nes_mod
+        par_ck = ck_mod.load(ROOT / "Assets" / "Checklist_Danh_gia_Goc.xlsx")
+        par_win = par_ck.criteria("WIN")
         par_au_1 = tmp / "par_au_1"
         par_au_2 = tmp / "par_au_2"
         for root_au in (par_au_1, par_au_2):
@@ -379,12 +418,13 @@ def main() -> int:
                 sub_h = root_au / "xlsx" / f"SRV-WIN{idx:02d}-10.30.0.{idx}"
                 sub_h.mkdir(parents=True)
                 dst_au = sub_h / f"SRV-WIN{idx:02d}-10.30.0.{idx}_Audit.xlsx"
-                shutil.copy2(tpl_au, dst_au)
-                wb_h = load_workbook(dst_au)
-                wb_h["Summary"]["B8"] = f"SRV-WIN{idx:02d}"
-                wb_h["Summary"]["C8"] = f"10.30.0.{idx}"
-                wb_h.save(dst_au)
-                wb_h.close()
+                h_obj = nes_mod.Host(
+                    ip=f"10.30.0.{idx}", hostname=f"SRV-WIN{idx:02d}",
+                    os="Windows Server 2022", os_family="WIN",
+                    audits=[nes_mod.Audit(code=par_win[0].code, check_name=par_win[0].title, result="FAILED")],
+                )
+                ba_mod.build({"project": "PAR", "date": "10/12/2026", "hosts": [h_obj],
+                              "checklist": par_ck, "meta": {}, "note": ""}, dst_au, unified=False)
 
         rev1 = ar_mod.export_review(par_au_1, include_failed=True, project_name="PAR", workers=1)
         rev2 = ar_mod.export_review(par_au_2, include_failed=True, project_name="PAR", workers=2)
@@ -430,6 +470,9 @@ def main() -> int:
 
         # 15. Lệnh ncs.py assets trích xuất sheet 2. Danh mục tài sản từ .nessus
         test_assets_command(fails)
+
+        # 16. Sửa Host A trực tiếp trong DEMO_Audit.xlsx + Benchmark hiệu năng 50 host (~5.000 dòng)
+        test_unified_audit_and_50host_benchmark(fails)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -670,17 +713,19 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
                 if must not in txt_s:
                     fails.append(f"SAFE_Report.docx thiếu nội dung từ work/xlsx/SAFE_Master.xlsx: {must!r}")
 
-        # C. Sửa *_VA.xlsx & *_Audit.xlsx -> chạy report --update-master --master-only (Numbers-Only)
-        au_f = next((s_root / "work").rglob("*10.0.0.2*_Audit.xlsx"))
+        # C. Sửa *_VA.xlsx & SAFE_Audit.xlsx -> chạy report --update-master --master-only (Numbers-Only)
+        au_f = s_root / "work" / "xlsx" / "SAFE_Audit.xlsx"
         wb_au = load_workbook(au_f)
         ws_au = wb_au["Checklist"]
         au_hdr = {str(ws_au.cell(6, c).value or "").strip(): c for c in range(1, ws_au.max_column + 1)}
+        c_ip_au = au_hdr["IP"]
         c_res_au = au_hdr["Kết quả"]
         for rr in range(7, ws_au.max_row + 1):
-            cur_res = str(ws_au.cell(rr, c_res_au).value or "").strip()
-            if cur_res == "Không đạt":
-                ws_au.cell(rr, c_res_au, "Đạt")
-                break
+            if str(ws_au.cell(rr, c_ip_au).value or "").strip() == "10.0.0.2":
+                cur_res = str(ws_au.cell(rr, c_res_au).value or "").strip()
+                if cur_res == "Không đạt":
+                    ws_au.cell(rr, c_res_au, "Đạt")
+                    break
         wb_au.save(au_f)
         wb_au.close()
 
@@ -775,8 +820,13 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
             fails.append("mask SAFE --review-only chỉ được thêm *_Audit_Review.xlsx")
         if run_ncs(ws, "mask", "SAFE", "--va-only").returncode != 0 or not list(ai_safe.rglob("*_VA.xlsx")):
             fails.append("mask SAFE --va-only thất bại")
-        if run_ncs(ws, "mask", "SAFE", "--audit-only").returncode != 0 or not list(ai_safe.rglob("*_Audit.xlsx")):
+        if run_ncs(ws, "mask", "SAFE", "--audit-only").returncode != 0 or not list((ai_safe / "xlsx").glob("*_Audit.xlsx")):
             fails.append("mask SAFE --audit-only thất bại")
+        if list(ai_safe.glob("*_Audit_Review.xlsx")) and False:
+            pass
+        audit_masked_hits = [p for p in ai_safe.rglob("*_Audit.xlsx") if not p.name.endswith("_Audit_Review.xlsx")]
+        if len(audit_masked_hits) != 1:
+            fails.append(f"mask SAFE --audit-only phải có đúng 1 file *_Audit.xlsx gộp, có: {audit_masked_hits}")
         leaks_safe = san_mod.check_path(ai_safe, s_root / ".secret_map.json")
         if leaks_safe:
             fails.append(f"ai_workspace/SAFE sau các lần mask --*-only còn rò rỉ: {leaks_safe[:5]}")
@@ -823,8 +873,10 @@ def test_masked_pipeline_and_unmask_docx(san_mod, fails: list[str]) -> None:
 
         p_pm = run_ncs(ws, "parse", "DEMO", "--masked")
         ai_root = ws / "ai_workspace" / "DEMO"
-        if p_pm.returncode != 0 or not (ai_root / "manifest.json").is_file() or not list((ai_root / "xlsx").rglob("*_VA.xlsx")):
-            fails.append(f"masked flow: parse DEMO --masked thất bại: {_out_of(p_pm)}")
+        if p_pm.returncode != 0 or not (ai_root / "manifest.json").is_file() \
+                or not list((ai_root / "xlsx").rglob("*_VA.xlsx")) \
+                or not (ai_root / "xlsx" / "DEMO_Audit.xlsx").is_file():
+            fails.append(f"masked flow: parse DEMO --masked thất bại hoặc thiếu DEMO_Audit.xlsx gộp: {_out_of(p_pm)}")
             return
         if (demo_root / "work" / "manifest.json").exists() or list((demo_root / "work").rglob("*.xlsx")):
             fails.append("masked flow: parse --masked không được ghi vào projects/DEMO/work/")
@@ -960,6 +1012,107 @@ def test_assets_command(fails: list[str]) -> None:
         pa_assets = {a["ip"]: a for a in master_input.read_assets(pa_out)}
         if pa_assets.get("10.0.0.1", {}).get("role") != "Web Proxy Core" or pa_assets.get("10.0.0.1", {}).get("owner") != "Team Ops Alpha":
             fails.append(f"ncs.py assets --base không bảo toàn cột đã điền sẵn: {pa_assets.get('10.0.0.1')!r}")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_unified_audit_and_50host_benchmark(fails: list[str]) -> None:
+    from src import audit_read, build_audit, checklist as ck_mod, nessus as nes_mod
+
+    ws = Path(tempfile.mkdtemp(prefix="ncs_v2_uni_"))
+    try:
+        # A. Sửa tay riêng Host A (10.0.0.1) trực tiếp trong DEMO_Audit.xlsx -> report chỉ cập nhật Host A
+        if run_ncs(ws, "init", "UNI").returncode != 0:
+            fails.append("init UNI thất bại")
+            return
+        u_root = ws / "projects" / "UNI"
+        shutil.copy2(FIX / "fixture_small.nessus", u_root / "input" / "scan.nessus")
+        _prepare_master(u_root / "input" / "Master_UNI.xlsx")
+        if run_ncs(ws, "parse", "UNI").returncode != 0:
+            fails.append("parse UNI thất bại")
+            return
+        au_path = u_root / "work" / "xlsx" / "UNI_Audit.xlsx"
+        if not au_path.is_file():
+            fails.append("parse UNI không tạo UNI_Audit.xlsx")
+            return
+
+        # Kiểm tra trước sửa trên 10.0.0.1 và 10.0.0.2 trong checklist
+        wb = load_workbook(au_path)
+        ws_ck = wb["Checklist"]
+        hdr = {str(ws_ck.cell(6, c).value or "").strip(): c for c in range(1, ws_ck.max_column + 1)}
+        target_code = ""
+        for rr in range(7, ws_ck.max_row + 1):
+            if str(ws_ck.cell(rr, hdr["IP"]).value or "").strip() == "10.0.0.1":
+                cur = str(ws_ck.cell(rr, hdr["Kết quả"]).value or "").strip()
+                if cur in ("Không đạt", "Cần kiểm tra thủ công"):
+                    target_code = str(ws_ck.cell(rr, hdr["Mã kiểm tra"]).value or "").strip()
+                    ws_ck.cell(rr, hdr["Kết quả"], "Đạt")
+                    ws_ck.cell(rr, hdr["Khuyến nghị khắc phục"], "Khuyến nghị riêng Host A")
+                    break
+        wb.save(au_path)
+        wb.close()
+
+        # report --update-master -> Master & DOCX phản ánh thay đổi của riêng 10.0.0.1
+        pr = run_ncs(ws, "report", "UNI", "--update-master")
+        if pr.returncode != 0:
+            fails.append(f"report UNI --update-master thất bại: {_out_of(pr)}")
+            return
+        wb_m = load_workbook(u_root / "work" / "xlsx" / "UNI_Master.xlsx", data_only=True)
+        ws_aud = wb_m["Audit"]
+        pass_map = {str(ws_aud.cell(rr, 3).value or "").strip(): int(ws_aud.cell(rr, 7).value or 0)
+                    for rr in range(3, ws_aud.max_row + 1) if ws_aud.cell(rr, 3).value}
+        wb_m.close()
+        if not target_code or pass_map.get("10.0.0.1", 0) < 2:
+            fails.append(f"report không cập nhật Pass riêng Host A (10.0.0.1): {pass_map}")
+
+        # B. Benchmark 50 host (~5.000 dòng): 50 host x 100 tiêu chí = 5.000 dòng
+        from openpyxl import Workbook as _WB
+        ck_xl = ws / "bench_ck.xlsx"
+        wb_ck = _WB()
+        ws_bck = wb_ck.active
+        ws_bck.title = "Linux"
+        ws_bck.append(["Nhóm", "Mã kiểm tra", "Tiêu chí", "Mức độ rủi ro", "Tiêu chí đạt",
+                       "Cách thức đánh giá", "Khuyến nghị", "Tham chiếu", "CIS ID", "Hình thức"])
+        for ci in range(1, 101):
+            ws_bck.append([f"Nhóm {(ci - 1) // 10 + 1}", f"LNX-BM-{ci:03d}", f"Tiêu chí kiểm tra {ci}",
+                           "Cao", "Đạt yêu cầu", "Automated", f"Khắc phục {ci}", f"CIS {ci}.1", f"1.{ci}", "Automated"])
+        wb_ck.save(ck_xl)
+        wb_ck.close()
+        bench_ck = ck_mod.load(str(ck_xl))
+        bench_hosts = []
+        for hi in range(1, 51):
+            hip = f"10.80.{hi // 250}.{(hi % 250) + 1}"
+            au_items = [
+                nes_mod.Audit(
+                    code=f"LNX-BM-{ci:03d}", check_name=f"Tiêu chí {ci}",
+                    result=("FAILED" if ci % 5 == 0 else "PASSED"),
+                    actual_value=f"Evidence host {hi} item {ci}", host_ip=hip,
+                )
+                for ci in range(1, 101)
+            ]
+            bench_hosts.append(nes_mod.Host(
+                ip=hip, hostname=f"SRV-BENCH-{hi:02d}",
+                os="Ubuntu 24.04 LTS", os_family="LNX", audits=au_items,
+            ))
+
+        bench_out = ws / "BENCH_50hosts_Audit.xlsx"
+        t0 = time.perf_counter()
+        bres = build_audit.build(
+            {"project": "BENCH50", "date": "10/12/2026", "hosts": bench_hosts,
+             "checklist": bench_ck, "meta": {}, "note": "Benchmark 50 hosts x 100 criteria"},
+            bench_out, unified=True,
+        )
+        t1 = time.perf_counter()
+        rb = audit_read.read(bench_out)
+        t2 = time.perf_counter()
+        gen_s, read_s = t1 - t0, t2 - t1
+        size_kb = bench_out.stat().st_size / 1024.0
+        print(f"  [BENCH 50 hosts x 100 criteria = {bres['rows']} rows] "
+              f"build={gen_s:.2f}s read={read_s:.2f}s size={size_kb:.1f} KB")
+        if bres["rows"] != 5000 or len(rb["rows"]) != 5000:
+            fails.append(f"Benchmark 50 host thiếu dòng: built={bres['rows']}, read={len(rb['rows'])}")
+        if gen_s > 25.0 or read_s > 10.0:
+            fails.append(f"Benchmark 50 host quá chậm: build={gen_s:.2f}s, read={read_s:.2f}s")
     finally:
         shutil.rmtree(ws, ignore_errors=True)
 

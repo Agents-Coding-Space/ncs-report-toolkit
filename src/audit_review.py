@@ -180,8 +180,42 @@ def _project_name(sdir: Path, project_name: str | None = None) -> str:
     return sdir.name
 
 
+def _summary_hosts_from_wb(wb) -> list[tuple[str, str, str]]:
+    """Đọc danh sách `(hostname, ip, os_txt)` từ sheet Summary."""
+    out: list[tuple[str, str, str]] = []
+    if "Summary" not in wb.sheetnames:
+        return out
+    ws = wb["Summary"]
+    for row in ws.iter_rows(min_row=8, max_col=6, values_only=True):
+        hostname = str(row[1] or "").strip() if len(row) > 1 and row[1] is not None else ""
+        ip = str(row[2] or "").strip() if len(row) > 2 and row[2] is not None else ""
+        os_txt = str(row[4] or "").strip() if len(row) > 4 and row[4] is not None else ""
+        if hostname == "Tổng cộng":
+            break
+        if not hostname and not ip:
+            break
+        out.append((hostname, ip, os_txt))
+    return out
+
+
+def _detect_os_fam(ip: str, hostname: str, os_txt: str, code: str,
+                   manifest_hosts: dict[str, dict], fallback_stem: str = "") -> str:
+    mrec = manifest_hosts.get(ip) or {}
+    os_fam = (mrec.get("os_family") or "").strip()
+    if os_fam:
+        return os_fam
+    fam = ck_mod.detect_family(os_txt, hostname, fallback_stem)
+    if fam:
+        return fam
+    cup = (code or "").strip().upper()
+    for pfx in ("WIN", "LNX", "NET", "ESXI", "UNIX"):
+        if cup.startswith(f"{pfx}-"):
+            return pfx
+    return ""
+
+
 def _read_audit_file(task: tuple[str, dict[str, dict], bool]) -> dict:
-    """Worker top-level: mở mỗi `*_Audit.xlsx` đúng 1 lần để lấy host_meta + dòng cần review."""
+    """Worker top-level: mở mỗi `*_Audit.xlsx` (file gộp hoặc lẻ) đúng 1 lần."""
     af_str, mhosts, include_failed = task
     af = Path(af_str)
     allowed = set(_TARGET_STATES_DEFAULT)
@@ -189,13 +223,27 @@ def _read_audit_file(task: tuple[str, dict[str, dict], bool]) -> dict:
         allowed.add("FAILED")
 
     detail_rows: list[dict] = []
+    hosts_meta: list[tuple[str, str, str]] = []
     wb = load_workbook(str(af), data_only=True, read_only=True)
     try:
-        hostname, ip, os_fam = _host_info_from_wb(wb, af, mhosts)
+        sum_rows = _summary_hosts_from_wb(wb)
+        sum_by_ip = {sip: (shost, sos) for shost, sip, sos in sum_rows if sip}
+        for shost, sip, sos in sum_rows:
+            fam = _detect_os_fam(sip, shost, sos, "", mhosts, af.stem)
+            hosts_meta.append((shost, sip, fam))
+
+        file_host, file_ip, file_fam = _host_info_from_wb(wb, af, mhosts)
+        if not hosts_meta and (file_host or file_ip):
+            hosts_meta.append((file_host, file_ip, file_fam))
+
+        seen_hosts = {(hn, hip) for hn, hip, _ in hosts_meta}
         if "Checklist" in wb.sheetnames:
             ws = wb["Checklist"]
             hdr_row = next(ws.iter_rows(min_row=6, max_row=6, values_only=True), ())
             hdr = {str(v).strip(): idx for idx, v in enumerate(hdr_row) if v and str(v).strip()}
+            i_host = hdr.get("Hostname")
+            i_ip = hdr.get("IP")
+            is_unified = (i_ip is not None) or (i_host is not None)
             i_code = hdr.get("Mã kiểm tra")
             i_res = hdr.get("Kết quả")
             if i_code is not None and i_res is not None:
@@ -215,14 +263,25 @@ def _read_audit_file(task: tuple[str, dict[str, dict], bool]) -> dict:
                     code = str(row[i_code] or "").strip() if i_code < len(row) else ""
                     if not code:
                         continue
+                    if is_unified:
+                        r_ip = _col(row, i_ip)
+                        r_host = _col(row, i_host) or (sum_by_ip.get(r_ip, ("", ""))[0])
+                        r_os_txt = sum_by_ip.get(r_ip, ("", ""))[1]
+                        r_fam = _detect_os_fam(r_ip, r_host, r_os_txt, code, mhosts)
+                        if (r_host or r_ip) and (r_host, r_ip) not in seen_hosts:
+                            hosts_meta.append((r_host, r_ip, r_fam))
+                            seen_hosts.add((r_host, r_ip))
+                    else:
+                        r_host, r_ip, r_fam = file_host, file_ip, file_fam
+
                     raw_res = str(row[i_res] or "").strip() if i_res < len(row) else ""
                     key = _status_key(raw_res)
                     if key not in allowed:
                         continue
                     detail_rows.append({
-                        "hostname": hostname,
-                        "ip": ip,
-                        "os_family": os_fam or "OTHER",
+                        "hostname": r_host,
+                        "ip": r_ip,
+                        "os_family": r_fam or "OTHER",
                         "code": code,
                         "group": _col(row, i_grp),
                         "title": _col(row, i_title),
@@ -235,7 +294,7 @@ def _read_audit_file(task: tuple[str, dict[str, dict], bool]) -> dict:
                     })
     finally:
         wb.close()
-    return {"host_meta": (hostname, ip, os_fam), "rows": detail_rows}
+    return {"hosts_meta": hosts_meta, "rows": detail_rows}
 
 
 def export_review(sys_dir: str | Path, out_path: str | Path | None = None,
@@ -267,14 +326,20 @@ def export_review(sys_dir: str | Path, out_path: str | Path | None = None,
             sanitizer._progress_step(idx, total, "review")
 
     hosts_meta: list[tuple[str, str, str]] = []
+    seen_meta: set[tuple[str, str]] = set()
     detail_rows: list[dict] = []
     grouped_order: list[tuple[str, str]] = []
     grouped_map: dict[tuple[str, str], dict] = {}
 
     for item in parsed_files:
-        hostname, ip, os_fam = item["host_meta"]
-        hosts_meta.append((hostname, ip, os_fam))
+        item_hosts = item.get("hosts_meta") or ([item["host_meta"]] if "host_meta" in item else [])
+        for hostname, ip, os_fam in item_hosts:
+            if (hostname, ip) not in seen_meta:
+                hosts_meta.append((hostname, ip, os_fam))
+                seen_meta.add((hostname, ip))
         for rec in item["rows"]:
+            r_host = rec["hostname"]
+            r_ip = rec["ip"]
             detail_rows.append(rec)
             gk = (rec["os_family"], rec["code"])
             g = grouped_map.get(gk)
@@ -288,14 +353,14 @@ def export_review(sys_dir: str | Path, out_path: str | Path | None = None,
                     "criteria": rec["criteria"],
                     "method": rec["method"],
                     "status_keys": [rec["status_key"]],
-                    "hosts": [(hostname, ip)],
+                    "hosts": [(r_host, r_ip)],
                 }
                 grouped_map[gk] = g
                 grouped_order.append(gk)
             else:
                 g["status_keys"].append(rec["status_key"])
-                if (hostname, ip) not in g["hosts"]:
-                    g["hosts"].append((hostname, ip))
+                if (r_host, r_ip) not in g["hosts"]:
+                    g["hosts"].append((r_host, r_ip))
 
     project = _project_name(sdir, project_name)
     dst = Path(out_path) if out_path else (sdir / f"{project}_Audit_Review.xlsx")
@@ -469,33 +534,64 @@ def _apply_audit_file(task: tuple[str, dict[str, dict], dict[str, dict[str, dict
     touched = 0
     locked = False
     try:
-        ip = stem_ip
-        if not ip:
-            _, ip, _ = _host_info_from_wb(wb, af, mhosts)
-        host_updates = updates_by_ip.get(ip) or {}
-        if not host_updates or "Checklist" not in wb.sheetnames:
+        if "Checklist" not in wb.sheetnames:
             return {"file": af.name, "touched": 0, "locked": False}
         ws = wb["Checklist"]
         hdr = _header_map(ws)
+        c_ip = hdr.get("IP")
+        c_host = hdr.get("Hostname")
         c_code = hdr.get("Mã kiểm tra")
-        c_res = hdr.get("Kết quả") or build_audit.RESULT_COL
+        c_res = hdr.get("Kết quả") or (build_audit.U_RESULT_COL if c_ip is not None else build_audit.RESULT_COL)
         c_ev = hdr.get("Bằng chứng")
         c_note = hdr.get("Ghi chú")
         c_rec = hdr.get("Khuyến nghị khắc phục")
         if not c_code:
             return {"file": af.name, "touched": 0, "locked": False}
+
+        is_unified = c_ip is not None
+        host_to_ip: dict[str, str] = {}
+        file_updates: dict[str, dict] = {}
+        if is_unified:
+            for shost, sip, _ in _summary_hosts_from_wb(wb):
+                if shost and sip:
+                    host_to_ip[shost.casefold()] = sip
+            for mip, mrec in mhosts.items():
+                lbl = str(mrec.get("label") or "").strip()
+                if lbl and mip:
+                    host_to_ip.setdefault(lbl.casefold(), mip)
+        else:
+            ip = stem_ip
+            if not ip:
+                _, ip, _ = _host_info_from_wb(wb, af, mhosts)
+            file_updates = updates_by_ip.get(ip) or {}
+            if not file_updates:
+                return {"file": af.name, "touched": 0, "locked": False}
+
+        res_fills = {k: P(v[0]) for k, v in RESULT_FILL.items()}
+        res_fonts = {k: F(9, True, v[1]) for k, v in RESULT_FILL.items()}
+        fill_def = P("FFFFFFFF")
+        font_def = F(9, True, "FF000000")
+
         for r in range(7, ws.max_row + 1):
             code = str(ws.cell(r, c_code).value or "").strip()
-            upd = host_updates.get(code)
+            if not code:
+                continue
+            if is_unified:
+                row_ip = str(ws.cell(r, c_ip).value or "").strip()
+                if not row_ip and c_host:
+                    rhn = str(ws.cell(r, c_host).value or "").strip().casefold()
+                    row_ip = host_to_ip.get(rhn, "")
+                upd = (updates_by_ip.get(row_ip) or {}).get(code) if row_ip else None
+            else:
+                upd = file_updates.get(code)
             if not upd:
                 continue
             if upd.get("result"):
                 skey = _status_key(upd["result"])
                 label = RESULT_VI.get(skey, upd["result"])
                 rc = ws.cell(r, c_res, label)
-                fill_c, font_c = RESULT_FILL.get(skey, ("FFFFFFFF", "FF000000"))
-                rc.fill = P(fill_c)
-                rc.font = F(9, True, font_c)
+                rc.fill = res_fills.get(skey, fill_def)
+                rc.font = res_fonts.get(skey, font_def)
             if c_ev and upd.get("evidence"):
                 old_ev = str(ws.cell(r, c_ev).value or "").strip()
                 if not old_ev:

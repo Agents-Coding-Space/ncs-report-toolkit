@@ -543,9 +543,9 @@ def _os_groups(hosts):
     return g
 
 
-# Thứ tự + nhãn phụ lục theo họ HĐH. Chỉ sinh phụ lục cho họ có host thực tế.
+# Thứ tự + nhãn phụ lục theo họ HĐH. Chỉ sinh phụ lục cho họ có host thực tế, đánh liên tiếp từ A.
 APPX_ORDER = ("WIN", "LNX", "NET", "ESXI", "UNIX", "OTHER")
-APPX_LETTERS = "ABCDEF"
+APPX_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 APPX_FAMILY_LABEL = {
     "WIN": "WINDOWS",
     "LNX": "LINUX",
@@ -554,15 +554,39 @@ APPX_FAMILY_LABEL = {
     "UNIX": "UNIX",
     "OTHER": "HỆ ĐIỀU HÀNH KHÁC",
 }
+APPX_HEADING_SUFFIX = {
+    "WIN": "DÀNH CHO HỆ ĐIỀU HÀNH WINDOWS",
+    "LNX": "DÀNH CHO HỆ ĐIỀU HÀNH LINUX",
+    "NET": "DÀNH CHO THIẾT BỊ MẠNG",
+    "ESXI": "DÀNH CHO MÁY CHỦ ẢO HOÁ ESXI",
+    "UNIX": "DÀNH CHO HỆ ĐIỀU HÀNH UNIX",
+    "OTHER": "DÀNH CHO HỆ ĐIỀU HÀNH KHÁC",
+}
+
+
+def _present_families(os_groups) -> list[str]:
+    """Danh sách họ HĐH/thiết bị thực tế có host, sắp xếp theo APPX_ORDER."""
+    present = [fam for fam in APPX_ORDER if any(k[0] == fam for k in os_groups)]
+    for k in os_groups:
+        fam = k[0]
+        if fam and fam not in present:
+            present.append(fam)
+    return present
 
 
 def _appendix_plan(os_groups) -> list[tuple[str, tuple]]:
-    """[(nhãn phụ lục, key)] — A.1, A.2, B.1, C.1… theo họ HĐH có trong dữ liệu."""
+    """[(nhãn phụ lục, key)] — đánh liên tiếp từ A (A.1, A.2, B.1, …) theo các họ có thật."""
     plan: list[tuple[str, tuple]] = []
-    for fam, letter in zip(APPX_ORDER, APPX_LETTERS):
+    for fam, letter in zip(_present_families(os_groups), APPX_LETTERS):
         for i, key in enumerate(k for k in os_groups if k[0] == fam):
             plan.append((f"{letter}.{i + 1}", key))
     return plan
+
+
+def _cvss_appendix_letter(os_groups) -> str:
+    """Chữ cái dành cho phụ lục CVSS v3 (đứng ngay sau N họ HĐH/thiết bị thực tế)."""
+    idx = len(_present_families(os_groups))
+    return APPX_LETTERS[idx] if idx < len(APPX_LETTERS) else "Z"
 
 
 def _appendix_of(hosts) -> dict[str, str]:
@@ -619,7 +643,7 @@ def build(ctx: dict, out_docx: Path, template: Path,
     _fill_roadmap(doc, groups)
     _fill_conclusion(doc, meta, hosts, groups, stats, tot)
     _fill_appendix(doc, hosts, checklist)
-    _ensure_appendix_c(doc)
+    _ensure_appendix_c(doc, cvss_letter=_cvss_appendix_letter(_os_groups(hosts)))
     _strip_update_fields(doc)
 
     out_docx.parent.mkdir(parents=True, exist_ok=True)
@@ -1728,44 +1752,119 @@ def _appendix_os_label(key: tuple, os_groups: dict) -> str:
     return f"{os_norm} ({bench})" if bench else f"{os_norm} (Chưa xác định chuẩn)"
 
 
+def _find_cvss_heading(doc):
+    """Tìm paragraph Heading 2 của phụ lục CVSS v3 trong thân tài liệu."""
+    fallback = None
+    for ch in doc.element.body:
+        if ch.tag.split("}")[-1] != "p":
+            continue
+        p = Paragraph(ch, doc)
+        if _is_toc(p):
+            continue
+        up = (p.text or "").strip().upper()
+        if not up.startswith("PHỤ LỤC"):
+            continue
+        if "CVSS" in up:
+            return ch
+        if fallback is None and up.startswith("PHỤ LỤC C"):
+            fallback = ch
+    return fallback
+
+
 def _fill_appendix(doc, hosts, checklist):
-    """Mỗi nhóm HĐH thực tế → 1 khối phụ lục. Khối mẫu được nhân bản / xoá theo nhu cầu."""
+    """Dựng động PHỤ LỤC A, B, C… liên tiếp cho đúng các họ HĐH thực tế trước phụ lục CVSS."""
     os_groups = _os_groups(hosts)
+    fams = _present_families(os_groups)
     plan = _appendix_plan(os_groups)
 
     blocks = _collect_appendix_blocks(doc)
     if not blocks:
         return
 
-    # gán khối mẫu theo tiền tố heading (A/B); họ khác dùng khối A làm khuôn
-    by_prefix: dict[str, list] = {}
-    for blk in blocks:
-        by_prefix.setdefault(blk["prefix"], []).append(blk)
+    body = doc.element.body
+    children = list(body)
+    first_outer_idx = None
+    for i, ch in enumerate(children):
+        if ch.tag.split("}")[-1] != "p":
+            continue
+        p = Paragraph(ch, doc)
+        if _is_toc(p):
+            continue
+        txt = (p.text or "").strip()
+        if p.style is not None and p.style.name == "Heading 2" and txt.upper().startswith("PHỤ LỤC") \
+                and "CVSS" not in txt.upper():
+            first_outer_idx = i
+            break
 
-    used: set[int] = set()
+    cvss_el = _find_cvss_heading(doc)
+    if first_outer_idx is None:
+        return
+
+    # Khuôn mẫu Heading 2 phụ lục, đoạn mô tả đầu (nếu có) và 1 khối phụ lục bảng gộp
+    proto_h2 = copy.deepcopy(children[first_outer_idx])
+    proto_sub = next((b for b in blocks if len(b["tables"]) == 1), blocks[0])
+    proto_sub_els = [copy.deepcopy(el) for el in proto_sub["elements"]]
+
+    intro_els = []
+    first_sub_idx = blocks[0]["start"]
+    for el in children[first_outer_idx + 1:first_sub_idx]:
+        if el.tag.split("}")[-1] != "p":
+            continue
+        t = _p_text(el).strip()
+        if not t or t.startswith("Áp dụng cho") or t.startswith("[hostname") or "[IP]" in t:
+            continue
+        intro_els.append(copy.deepcopy(el))
+
+    # Xoá sạch toàn bộ phần phụ lục cũ từ PHỤ LỤC A đến ngay trước phụ lục CVSS (hoặc sectPr)
+    end_idx = children.index(cvss_el) if cvss_el is not None else len(children)
+    if cvss_el is None:
+        for i in range(first_outer_idx, len(children)):
+            if children[i].tag.split("}")[-1] == "sectPr":
+                end_idx = i
+                break
+        anchor = children[end_idx] if end_idx < len(children) else None
+    else:
+        anchor = cvss_el
+
+    for ch in children[first_outer_idx:end_idx]:
+        if ch.tag.split("}")[-1] != "sectPr":
+            delete_element(ch)
+
+    def _insert_before_anchor(el) -> None:
+        if anchor is not None:
+            anchor.addprevious(el)
+        else:
+            body.append(el)
+
+    plan_by_fam: dict[str, list[tuple[str, tuple]]] = {}
     for label, key in plan:
-        prefix = label.split(".")[0]
-        pool = by_prefix.get(prefix) or by_prefix.get("A") or blocks
-        idx = int(label.split(".")[1]) - 1
-        blk = pool[idx] if idx < len(pool) else None
-        if blk is None:
-            src = pool[-1] if pool else None
-            if src is None:
-                continue
-            blk = _clone_appendix_block(doc, src)
-            pool.append(blk)
-        used.add(id(blk))
-        _fill_appendix_block(doc, blk, os_groups[key], checklist, label,
-                             _appendix_os_label(key, os_groups))
+        plan_by_fam.setdefault(key[0], []).append((label, key))
 
-    # khối mẫu dư (không có host tương ứng) → xoá
-    for blk in blocks:
-        if id(blk) not in used:
-            for el in blk["elements"]:
-                delete_element(el)
+    for fam, letter in zip(fams, APPX_LETTERS):
+        h2_el = copy.deepcopy(proto_h2)
+        suffix = APPX_HEADING_SUFFIX.get(fam, APPX_HEADING_SUFFIX["OTHER"])
+        _set_para_text(
+            Paragraph(h2_el, doc),
+            f"PHỤ LỤC {letter}. KẾT QUẢ KIỂM TRA CẤU HÌNH AN TOÀN {suffix}",
+        )
+        _insert_before_anchor(h2_el)
+        if letter == "A":
+            for iel in intro_els:
+                _insert_before_anchor(copy.deepcopy(iel))
 
-    _drop_empty_outer_sections(doc, {k[0] for k in os_groups})
-    _remove_outer_appendix_apply_to(doc)
+        for label, key in plan_by_fam.get(fam, ()):
+            new_els = [copy.deepcopy(el) for el in proto_sub_els]
+            for el in new_els:
+                _insert_before_anchor(el)
+            blk = {
+                "elements": new_els,
+                "tables": [Table(ch, doc) for ch in new_els if ch.tag.split("}")[-1] == "tbl"],
+                "start": -1,
+                "prefix": letter,
+            }
+            _fill_appendix_block(doc, blk, os_groups[key], checklist, label,
+                                 _appendix_os_label(key, os_groups))
+
     _fix_toc_os_text(doc, os_groups)
     _rebind_detail_bookmarks(doc, hosts)
     _rebind_appendix_bookmarks(doc)
@@ -1913,12 +2012,17 @@ def _remove_outer_appendix_apply_to(doc) -> None:
 
 
 def _fix_toc_os_text(doc, os_groups):
-    """Thay token [Hệ điều hành áp dụng] trong TOC để bản --no-pdf cũng đúng."""
+    """Cập nhật tên HĐH và chữ cái phụ lục CVSS trong TOC tĩnh cho bản --no-pdf."""
     plan = {label: key for label, key in _appendix_plan(os_groups)}
+    cvss_letter = _cvss_appendix_letter(os_groups)
     for p in doc.paragraphs:
         if not _is_toc(p):
             continue
         txt = p.text or ""
+        if "CVSS" in txt.upper() and "PHỤ LỤC" in txt.upper():
+            for t in p._p.iter(qn("w:t")):
+                if t.text and re.search(r"PHỤ LỤC\s+[A-Z]\.", t.text):
+                    t.text = re.sub(r"PHỤ LỤC\s+[A-Z]\.", f"PHỤ LỤC {cvss_letter}.", t.text)
         if "[Hệ điều hành áp dụng]" not in txt:
             continue
         label = txt.strip().split(".")
@@ -2214,22 +2318,22 @@ def _set_cell_borders(cell, color: str = "BFBFBF") -> None:
     tcPr.append(borders)
 
 
-def _ensure_appendix_c(doc) -> None:
-    """Nếu 'PHỤ LỤC C. CÁC CHỈ SỐ ĐÁNH GIÁ THEO CVSS V3' trống → tự chèn giới thiệu + bảng 8 chỉ số."""
+def _ensure_appendix_c(doc, cvss_letter: str = "C") -> None:
+    """Cập nhật chữ cái phụ lục CVSS v3 (PHỤ LỤC B/C/E…) và chèn bảng 8 chỉ số nếu trống."""
+    cvss_el = _find_cvss_heading(doc)
+    if cvss_el is None:
+        return
+    p_cvss = Paragraph(cvss_el, doc)
+    cur_txt = (p_cvss.text or "").strip()
+    new_txt = re.sub(r"^PHỤ LỤC\s+[A-Z]\.", f"PHỤ LỤC {cvss_letter}.", cur_txt, flags=re.I)
+    if new_txt == cur_txt and not cur_txt.upper().startswith(f"PHỤ LỤC {cvss_letter}."):
+        new_txt = f"PHỤ LỤC {cvss_letter}. CÁC CHỈ SỐ ĐÁNH GIÁ THEO CVSS V3"
+    if new_txt != cur_txt:
+        _set_para_text(p_cvss, new_txt)
+
     body = doc.element.body
     children = list(body)
-    start = None
-    for i, ch in enumerate(children):
-        if ch.tag.split("}")[-1] != "p":
-            continue
-        p = Paragraph(ch, doc)
-        if _is_toc(p):
-            continue
-        if (p.text or "").strip().upper().startswith("PHỤ LỤC C"):
-            start = i
-            break
-    if start is None:
-        return
+    start = children.index(cvss_el)
 
     end = len(children)
     for i in range(start + 1, len(children)):
