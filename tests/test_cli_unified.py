@@ -1065,6 +1065,64 @@ def test_unified_audit_and_50host_benchmark(fails: list[str]) -> None:
         if not target_code or pass_map.get("10.0.0.1", 0) < 2:
             fails.append(f"report không cập nhật Pass riêng Host A (10.0.0.1): {pass_map}")
 
+        # A2. Regression: tồn tại cả <DuAn>_Audit.xlsx gộp lẫn <Host>-<IP>_Audit.xlsx lẻ cũ cùng lúc
+        host1_dir = next((u_root / "work" / "xlsx").glob("*10.0.0.1"))
+        stale_au = host1_dir / f"{host1_dir.name}_Audit.xlsx"
+        stale_ck = ck_mod.load(ROOT / "Assets" / "Checklist_Danh_gia_Goc.xlsx")
+        stale_h = nes_mod.Host(
+            ip="10.0.0.1", hostname="fixture-lnx-01",
+            os="Ubuntu 22.04", os_family="LNX",
+            audits=[nes_mod.Audit(code=target_code, check_name="Stale", result="ERROR",
+                                  actual_value="Stale evidence", host_ip="10.0.0.1")],
+        )
+        build_audit.build({"project": "UNI", "date": "10/12/2026", "hosts": [stale_h],
+                           "checklist": stale_ck, "meta": {}, "note": ""}, stale_au, unified=False)
+
+        found_w = audit_read.find_audit_workbooks(u_root / "work")
+        found_x = audit_read.find_audit_workbooks(u_root / "work" / "xlsx")
+        if [p.resolve() for p in found_w] != [au_path.resolve()] or [p.resolve() for p in found_x] != [au_path.resolve()]:
+            fails.append(f"find_audit_workbooks phải chỉ trả về file gộp {au_path}, có: work={found_w}, xlsx={found_x}")
+
+        stale_bytes_before = stale_au.read_bytes()
+        pr_rev = run_ncs(ws, "review", "UNI")
+        if pr_rev.returncode != 0:
+            fails.append(f"review UNI khi có file lẻ cũ thất bại: {_out_of(pr_rev)}")
+        else:
+            rev_u = u_root / "work" / "UNI_Audit_Review.xlsx"
+            wbr_u = load_workbook(rev_u, data_only=True)
+            ws_det_u = wbr_u["Chi tiết từng máy"]
+            det_keys = [
+                (str(ws_det_u.cell(rr, 3).value or "").strip(), str(ws_det_u.cell(rr, 5).value or "").strip())
+                for rr in range(7, ws_det_u.max_row + 1) if ws_det_u.cell(rr, 5).value
+            ]
+            wbr_u.close()
+            if len(det_keys) != len(set(det_keys)):
+                fails.append(f"review UNI bị nhân đôi dòng do đọc lẫn file lẻ cũ: {det_keys}")
+            if ("10.0.0.1", target_code) in det_keys:
+                fails.append(f"review UNI đọc nhầm trạng thái ERROR từ file lẻ cũ cho {target_code}")
+
+        pr_app_u = run_ncs(ws, "review", "UNI", "--apply")
+        if pr_app_u.returncode != 0:
+            fails.append(f"review UNI --apply khi có file lẻ cũ thất bại: {_out_of(pr_app_u)}")
+        if stale_au.read_bytes() != stale_bytes_before:
+            fails.append("review UNI --apply không được đụng vào file lẻ cũ")
+
+        pr_rep_u = run_ncs(ws, "report", "UNI", "--update-master")
+        if pr_rep_u.returncode != 0:
+            fails.append(f"report UNI --update-master khi có file lẻ cũ thất bại: {_out_of(pr_rep_u)}")
+        else:
+            wb_m2 = load_workbook(u_root / "work" / "xlsx" / "UNI_Master.xlsx", data_only=True)
+            ws_aud2 = wb_m2["Audit"]
+            p_after = next((int(ws_aud2.cell(rr, 7).value or 0) for rr in range(3, ws_aud2.max_row + 1)
+                            if str(ws_aud2.cell(rr, 3).value or "").strip() == "10.0.0.1"), 0)
+            wb_m2.close()
+            if p_after != pass_map.get("10.0.0.1", 0):
+                fails.append(f"report UNI bị file lẻ cũ ghi đè Pass 10.0.0.1: {p_after} != {pass_map.get('10.0.0.1')}")
+
+        pr_pa_warn = run_ncs(ws, "parse", "UNI", "--audit-only")
+        if pr_pa_warn.returncode != 0 or "file *_Audit.xlsx lẻ cũ" not in (pr_pa_warn.stdout or ""):
+            fails.append(f"parse UNI --audit-only thiếu cảnh báo file *_Audit.xlsx lẻ cũ: {_out_of(pr_pa_warn)}")
+
         # B. Benchmark 50 host (~5.000 dòng): 50 host x 100 tiêu chí = 5.000 dòng
         from openpyxl import Workbook as _WB
         ck_xl = ws / "bench_ck.xlsx"

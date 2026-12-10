@@ -19,7 +19,7 @@ from pathlib import Path
 from openpyxl import Workbook, load_workbook
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
 
-from . import build_audit, checklist as ck_mod, sanitizer
+from . import audit_read, build_audit, checklist as ck_mod, sanitizer
 from .theme import (AL, BORDER, F, P, P_CF, RESULT_FILL, RESULT_VI,
                     ROW_CAP, YELLOW, clip)
 from .xlsx_util import (add_dropdown, autoheight_all, cf_level, fit_height,
@@ -63,10 +63,7 @@ DET_TEXT_COLS = {2, 5, 6, 7, 10, 11, 12, 14, 15, 16}
 
 
 def _is_audit_file(p: Path) -> bool:
-    return (p.is_file()
-            and not p.name.startswith("~$")
-            and p.name.endswith("_Audit.xlsx")
-            and not p.name.endswith("_Audit_Review.xlsx"))
+    return audit_read.is_audit_file(p)
 
 
 def find_audit_systems(outputs_root: str | Path) -> dict[str, Path]:
@@ -304,7 +301,7 @@ def export_review(sys_dir: str | Path, out_path: str | Path | None = None,
     sdir = Path(sys_dir)
     if not sdir.is_dir():
         raise FileNotFoundError(f"Không thấy thư mục dự án: {sdir}")
-    audit_files = sorted(f for f in sdir.rglob("*_Audit.xlsx") if _is_audit_file(f))
+    audit_files = audit_read.find_audit_workbooks(sdir)
     if not audit_files:
         raise FileNotFoundError(f"Không có file *_Audit.xlsx nào trong {sdir}")
 
@@ -632,7 +629,7 @@ def apply_review(review_path: str | Path, sys_dir: str | Path | None = None,
         raise FileNotFoundError(f"Không thấy file review: {rpath}")
 
     sdir = Path(sys_dir) if sys_dir else rpath.parent
-    audit_files = sorted(f for f in sdir.rglob("*_Audit.xlsx") if _is_audit_file(f))
+    audit_files = audit_read.find_audit_workbooks(sdir)
     if not audit_files:
         raise FileNotFoundError(f"Không thấy file *_Audit.xlsx trong {sdir}")
 

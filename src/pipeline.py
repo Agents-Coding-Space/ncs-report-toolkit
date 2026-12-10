@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import (build_audit, build_master, build_va, checklist as ck_mod,
+from . import (audit_read, build_audit, build_master, build_va, checklist as ck_mod,
                config, cvss, grouping, master_input, nessus, naming, report,
                risk, theme, va_read)
 
@@ -739,6 +739,13 @@ def write_workbooks(ctx: dict, out_dir: Path, opts: Options, *,
             unified_au_path = str(au_res["path"])
             outputs["audit_workbook"] = unified_au_path
             print(f"      {unified_au_target.name}: {au_res['rows']} dòng ({len(hosts)} máy)")
+            stale_audits = [
+                p for p in sorted(out_dir.rglob("*_Audit.xlsx"))
+                if audit_read.is_audit_file(p) and p.resolve() != unified_au_target.resolve()
+            ]
+            if stale_audits:
+                print(f"  [WARN] Còn {len(stale_audits)} file *_Audit.xlsx lẻ cũ (vd {stale_audits[0].name}); "
+                      f"hệ thống ưu tiên dùng file gộp {unified_au_target.name}.")
         elif unified_au_target.is_file():
             unified_au_path = str(unified_au_target)
             outputs["audit_workbook"] = unified_au_path
@@ -1182,9 +1189,7 @@ def apply_audit_edits(ctx: dict, sys_dir: Path) -> int:
     by_ip = {h.ip: h for h in hosts if h.ip}
     by_name = {master_input.norm_name(h.label): h for h in hosts if h.label}
     n = 0
-    for f in sorted(Path(sys_dir).rglob("*_Audit.xlsx")):
-        if f.name.startswith("~$") or f.name.endswith("_Audit_Review.xlsx") or not f.is_file():
-            continue
+    for f in audit_read.find_audit_workbooks(sys_dir):
         data = audit_read.read(f)
         for w in data.get("warn") or []:
             print(f"  [WARN] {f.name}: {w}")

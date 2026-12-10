@@ -44,6 +44,86 @@ def _header_map(ws, row: int = HDR_ROW) -> dict[str, int]:
     return out
 
 
+def is_audit_file(path: Path) -> bool:
+    return (
+        path.is_file()
+        and not path.name.startswith("~$")
+        and path.name.endswith("_Audit.xlsx")
+        and not path.name.endswith("_Audit_Review.xlsx")
+    )
+
+
+def is_unified_audit(path: str | Path) -> bool:
+    """True nếu `*_Audit.xlsx` là bản gộp nhiều máy (sheet Checklist có cột IP/Hostname)."""
+    p = Path(path)
+    if not is_audit_file(p):
+        return False
+    wb = None
+    try:
+        wb = load_workbook(str(p), data_only=True, read_only=True)
+        if SHEET not in wb.sheetnames:
+            return False
+        ws = wb[SHEET]
+        hdr_row = next(ws.iter_rows(min_row=HDR_ROW, max_row=HDR_ROW, values_only=True), ())
+        names = {str(v).strip() for v in hdr_row if isinstance(v, str) and v.strip()}
+        return "IP" in names or "Hostname" in names
+    except Exception:
+        return False
+    finally:
+        if wb is not None:
+            wb.close()
+
+
+def find_audit_workbooks(sys_dir: str | Path) -> list[Path]:
+    """Trả danh sách `*_Audit.xlsx` cần đọc/cập nhật trong `sys_dir`.
+
+    Nếu có file Audit gộp (qua `manifest.json["audit_workbook"]` hoặc file `*_Audit.xlsx` ở
+    cấp gốc `sys_dir` / `sys_dir/xlsx/` có cột `IP`/`Hostname`), CHỈ trả về file gộp đó và
+    bỏ qua mọi `<Host>-<IP>_Audit.xlsx` lẻ cũ. Ngược lại fallback trả về các file lẻ.
+    """
+    import json
+
+    sdir = Path(sys_dir)
+    if sdir.is_file():
+        return [sdir] if is_audit_file(sdir) else []
+    if not sdir.is_dir():
+        return []
+
+    for man_p in (sdir / "manifest.json", sdir.parent / "manifest.json"):
+        if not man_p.is_file():
+            continue
+        try:
+            man = json.loads(man_p.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        rel_au = str(man.get("audit_workbook") or "").strip()
+        if not rel_au:
+            continue
+        raw_p = Path(rel_au)
+        for cand in (raw_p, man_p.parent / raw_p, sdir / raw_p):
+            if is_audit_file(cand) and is_unified_audit(cand):
+                return [cand]
+
+    top_cands: list[Path] = []
+    for base in (sdir, sdir / "xlsx"):
+        if base.is_dir():
+            top_cands.extend(sorted(p for p in base.glob("*_Audit.xlsx") if is_audit_file(p)))
+    unified = [p for p in top_cands if is_unified_audit(p)]
+    if unified:
+        seen: set[Path] = set()
+        out: list[Path] = []
+        for p in unified:
+            rp = p.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                out.append(p)
+        return out
+
+    all_cands = sorted(p for p in sdir.rglob("*_Audit.xlsx") if is_audit_file(p))
+    deep_unified = [p for p in all_cands if is_unified_audit(p)]
+    return deep_unified if deep_unified else all_cands
+
+
 def read(path: str | Path) -> dict:
     """Trả {rows: [...], warn: [...]}."""
     path = Path(path)
