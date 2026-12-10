@@ -548,6 +548,7 @@ def main() -> int:
         fails.extend(test_docx_inline_breaks_and_splits(tmp, san_mod))
         fails.extend(test_restore_default_goes_to_restored_dir(tmp, san_mod))
         fails.extend(test_large_nessus_performance(tmp, san_mod))
+        fails.extend(test_global_secret_map_and_scan_masking())
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -742,7 +743,7 @@ def test_nessus_extended_seed_and_discover(tmp: Path, san_mod) -> list[str]:
     mpath = tmp / "nessus_ext_map.json"
     san_mod.mask_path(ext_in, out_dir=masked_dir, map_path=mpath, include_nessus=True)
 
-    masked_file = masked_dir / "ext.nessus"
+    masked_file = masked_dir / "SCAN-01.nessus"
     try:
         ET.parse(str(masked_file))
     except ET.ParseError as exc:
@@ -821,9 +822,9 @@ def test_large_nessus_performance(tmp: Path, san_mod) -> list[str]:
     if leaks:
         fails.append(f"check_path file lớn còn {len(leaks)} rò rỉ: {leaks[:3]}")
     try:
-        ET.parse(str(masked_dir / "large.nessus"))
-    except ET.ParseError as exc:
-        fails.append(f"large.nessus sau mask lỗi XML: {exc}")
+        ET.parse(str(masked_dir / "SCAN-01.nessus"))
+    except (ET.ParseError, FileNotFoundError) as exc:
+        fails.append(f"large.nessus sau mask lỗi XML/thiếu file SCAN-01: {exc}")
     return fails
 
 
@@ -1010,6 +1011,85 @@ def test_docx_inline_breaks_and_splits(tmp: Path, san_mod) -> list[str]:
     if len(list(dr.element.body.iter(qn("w:br")))) != 2:
         fails.append("restore_path(.docx) làm mất <w:br/>")
     return fails
+
+
+def test_global_secret_map_and_scan_masking() -> list[str]:
+    """v2.0.1+: 2 hệ thống dùng chung 1 IP → cùng 1 IP giả trong map tổng;
+    stem file .nessus luôn thành SCAN-NN và giải mã ngược 1-to-1."""
+    import json as _json
+
+    fails: list[str] = []
+    tmp = Path(tempfile.mkdtemp(prefix="ncs_v202_global_"))
+    try:
+        from src import workspace as ws_mod
+
+        ws_mod.ensure_workspace(tmp)
+        shared_map = tmp / "projects" / "_shared" / ".secret_map.json"
+
+        # Hai hệ thống dùng chung 1 IP thật + cùng 1 stem .nessus.
+        for proj in ("1.AlphaSys", "2.BetaSys"):
+            root = tmp / "projects" / proj
+            (root / "work").mkdir(parents=True)
+            (root / "work" / "note.txt").write_text(
+                "Host SRV-SHARED01 IP 10.77.66.55\n", encoding="utf-8"
+            )
+            (root / "input").mkdir(parents=True, exist_ok=True)
+            _build_nessus(root / "input" / "KhachHangABC_CoreDB.nessus")
+
+        # Dùng CLI qua subprocess để đúng đường env NCS_ROOT.
+        import os as _os
+
+        def _run(*args: str) -> subprocess.CompletedProcess:
+            env = dict(_os.environ)
+            env["NCS_ROOT"] = str(tmp)
+            return subprocess.run([PY, "ncs.py", *args], cwd=str(ROOT), env=env,
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+        for proj in ("1.AlphaSys", "2.BetaSys"):
+            p = _run("mask", proj)
+            if p.returncode != 0:
+                fails.append(f"mask {proj} rc={p.returncode}\n{p.stdout}\n{p.stderr}")
+                return fails
+        if not shared_map.is_file():
+            fails.append("chưa tạo map tổng projects/_shared/.secret_map.json")
+            return fails
+
+        sm_data = _json.loads(shared_map.read_text(encoding="utf-8"))
+        fwd = sm_data.get("forward") or {}
+        fake_ip = fwd.get("10.77.66.55")
+        if not fake_ip:
+            fails.append(f"map tổng thiếu IP dùng chung 10.77.66.55: {fwd}")
+            return fails
+        # Cả hai thư mục mask phải chứa cùng fake IP (SYS-NN theo thứ tự đăng ký).
+        notes = sorted((tmp / "ai_workspace").rglob("note.txt"))
+        if len(notes) != 2:
+            fails.append(f"mask dùng chung IP: kỳ vọng 2 note.txt, có {notes}")
+        for n in notes:
+            if fake_ip not in n.read_text(encoding="utf-8"):
+                fails.append(f"note {n} không chứa fake IP dùng chung {fake_ip}: {n.read_text(encoding='utf-8')!r}")
+
+        # SCAN: stem gốc → SCAN-NN, không sót KhachHangABC ở tên lẫn nội dung.
+        p_nes = _run("mask", "1.AlphaSys", "--nessus-only")
+        if p_nes.returncode != 0:
+            fails.append(f"mask --nessus-only rc={p_nes.returncode}\n{p_nes.stdout}\n{p_nes.stderr}")
+        else:
+            nes_files = sorted((tmp / "ai_workspace").rglob("*.nessus"))
+            if not nes_files:
+                fails.append("mask --nessus-only không tạo file .nessus trong ai_workspace/")
+            for nf in nes_files:
+                if "KhachHangABC" in nf.name:
+                    fails.append(f"tên file .nessus sau mask vẫn lộ KhachHangABC: {nf.name}")
+                if "KhachHangABC" in nf.read_text(encoding="utf-8", errors="replace"):
+                    fails.append(f"nội dung .nessus sau mask vẫn lộ KhachHangABC: {nf}")
+            sm_data2 = _json.loads(shared_map.read_text(encoding="utf-8"))
+            scan_fake = (sm_data2.get("forward") or {}).get("KhachHangABC_CoreDB")
+            if not scan_fake or not str(scan_fake).startswith("SCAN-"):
+                fails.append(f"map thiếu stem→SCAN: {scan_fake!r}")
+            elif not any(f.name == f"{scan_fake}.nessus" for f in nes_files):
+                fails.append(f"không thấy file {scan_fake}.nessus, có {[f.name for f in nes_files]}")
+        return fails
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -164,6 +164,7 @@ class Host:
     vulns: list[Vuln] = field(default_factory=list)
     audits: list[Audit] = field(default_factory=list)
     audit_recommends: dict[str, str] = field(default_factory=dict)
+    source_files: list[str] = field(default_factory=list)
     # --- gắn từ `2. Danh mục tài sản` ---
     asset_id: str = ""
     role: str = ""
@@ -335,6 +336,7 @@ def parse_file(path: str | Path, counters: dict | None = None) -> list[Host]:
                 cur = Host()
                 cur.ip = el.get("name", "")
                 cur.scan_name = scan_name
+                cur.source_files = [path.name]
             continue
 
         # ---- end events
@@ -521,10 +523,14 @@ def parse_paths(paths: list[str | Path]) -> ScanResult:
                 tgt.cpes.extend(h.cpes)
                 tgt.system_type = tgt.system_type or h.system_type
                 tgt.virt_hint = tgt.virt_hint or h.virt_hint
+                for sf in h.source_files:
+                    if sf not in tgt.source_files:
+                        tgt.source_files.append(sf)
             else:
                 merged[key] = h
                 order.append(key)
     for h in merged.values():
+        h.source_files = sorted(set(h.source_files), key=lambda s: (s.casefold(), s))
         _fill_host_meta(h)
     return ScanResult(hosts=[merged[k] for k in order],
                       counters=counters,

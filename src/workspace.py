@@ -63,11 +63,200 @@ def workspace_root(root: Path | str | None = None) -> Path:
     return Path(env) if env else TOOLKIT_ROOT
 
 
+PROJECT_PREFIX_RE = re.compile(r"^\s*(\d+)\.\s*(.+)$")
+
+
+def parse_project_prefix(name: str) -> tuple[int | None, str]:
+    """Tách tiền tố số `N.` khỏi tên thư mục hệ thống.
+
+    Trả `(N, TenSauDauCham)` nếu khớp `^\\s*(\\d+)\\.\\s*(.+)$`, ngược lại
+    `(None, name)`.
+    """
+    m = PROJECT_PREFIX_RE.match(str(name or "").strip())
+    if not m:
+        return None, str(name or "").strip()
+    return int(m.group(1)), m.group(2).strip()
+
+
+def _sort_key_project(name: str) -> tuple:
+    num, bare = parse_project_prefix(name)
+    return (0, num, bare.casefold()) if num is not None else (1, 0, bare.casefold())
+
+
+def _rewrite_manifest_paths(manifest_path: Path, old_name: str, new_name: str) -> None:
+    """Cập nhật đường dẫn chứa tên dự án cũ trong manifest sau khi rename thư mục."""
+    if not manifest_path.is_file():
+        return
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+    changed = False
+
+    def _sub(v):
+        nonlocal changed
+        if isinstance(v, str) and old_name and old_name in v:
+            nv = v.replace(old_name, new_name)
+            if nv != v:
+                changed = True
+            return nv
+        if isinstance(v, list):
+            return [_sub(x) for x in v]
+        if isinstance(v, dict):
+            return {k: _sub(x) for k, x in v.items()}
+        return v
+
+    new_data = _sub(data)
+    if changed:
+        manifest_path.write_text(
+            json.dumps(new_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+
+def ensure_numbered_project_dirs(root: Path | str | None = None) -> dict[str, str]:
+    """Tự động gắn tiền tố `N.` cho thư mục hệ thống trong `projects/` chưa có số.
+
+    - Thư mục đã có `N.<Ten>` giữ nguyên đúng số `N`.
+    - Thư mục chưa có số (bỏ `_shared`, ẩn `.`/`~$`) sắp xếp A-Z/0-9
+      (case-insensitive) rồi gắn số tiếp nối sau số lớn nhất đã có.
+    - Cập nhật đường dẫn trong `manifest.json` nếu có.
+
+    Trả `{ten_cu: ten_moi}` cho các thư mục đã đổi tên.
+    """
+    base = workspace_root(root)
+    proj_root = base / PROJECTS_DIRNAME
+    if not proj_root.is_dir():
+        return {}
+    dirs = [
+        p for p in proj_root.iterdir()
+        if p.is_dir() and p.name != SHARED_DIRNAME and not p.name.startswith((".", "~$"))
+    ]
+    numbered = [p for p in dirs if parse_project_prefix(p.name)[0] is not None]
+    unnumbered = [p for p in dirs if parse_project_prefix(p.name)[0] is None]
+    if not unnumbered:
+        return {}
+    next_num = max([parse_project_prefix(p.name)[0] or 0 for p in numbered], default=0) + 1
+    unnumbered.sort(key=lambda p: (p.name.casefold(), p.name))
+    renamed: dict[str, str] = {}
+    for p in unnumbered:
+        new_name = f"{next_num}.{p.name}"
+        next_num += 1
+        dst = proj_root / new_name
+        if dst.exists():
+            continue
+        p.rename(dst)
+        renamed[p.name] = new_name
+        _rewrite_manifest_paths(dst / "work" / "manifest.json", p.name, new_name)
+    return renamed
+
+
+def get_masked_project_dirname(name: str, root: Path | str | None = None) -> str:
+    """Tên thư mục trong `ai_workspace/` tương ứng dự án thật `name`.
+
+    Tra map tổng (`projects/_shared/.secret_map.json`): token `SYS-NN` cho
+    tên đầy đủ hoặc phần sau dấu chấm, rồi ghép lại tiền tố số `N.`.
+    Chưa có map/thư mục mask → fallback thư mục cùng tiền tố số trong
+    `ai_workspace/`, cuối cùng là chính `name` (hành vi legacy).
+    """
+    raw = str(name or "").strip()
+    if not raw or raw == SHARED_DIRNAME:
+        return raw
+    if re.fullmatch(r"\d+\.SYS-\d+", raw, flags=re.I):
+        return raw
+    base = workspace_root(root)
+    num, bare = parse_project_prefix(raw)
+    shared_map = base / PROJECTS_DIRNAME / SHARED_DIRNAME / ".secret_map.json"
+    if shared_map.is_file():
+        try:
+            data = json.loads(shared_map.read_text(encoding="utf-8-sig"))
+            fwd = data.get("forward") or {}
+            token = str(fwd.get(raw) or fwd.get(bare) or "").strip()
+            if token:
+                return f"{num}.{token}" if num is not None else token
+        except Exception:
+            pass
+    ai_root = base / AI_DIRNAME
+    if num is not None and ai_root.is_dir():
+        for p in sorted(ai_root.iterdir(), key=lambda x: x.name.casefold()):
+            if not p.is_dir():
+                continue
+            n0, _b0 = parse_project_prefix(p.name)
+            if n0 == num and re.search(r"\.SYS-\d+$", p.name, flags=re.I):
+                return p.name
+    return raw
+
+
+def resolve_project_name(name: str, root: Path | str | None = None,
+                         *, masked: bool = False) -> str:
+    """Nhận diện dự án theo tên thật hoặc tên đã mask, trả tên thư mục thật trên đĩa.
+
+    - Nếu `name` khớp thư mục thật trong `projects/` → trả đúng tên đó.
+    - Nếu là tên mask dạng `N.SYS-NN` → tra Global SecretMap tổng
+      (`projects/_shared/.secret_map.json`) để về tên thật; fallback ghép
+      theo cùng tiền tố số khi chưa có map.
+    - Nếu là phần tên sau dấu chấm (`CoreApp`) → ghép với thư mục thật có
+      cùng phần sau dấu chấm.
+    Không tìm thấy → trả nguyên `name` đã strip.
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return raw
+    base = workspace_root(root)
+    proj_root = base / PROJECTS_DIRNAME
+    if raw != SHARED_DIRNAME and (proj_root / raw).is_dir():
+        return raw
+
+    # Tên mask N.SYS-NN: tra map tổng trước, fallback cùng prefix.
+    m = re.fullmatch(r"(\d+)\.SYS-(\d+)", raw, flags=re.I)
+    if m and proj_root.is_dir():
+        shared_map = proj_root / SHARED_DIRNAME / ".secret_map.json"
+        if shared_map.is_file():
+            try:
+                sm_data = json.loads(shared_map.read_text(encoding="utf-8-sig"))
+                rev = sm_data.get("reverse") or {}
+                token = f"SYS-{int(m.group(2)):02d}"
+                real = str(rev.get(token) or rev.get(token.upper()) or "").strip()
+                if real and (proj_root / real).is_dir():
+                    return real
+                # Map lưu full name `N.Ten` ở reverse; thử mọi key SYS tương ứng.
+                for fake, real_v in rev.items():
+                    if str(fake).upper() == token and str(real_v).strip():
+                        if (proj_root / str(real_v).strip()).is_dir():
+                            return str(real_v).strip()
+            except Exception:
+                pass
+        # Fallback: cùng tiền tố số trong projects/
+        for p in sorted(proj_root.iterdir(), key=lambda x: x.name.casefold()):
+            if not p.is_dir() or p.name == SHARED_DIRNAME or p.name.startswith((".", "~$")):
+                continue
+            num, _bare = parse_project_prefix(p.name)
+            if num == int(m.group(1)):
+                return p.name
+        ai_root = base / AI_DIRNAME
+        if (ai_root / raw).is_dir():
+            return raw
+
+    # Phần tên sau dấu chấm (không kèm số) hoặc tên chưa prefix.
+    if proj_root.is_dir():
+        num_raw, bare_raw = parse_project_prefix(raw)
+        target_bare = (bare_raw if num_raw is not None else raw).casefold()
+        for p in sorted(proj_root.iterdir(), key=lambda x: x.name.casefold()):
+            if not p.is_dir() or p.name == SHARED_DIRNAME or p.name.startswith((".", "~$")):
+                continue
+            _n, bare = parse_project_prefix(p.name)
+            if bare.casefold() == target_bare:
+                return p.name
+    return raw
+
+
 @dataclass(frozen=True)
 class ProjectPaths:
     name: str
     root_base: Path = field(default_factory=workspace_root)
     masked: bool = False
+    local_map: bool = False
 
     @property
     def projects_root(self) -> Path:
@@ -79,7 +268,9 @@ class ProjectPaths:
 
     @property
     def root(self) -> Path:
-        return (self.root_base / AI_DIRNAME / self.name) if self.masked else (self.projects_root / self.name)
+        if self.masked:
+            return self.root_base / AI_DIRNAME / get_masked_project_dirname(self.name, self.root_base)
+        return self.projects_root / self.name
 
     @property
     def input_dir(self) -> Path:
@@ -110,8 +301,21 @@ class ProjectPaths:
         return self.work_dir / "manifest.json"
 
     @property
-    def secret_map_path(self) -> Path:
+    def shared_secret_map_path(self) -> Path:
+        return self.projects_root / SHARED_DIRNAME / ".secret_map.json"
+
+    @property
+    def local_secret_map_path(self) -> Path:
         return self.projects_root / self.name / ".secret_map.json"
+
+    @property
+    def secret_map_path(self) -> Path:
+        """Map mặc định dùng chung toàn hệ thống (`projects/_shared/.secret_map.json`).
+
+        Truyền `local_map=True` khi tạo `ProjectPaths` để tách map riêng
+        trong `projects/<DuAn>/.secret_map.json` (cờ `--local-map` ở CLI).
+        """
+        return self.local_secret_map_path if self.local_map else self.shared_secret_map_path
 
     @property
     def project_json_path(self) -> Path:
@@ -119,7 +323,7 @@ class ProjectPaths:
 
     @property
     def ai_dir(self) -> Path:
-        return self.root_base / AI_DIRNAME / self.name
+        return self.root_base / AI_DIRNAME / get_masked_project_dirname(self.name, self.root_base)
 
     @property
     def review_xlsx_path(self) -> Path:
@@ -165,6 +369,23 @@ def init_project(name: str, *, root: Path | str | None = None, force: bool = Fal
         raise ValueError(f"Tên dự án không hợp lệ: {name!r}")
     base = workspace_root(root)
     ensure_workspace(base)
+    # Tự động gắn tiền tố N. tiếp nối sau số lớn nhất đã có (giữ nguyên N cũ).
+    ensure_numbered_project_dirs(base)
+    existing = resolve_project_name(clean_name, base)
+    if existing != clean_name and (base / PROJECTS_DIRNAME / existing).is_dir():
+        clean_name = existing
+    else:
+        num, bare = parse_project_prefix(clean_name)
+        if num is None:
+            proj_root = base / PROJECTS_DIRNAME
+            nums = []
+            if proj_root.is_dir():
+                for p in proj_root.iterdir():
+                    if p.is_dir() and p.name != SHARED_DIRNAME and not p.name.startswith((".", "~$")):
+                        n0, _b0 = parse_project_prefix(p.name)
+                        if n0 is not None:
+                            nums.append(n0)
+            clean_name = f"{(max(nums, default=0) + 1)}.{bare}"
     pp = ProjectPaths(clean_name, base)
     pp.input_dir.mkdir(parents=True, exist_ok=True)
     pp.work_dir.mkdir(parents=True, exist_ok=True)
@@ -219,8 +440,9 @@ def discover_projects(root: Path | str | None = None) -> list[str]:
     if not proj_root.is_dir():
         return []
     return sorted(
-        p.name for p in proj_root.iterdir()
-        if p.is_dir() and p.name != SHARED_DIRNAME and not p.name.startswith((".", "~$"))
+        (p.name for p in proj_root.iterdir()
+         if p.is_dir() and p.name != SHARED_DIRNAME and not p.name.startswith((".", "~$"))),
+        key=_sort_key_project,
     )
 
 

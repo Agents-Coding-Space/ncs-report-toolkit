@@ -33,6 +33,126 @@ ASSET_FIRST = master_input.ASSET_FIRST
 ASSET_COL = master_input.ASSET_COL
 ASSET_ID_COL = master_input.ASSET_ID_COL
 HIGHLIGHT_ASSET_FILL = "FFFFEB9C"
+SCAN_HEADER = "Scan"
+
+
+def _asset_header_col(ws, name: str) -> int | None:
+    want = master_input._asset_header(name)
+    for c in range(1, max(ws.max_column, ASSET_ID_COL) + 1):
+        if master_input._asset_header(ws.cell(ASSET_HDR_ROW, c).value) == want:
+            return c
+    return None
+
+
+def _copy_cell_style(src_cell, dst_cell) -> None:
+    import copy as _copy
+
+    if src_cell is None:
+        return
+    try:
+        dst_cell.font = _copy.copy(src_cell.font)
+    except Exception:
+        pass
+    try:
+        dst_cell.fill = _copy.copy(src_cell.fill)
+    except Exception:
+        pass
+    try:
+        dst_cell.border = _copy.copy(src_cell.border)
+    except Exception:
+        pass
+    try:
+        dst_cell.alignment = _copy.copy(src_cell.alignment)
+    except Exception:
+        pass
+    try:
+        dst_cell.number_format = src_cell.number_format
+    except Exception:
+        pass
+    try:
+        dst_cell.protection = _copy.copy(src_cell.protection)
+    except Exception:
+        pass
+
+
+def _ensure_scan_column_and_fill(ws, hosts, declared=None) -> int:
+    """Đảm bảo có cột `Scan` cuối bảng Danh mục tài sản và điền tên file .nessus.
+
+    - Tìm header `Scan` ở dòng `ASSET_HDR_ROW`; chưa có → thêm ở cột cuối
+      (sau cột header cuối có dữ liệu), copy style từ cột header liền kề trái.
+    - Điền `", ".join(h.source_files)` theo IP/hostname khớp với `declared`
+      (hoặc theo chính danh sách hosts khi không có declared).
+    Trả số cột Scan.
+    """
+    scan_col = _asset_header_col(ws, SCAN_HEADER)
+    if scan_col is None:
+        last_col = ASSET_ID_COL
+        for c in range(1, ws.max_column + 1):
+            if str(ws.cell(ASSET_HDR_ROW, c).value or "").strip():
+                last_col = max(last_col, c)
+        scan_col = last_col + 1
+        hdr = ws.cell(ASSET_HDR_ROW, scan_col, SCAN_HEADER)
+        # Copy style từ cột header liền kề trái (Asset_ID hoặc cột cuối cùng).
+        ref = ws.cell(ASSET_HDR_ROW, scan_col - 1)
+        if ref is not None and (ref.value not in (None, "") or scan_col - 1 <= ASSET_ID_COL):
+            _copy_cell_style(ref, hdr)
+        hdr.value = SCAN_HEADER
+        letter = get_column_letter(scan_col)
+        ref_width = None
+        try:
+            ref_width = ws.column_dimensions[get_column_letter(scan_col - 1)].width
+        except Exception:
+            ref_width = None
+        if ref_width:
+            ws.column_dimensions[letter].width = ref_width
+        else:
+            ws.column_dimensions[letter].width = 28
+
+    by_ip: dict[str, int] = {}
+    by_name: dict[str, int] = {}
+    if declared:
+        for rec in declared:
+            try:
+                r = int(rec.get("row"))
+            except (TypeError, ValueError):
+                continue
+            if rec.get("ip"):
+                by_ip.setdefault(str(rec["ip"]).strip(), r)
+            if rec.get("hostname"):
+                by_name.setdefault(_norm(str(rec["hostname"])), r)
+    # Bổ sung vị trí theo IP/hostname hiện có trên sheet (phòng khi declared thiếu).
+    ip_col = _asset_header_col(ws, "Địa chỉ IP") or ASSET_COL["ip"]
+    hn_col = _asset_header_col(ws, "Tên máy chủ / Hostname") or ASSET_COL["hostname"]
+    filled_rows: set[int] = set()
+    for r in range(ASSET_FIRST, ws.max_row + 1):
+        ip_v = str(ws.cell(r, ip_col).value or "").strip()
+        hn_v = str(ws.cell(r, hn_col).value or "").strip()
+        if ip_v:
+            by_ip.setdefault(ip_v, r)
+        if hn_v:
+            by_name.setdefault(_norm(hn_v), r)
+
+    for h in hosts or []:
+        files = [str(x).strip() for x in (getattr(h, "source_files", None) or []) if str(x).strip()]
+        if not files:
+            continue
+        r = by_ip.get(str(getattr(h, "ip", "") or "").strip()) or by_name.get(_norm(str(getattr(h, "label", "") or "")))
+        if r is None:
+            continue
+        cell = ws.cell(r, scan_col)
+        cell.value = ", ".join(sorted(set(files), key=lambda s: (s.casefold(), s)))
+        # Đồng bộ font/border/wrap với ô IP cùng dòng (nếu có style).
+        ref = ws.cell(r, ip_col)
+        try:
+            import copy as _copy
+
+            cell.font = _copy.copy(ref.font)
+            cell.border = _copy.copy(ref.border)
+            cell.alignment = _copy.copy(ref.alignment)
+        except Exception:
+            pass
+        filled_rows.add(r)
+    return scan_col
 
 
 def _norm_txt(s: str) -> str:
@@ -202,6 +322,7 @@ def build(ctx: dict, out_path: Path, template: Path | None = None,
     matched = _reconcile(ws_asset, hosts, declared)
     _write_asset_ids(ws_asset, declared)
     _autofill_assets(ws_asset, hosts, declared)
+    _ensure_scan_column_and_fill(ws_asset, hosts, declared)
     _fit_header(ws_asset, _sheet_widths(ws_asset), ASSET_HDR_ROW, ASSET_HDR_ROW, size=11)
     _autofill_info(wb[master_input.INFO_SHEET], hosts, ctx.get("date") or "")
     _apply_survey_cf(wb)
@@ -241,6 +362,7 @@ def export_assets_sheet(hosts, out_path: Path, *, base_master: Path | None = Non
         matched = _reconcile(ws_asset, hosts, declared)
         _write_asset_ids(ws_asset, declared)
         filled = _autofill_assets(ws_asset, hosts, declared)
+        _ensure_scan_column_and_fill(ws_asset, hosts, declared)
 
         for r in range(ASSET_FIRST, ws_asset.max_row + 1):
             stt_v = str(ws_asset.cell(r, 1).value or "").strip().casefold()
@@ -363,6 +485,9 @@ def update_metrics_only(ctx: dict, master_path: Path) -> dict:
     benchmark = ((ctx.get("meta") or {}).get("benchmark") or "").strip()
 
     asset_name = master_input.find_asset_sheet(wb)
+    if asset_name is not None:
+        # Chỉ bổ sung/điền cột Scan cuối bảng; không sửa dữ liệu khảo sát khác.
+        _ensure_scan_column_and_fill(wb[asset_name], hosts, ctx.get("declared"))
     highlighted = (
         highlight_reported_assets(wb[asset_name], hosts)
         if asset_name is not None

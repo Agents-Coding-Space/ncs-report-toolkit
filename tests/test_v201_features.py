@@ -79,7 +79,14 @@ def _prepare_master(dst: Path, *, version=_UNSET, issued=_UNSET) -> None:
 def _setup_project(ws: Path, name: str) -> Path:
     p = run_ncs(ws, "init", name)
     assert p.returncode == 0, _out_of(p)
-    root = ws / "projects" / name
+    # init tự gắn tiền tố số (vd `1.MERGEDEMO`); resolve theo phần sau dấu chấm.
+    proj_root = ws / "projects"
+    cands = sorted(
+        (d for d in proj_root.iterdir()
+         if d.is_dir() and (d.name == name or d.name.endswith(f".{name}"))),
+        key=lambda d: d.name.casefold(),
+    )
+    root = cands[0] if cands else proj_root / name
     shutil.copy2(FIX / "fixture_small.nessus", root / "input" / "scan.nessus")
     _prepare_master(root / "input" / f"Master_{name}.xlsx")
     return root
@@ -185,7 +192,7 @@ def test_merge_audit_preserves_manual_edits_and_report_reads_merged(tmp_path):
     p_parse = run_ncs(ws, "parse", "MERGEDEMO", "--force")
     assert p_parse.returncode == 0, _out_of(p_parse)
     work_dir = root / "work"
-    unified_before = work_dir / "xlsx" / "MERGEDEMO_Audit.xlsx"
+    unified_before = work_dir / "xlsx" / f"{root.name}_Audit.xlsx"
     assert unified_before.is_file()
 
     ck = ck_mod.load(ROOT / "Assets" / "Checklist_Danh_gia_Goc.xlsx")
@@ -206,7 +213,7 @@ def test_merge_audit_preserves_manual_edits_and_report_reads_merged(tmp_path):
     assert p_merge.returncode == 0, _out_of(p_merge)
     assert "gộp 2 file" in p_merge.stdout
 
-    merged = work_dir / "xlsx" / "MERGEDEMO_Audit.xlsx"
+    merged = work_dir / "xlsx" / f"{root.name}_Audit.xlsx"
     assert merged.is_file()
     assert audit_read.is_unified_audit(merged)
 
@@ -252,7 +259,7 @@ def test_merge_audit_preserves_manual_edits_and_report_reads_merged(tmp_path):
     assert custom2["result"] == "Lỗi thực thi" and custom2["n"] == 2
 
     man = json.loads((work_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert str(man.get("audit_workbook") or "").replace("\\", "/").endswith("MERGEDEMO_Audit.xlsx")
+    assert str(man.get("audit_workbook") or "").replace("\\", "/").endswith(f"{root.name}_Audit.xlsx")
     assert "merge_audit" in (man.get("stages_done") or [])
 
     # Mặc định giữ file lẻ; --archive-legacy mới chuyển sang _legacy_audit/.
@@ -263,7 +270,7 @@ def test_merge_audit_preserves_manual_edits_and_report_reads_merged(tmp_path):
 
     p_rep = run_ncs(ws, "report", "MERGEDEMO")
     assert p_rep.returncode == 0, _out_of(p_rep)
-    docx_path = root / "report" / "MERGEDEMO_Report.docx"
+    docx_path = root / "report" / f"{root.name}_Report.docx"
     assert docx_path.is_file() and docx_path.stat().st_size > 1000
     doc = Document(str(docx_path))
     info_tbls = [t for t in doc.tables if "Tên tài liệu" in (t.rows[0].cells[0].text or "")]
@@ -378,9 +385,9 @@ def test_parse_out_external_dir_and_audit_only(tmp_path):
     p = run_ncs(ws, "parse", "PARSEOUT", "--out", str(out_dir))
     assert p.returncode == 0, _out_of(p)
 
-    out_work = out_dir / "PARSEOUT" / "work"
-    assert (out_work / "xlsx" / "PARSEOUT_Audit.xlsx").is_file()
-    assert (out_work / "xlsx" / "PARSEOUT_Master.xlsx").is_file()
+    out_work = out_dir / root.name / "work"
+    assert (out_work / "xlsx" / f"{root.name}_Audit.xlsx").is_file()
+    assert (out_work / "xlsx" / f"{root.name}_Master.xlsx").is_file()
     assert list((out_work / "xlsx").rglob("*_VA.xlsx"))
     assert (out_work / "manifest.json").is_file()
     # Không ghi đè/không tạo output trong projects/<DuAn>/work/.
@@ -390,9 +397,9 @@ def test_parse_out_external_dir_and_audit_only(tmp_path):
     out2 = tmp_path / "external_audit"
     p2 = run_ncs(ws, "parse", "PARSEOUT", "--out", str(out2), "--audit-only")
     assert p2.returncode == 0, _out_of(p2)
-    xlsx2 = out2 / "PARSEOUT" / "work" / "xlsx"
-    assert (xlsx2 / "PARSEOUT_Audit.xlsx").is_file()
-    assert not (xlsx2 / "PARSEOUT_Master.xlsx").exists()
+    xlsx2 = out2 / root.name / "work" / "xlsx"
+    assert (xlsx2 / f"{root.name}_Audit.xlsx").is_file()
+    assert not (xlsx2 / f"{root.name}_Master.xlsx").exists()
 
 
 # --------------------------------------------------------------- unmask --force
@@ -404,10 +411,10 @@ def test_unmask_force_resyncs_unchanged_files(tmp_path):
     p_parse = run_ncs(ws, "parse", "FORCEDEMO", "--mask")
     assert p_parse.returncode == 0, _out_of(p_parse)
 
-    work_audit = root / "work" / "xlsx" / "FORCEDEMO_Audit.xlsx"
+    work_audit = root / "work" / "xlsx" / f"{root.name}_Audit.xlsx"
     assert work_audit.is_file()
-    assert (root / ".secret_map.json").is_file()
-    assert list((ws / "ai_workspace" / "FORCEDEMO").rglob("*_Audit.xlsx"))
+    assert (ws / "projects" / "_shared" / ".secret_map.json").is_file()
+    assert list((ws / "ai_workspace").rglob("*_Audit.xlsx"))
 
     p_force = run_ncs(ws, "unmask", "FORCEDEMO", "--force")
     assert p_force.returncode == 0, _out_of(p_force)

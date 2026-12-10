@@ -46,3 +46,4 @@ scratch/
 99-work/
 ~$*
 *.tmp
+projects/_shared/.secret_map.json

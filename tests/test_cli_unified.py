@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,32 @@ def _out_of(p: subprocess.CompletedProcess) -> str:
     return f"rc={p.returncode}\nSTDOUT:\n{p.stdout}\nSTDERR:\n{p.stderr}"
 
 
+def _project_root(ws_root: Path, bare: str) -> Path:
+    """Thư mục thật của project sau khi init tự gắn tiền tố số (vd `1.DEMO`)."""
+    exact = ws_root / "projects" / bare
+    if exact.is_dir():
+        return exact
+    proj_root = ws_root / "projects"
+    if proj_root.is_dir():
+        cands = sorted(
+            (p for p in proj_root.iterdir()
+             if p.is_dir() and (p.name == bare or p.name.endswith(f".{bare}"))),
+            key=lambda p: p.name.casefold(),
+        )
+        if cands:
+            return cands[0]
+    return exact
+
+
+def _ai_root(ws_root: Path, prefix_num: int) -> Path:
+    """Thư mục ai_workspace/<N.SYS-NN> theo tiền tố số N (không phụ thuộc thứ tự SYS)."""
+    ai = ws_root / "ai_workspace"
+    for cand in sorted(ai.glob(f"{prefix_num}.*")):
+        if cand.is_dir():
+            return cand
+    return ai / f"{prefix_num}.SYS-01"
+
+
 def _prepare_master(dst: Path) -> None:
     shutil.copy2(MASTER_TPL, dst)
     wb = load_workbook(dst)
@@ -71,7 +98,7 @@ def main() -> int:
             fails.append(f"ncs.py init thất bại: {_out_of(p0)}")
 
         p1 = run_ncs(tmp, "init", "DEMO")
-        demo_root = tmp / "projects" / "DEMO"
+        demo_root = tmp / "projects" / "1.DEMO"
         pjson = demo_root / "input" / "project.json"
         if p1.returncode != 0 or not pjson.is_file():
             fails.append(f"ncs.py init DEMO thất bại: {_out_of(p1)}")
@@ -98,9 +125,9 @@ def main() -> int:
             fails.append(f"ncs.py parse DEMO --mask thất bại: {_out_of(p2)}")
 
         work_dir = demo_root / "work"
-        ai_dir = tmp / "ai_workspace" / "DEMO"
-        smap_path = demo_root / ".secret_map.json"
-        unified_audit = work_dir / "xlsx" / "DEMO_Audit.xlsx"
+        ai_dir = tmp / "ai_workspace" / "1.SYS-01"
+        smap_path = tmp / "projects" / "_shared" / ".secret_map.json"
+        unified_audit = work_dir / "xlsx" / "1.DEMO_Audit.xlsx"
         if not (work_dir / "manifest.json").is_file():
             fails.append("parse không tạo work/manifest.json")
         if not list((work_dir / "xlsx").rglob("*_VA.xlsx")):
@@ -111,11 +138,11 @@ def main() -> int:
         if split_audits:
             fails.append(f"parse mới không được đẻ thêm <Host>-<IP>_Audit.xlsx lẻ: {split_audits}")
         if not ai_dir.is_dir() or not list(ai_dir.rglob("*_VA.xlsx")) or not list(ai_dir.rglob("*_Audit.xlsx")):
-            fails.append("parse --mask không tạo đủ _VA/_Audit sạch trong ai_workspace/DEMO/")
+            fails.append("parse --mask không tạo đủ _VA/_Audit sạch trong ai_workspace/1.SYS-01/")
         if not smap_path.is_file():
-            fails.append("parse --mask không tạo projects/DEMO/.secret_map.json")
+            fails.append("parse --mask không tạo projects/_shared/.secret_map.json (map tổng)")
         if list(ai_dir.rglob("*.nessus")):
-            fails.append("ai_workspace/DEMO/ không được chứa .nessus")
+            fails.append("ai_workspace/1.SYS-01/ không được chứa .nessus")
         if (tmp / "Restored").exists() or (tmp / "Masked").exists():
             fails.append("Luồng mới không được tạo Restored/ hay Masked/")
 
@@ -157,9 +184,9 @@ def main() -> int:
 
         # parse lại không --force phải tạo DEMO_v2 (không ghi đè DEMO/work/)
         p2_v2 = run_ncs(tmp, "parse", "DEMO")
-        if p2_v2.returncode != 0 or not (tmp / "projects" / "DEMO_v2" / "work" / "manifest.json").is_file():
+        if p2_v2.returncode != 0 or not (tmp / "projects" / "1.DEMO_v2" / "work" / "manifest.json").is_file():
             fails.append(f"parse lại không --force phải tạo DEMO_v2: {_out_of(p2_v2)}")
-        shutil.rmtree(tmp / "projects" / "DEMO_v2", ignore_errors=True)
+        shutil.rmtree(tmp / "projects" / "1.DEMO_v2", ignore_errors=True)
 
         # 3. review DEMO --mask (incremental + giữ nguyên ánh xạ cũ + chỉ check 1 file mới)
         time.sleep(0.05)
@@ -168,12 +195,12 @@ def main() -> int:
             fails.append(f"ncs.py review DEMO --mask thất bại: {_out_of(p3)}")
         elif "cập nhật 1 file" not in (p3.stdout or "") or "Kiểm tra chống rò rỉ (1 file): 0 rò rỉ" not in (p3.stdout or ""):
             fails.append(f"review --mask phải chỉ check đúng 1 file mới sinh: {_out_of(p3)}")
-        rev_work = work_dir / "DEMO_Audit_Review.xlsx"
+        rev_work = work_dir / "1.DEMO_Audit_Review.xlsx"
         if not rev_work.is_file():
             fails.append(f"review không tạo {rev_work}")
         rev_ai = next((f for f in ai_dir.glob("*_Audit_Review.xlsx")), None)
         if rev_ai is None:
-            fails.append("review --mask không đẩy Audit_Review.xlsx sang ai_workspace/DEMO/")
+            fails.append("review --mask không đẩy Audit_Review.xlsx sang ai_workspace/1.SYS-01/")
 
         smap_after_rev = json.loads(smap_path.read_text(encoding="utf-8"))
         if smap_after_rev["forward"].get("10.0.0.1") != ip1_fake or smap_after_rev["forward"].get("10.0.0.2") != ip2_fake:
@@ -267,11 +294,11 @@ def main() -> int:
         if "chưa --apply" not in (p_rep.stdout or ""):
             fails.append(f"report DEMO phải in [WARN] Audit_Review chưa --apply: {_out_of(p_rep)}")
 
-        rep_docx = demo_root / "report" / "DEMO_Report.docx"
-        rep_master = demo_root / "report" / "DEMO_Master.xlsx"
-        rep_pdf = demo_root / "report" / "DEMO_Report.pdf"
+        rep_docx = demo_root / "report" / "1.DEMO_Report.docx"
+        rep_master = demo_root / "report" / "1.DEMO_Master.xlsx"
+        rep_pdf = demo_root / "report" / "1.DEMO_Report.pdf"
         if not rep_docx.is_file() or rep_docx.stat().st_size < 1000:
-            fails.append("report không sinh DEMO_Report.docx trong projects/DEMO/report/")
+            fails.append("report không sinh DEMO_Report.docx trong projects/1.DEMO/report/")
         if rep_master.exists():
             fails.append("report mặc định không được sinh bản DEMO_Master.xlsx thứ hai trong report/")
         if rep_pdf.exists():
@@ -473,6 +500,9 @@ def main() -> int:
 
         # 16. Sửa Host A trực tiếp trong DEMO_Audit.xlsx + Benchmark hiệu năng 50 host (~5.000 dòng)
         test_unified_audit_and_50host_benchmark(fails)
+
+        # 17. Đánh số thư mục hệ thống + mask N.SYS-NN + cột Scan trong Master (v2.0.1+)
+        test_numbering_masked_dirs_and_scan_column(fails)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -495,15 +525,15 @@ def test_mask_include_nessus_masks_input_dir(
     san_mod,
     fails: list[str],
 ) -> None:
-    # A. Sau parse: mask DEMO --include-nessus mask cả input/*.nessus sang ai_workspace/DEMO/input/
+    # A. Sau parse: mask DEMO --include-nessus mask cả input/*.nessus sang ai_workspace/1.SYS-01/input/
     pm = run_ncs(tmp, "mask", "DEMO", "--include-nessus")
     ai_in = ai_dir / "input"
-    masked_nes = ai_in / "scan.nessus"
+    masked_nes = ai_in / "SCAN-01.nessus"
     if pm.returncode != 0 or not masked_nes.is_file():
-        fails.append(f"mask DEMO --include-nessus không sinh ai_workspace/DEMO/input/scan.nessus: {_out_of(pm)}")
+        fails.append(f"mask DEMO --include-nessus không sinh ai_workspace/1.SYS-01/input/scan.nessus: {_out_of(pm)}")
         return
     if (ai_in / "project.json").exists() or (ai_in / "Master_DEMO.xlsx").exists():
-        fails.append("ai_workspace/DEMO/input/ chỉ được chứa *.nessus, không được copy project.json hay Master*.xlsx")
+        fails.append("ai_workspace/1.SYS-01/input/ chỉ được chứa *.nessus, không được copy project.json hay Master*.xlsx")
 
     nes_txt = masked_nes.read_text(encoding="utf-8", errors="replace")
     try:
@@ -518,7 +548,7 @@ def test_mask_include_nessus_masks_input_dir(
             fails.append(f"scan.nessus sau mask vẫn lộ dữ liệu thật: {real_tok!r}")
     leaks_nes = san_mod.check_path(ai_in, smap_path)
     if leaks_nes:
-        fails.append(f"check_path ai_workspace/DEMO/input/ báo rò rỉ: {leaks_nes}")
+        fails.append(f"check_path ai_workspace/1.SYS-01/input/ báo rò rỉ: {leaks_nes}")
 
     pst_after = run_ncs(tmp, "status", "DEMO")
     if pst_after.returncode != 0 or "ai_workspace có" in (pst_after.stdout or ""):
@@ -531,7 +561,7 @@ def test_mask_include_nessus_masks_input_dir(
         fails.append(f"review --mask sau --include-nessus phải chỉ check 1 file incremental: {_out_of(pr_inc)}")
 
     pu_dry = run_ncs(tmp, "unmask", "DEMO", "--include-nessus", "--dry-run")
-    if pu_dry.returncode != 0 or "scan.nessus" in (pu_dry.stdout or "") or (demo_root / "work" / "input").exists():
+    if pu_dry.returncode != 0 or "SCAN-01.nessus" in (pu_dry.stdout or "") or (demo_root / "work" / "input").exists():
         fails.append(f"unmask DEMO --include-nessus không được đồng bộ input/scan.nessus về work/: {_out_of(pu_dry)}")
 
     # B. Trước parse: chỉ có projects/PREPARSE/input/scan.nessus vẫn chạy được mask PREPARSE --include-nessus
@@ -539,15 +569,15 @@ def test_mask_include_nessus_masks_input_dir(
     if p_pre_init.returncode != 0:
         fails.append(f"init PREPARSE thất bại: {_out_of(p_pre_init)}")
         return
-    pre_root = tmp / "projects" / "PREPARSE"
+    pre_root = _project_root(tmp, "PREPARSE")
     shutil.copy2(FIX / "fixture_small.nessus", pre_root / "input" / "scan.nessus")
     p_pre_mask = run_ncs(tmp, "mask", "PREPARSE", "--include-nessus")
-    ai_pre_nes = tmp / "ai_workspace" / "PREPARSE" / "input" / "scan.nessus"
-    smap_pre = pre_root / ".secret_map.json"
+    ai_pre_nes = _ai_root(tmp, int(pre_root.name.split(".")[0])) / "input" / "SCAN-01.nessus"
+    smap_pre = tmp / "projects" / "_shared" / ".secret_map.json"
     if p_pre_mask.returncode != 0 or not ai_pre_nes.is_file() or not smap_pre.is_file():
         fails.append(f"mask PREPARSE --include-nessus trước parse thất bại: {_out_of(p_pre_mask)}")
         return
-    leaks_pre = san_mod.check_path(tmp / "ai_workspace" / "PREPARSE", smap_pre)
+    leaks_pre = san_mod.check_path(_ai_root(tmp, int(pre_root.name.split(".")[0])), smap_pre)
     if leaks_pre:
         fails.append(f"PREPARSE --include-nessus còn rò rỉ: {leaks_pre}")
 
@@ -555,12 +585,12 @@ def test_mask_include_nessus_masks_input_dir(
     if run_ncs(tmp, "init", "NES_ONLY").returncode != 0:
         fails.append("init NES_ONLY thất bại")
         return
-    nes_root = tmp / "projects" / "NES_ONLY"
+    nes_root = _project_root(tmp, "NES_ONLY")
     shutil.copy2(FIX / "fixture_small.nessus", nes_root / "input" / "scan.nessus")
     p_no = run_ncs(tmp, "mask", "NES_ONLY", "--nessus-only")
-    ai_no_dir = tmp / "ai_workspace" / "NES_ONLY"
-    ai_no_nes = ai_no_dir / "input" / "scan.nessus"
-    smap_no = nes_root / ".secret_map.json"
+    ai_no_dir = _ai_root(tmp, int(nes_root.name.split(".")[0]))
+    ai_no_nes = ai_no_dir / "input" / "SCAN-01.nessus"
+    smap_no = tmp / "projects" / "_shared" / ".secret_map.json"
     if p_no.returncode != 0 or not ai_no_nes.is_file() or not smap_no.is_file():
         fails.append(f"mask NES_ONLY --nessus-only thất bại: {_out_of(p_no)}")
         return
@@ -573,7 +603,7 @@ def test_mask_include_nessus_masks_input_dir(
     if san_mod.check_path(ai_no_dir, smap_no):
         fails.append("NES_ONLY --nessus-only còn rò rỉ trong ai_workspace/NES_ONLY/")
 
-    # D. --nessus-only trên DEMO đã có work/ & .secret_map.json: giữ map cũ và không đụng ai_workspace/DEMO/xlsx/
+    # D. --nessus-only trên DEMO đã có work/ & .secret_map.json: giữ map cũ và không đụng ai_workspace/1.SYS-01/xlsx/
     masked_nes.unlink()
     xlsx_mtimes = {
         p: p.stat().st_mtime_ns
@@ -589,10 +619,10 @@ def test_mask_include_nessus_masks_input_dir(
     if ip1_fake not in demo_no_txt or ip2_fake not in demo_no_txt:
         fails.append("mask DEMO --nessus-only không giữ nguyên ánh xạ IP giả cũ")
     if san_mod.check_path(ai_in, smap_path):
-        fails.append("mask DEMO --nessus-only còn rò rỉ trong ai_workspace/DEMO/input/")
+        fails.append("mask DEMO --nessus-only còn rò rỉ trong ai_workspace/1.SYS-01/input/")
     for p, mt_before in xlsx_mtimes.items():
         if not p.exists() or p.stat().st_mtime_ns != mt_before:
-            fails.append(f"mask DEMO --nessus-only đã đụng vào ai_workspace/DEMO/xlsx/{p.name}")
+            fails.append(f"mask DEMO --nessus-only đã đụng vào ai_workspace/1.SYS-01/xlsx/{p.name}")
             break
 
     # E. --nessus-only khi dự án chưa có *.nessus phải báo lỗi rõ & trả exit code 2
@@ -608,7 +638,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
         if run_ncs(ws, "init", "SAFE").returncode != 0:
             fails.append("init SAFE thất bại")
             return
-        s_root = ws / "projects" / "SAFE"
+        s_root = _project_root(ws, "SAFE")
         shutil.copy2(FIX / "fixture_small.nessus", s_root / "input" / "scan.nessus")
 
         # Master có 5 thiết bị nhưng .nessus chỉ quét 2 host (10.0.0.1, 10.0.0.2)
@@ -633,7 +663,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
         if run_ncs(ws, "parse", "SAFE").returncode != 0:
             fails.append("parse SAFE thất bại")
             return
-        work_master = s_root / "work" / "xlsx" / "SAFE_Master.xlsx"
+        work_master = s_root / "work" / "xlsx" / f"{s_root.name}_Master.xlsx"
         if not work_master.is_file():
             fails.append("parse SAFE không sinh work/xlsx/SAFE_Master.xlsx")
             return
@@ -692,10 +722,10 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
         master_sha_after = hashlib.sha256(work_master.read_bytes()).hexdigest()
         if master_sha_after != master_sha_before:
             fails.append("report mặc định đã sửa/ghi đè work/xlsx/SAFE_Master.xlsx!")
-        safe_docx = s_root / "report" / "SAFE_Report.docx"
+        safe_docx = s_root / "report" / f"{s_root.name}_Report.docx"
         if not safe_docx.is_file():
             fails.append("report SAFE mặc định không sinh SAFE_Report.docx")
-        if (s_root / "report" / "SAFE_Report.pdf").exists() or (s_root / "report" / "SAFE_Master.xlsx").exists():
+        if (s_root / "report" / f"{s_root.name}_Report.pdf").exists() or (s_root / "report" / f"{s_root.name}_Master.xlsx").exists():
             fails.append("report SAFE mặc định không được sinh PDF hay Master bản thứ hai trong report/")
         if safe_docx.is_file():
             doc_s = Document(str(safe_docx))
@@ -714,7 +744,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
                     fails.append(f"SAFE_Report.docx thiếu nội dung từ work/xlsx/SAFE_Master.xlsx: {must!r}")
 
         # C. Sửa *_VA.xlsx & SAFE_Audit.xlsx -> chạy report --update-master --master-only (Numbers-Only)
-        au_f = s_root / "work" / "xlsx" / "SAFE_Audit.xlsx"
+        au_f = s_root / "work" / "xlsx" / f"{s_root.name}_Audit.xlsx"
         wb_au = load_workbook(au_f)
         ws_au = wb_au["Checklist"]
         au_hdr = {str(ws_au.cell(6, c).value or "").strip(): c for c in range(1, ws_au.max_column + 1)}
@@ -750,7 +780,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
             return
         if safe_docx.stat().st_mtime_ns != docx_mtime_before:
             fails.append("--master-only không được tạo lại SAFE_Report.docx")
-        if not list((s_root / "work" / "xlsx").glob("SAFE_Master_backup_*.xlsx")):
+        if not list((s_root / "work" / "xlsx").glob(f"{s_root.name}_Master_backup_*.xlsx")):
             fails.append("--update-master phải tạo backup SAFE_Master_backup_*.xlsx")
         _check_asset_highlight(work_master, "after --update-master")
 
@@ -787,7 +817,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
         time.sleep(0.05)
         if run_ncs(ws, "parse", "SAFE", "--va-only").returncode != 0:
             fails.append("parse SAFE --va-only thất bại")
-        if (ws / "projects" / "SAFE_v2").exists():
+        if (ws / "projects" / f"{s_root.name}_v2").exists():
             fails.append("parse --va-only không được tạo SAFE_v2")
         if va_f.stat().st_mtime_ns == va_f_mtime or au_f.stat().st_mtime_ns != au_f_mtime or work_master.stat().st_mtime_ns != ms_f_mtime:
             fails.append("parse --va-only không được đụng *_Audit.xlsx hay *_Master.xlsx")
@@ -811,7 +841,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
             fails.append("review SAFE thất bại")
         if run_ncs(ws, "mask", "SAFE", "--master-only").returncode != 0:
             fails.append("mask SAFE --master-only thất bại")
-        ai_safe = ws / "ai_workspace" / "SAFE"
+        ai_safe = _ai_root(ws, int(s_root.name.split(".")[0]))
         if not list((ai_safe / "xlsx").glob("*_Master.xlsx")) or list(ai_safe.rglob("*_VA.xlsx")) or list(ai_safe.glob("*_Audit_Review.xlsx")):
             fails.append("mask SAFE --master-only chỉ được sinh *_Master.xlsx trong ai_workspace/SAFE/")
         if run_ncs(ws, "mask", "SAFE", "--review-only").returncode != 0:
@@ -827,7 +857,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
         audit_masked_hits = [p for p in ai_safe.rglob("*_Audit.xlsx") if not p.name.endswith("_Audit_Review.xlsx")]
         if len(audit_masked_hits) != 1:
             fails.append(f"mask SAFE --audit-only phải có đúng 1 file *_Audit.xlsx gộp, có: {audit_masked_hits}")
-        leaks_safe = san_mod.check_path(ai_safe, s_root / ".secret_map.json")
+        leaks_safe = san_mod.check_path(ai_safe, ws / "projects" / "_shared" / ".secret_map.json")
         if leaks_safe:
             fails.append(f"ai_workspace/SAFE sau các lần mask --*-only còn rò rỉ: {leaks_safe[:5]}")
 
@@ -835,7 +865,7 @@ def test_master_safe_update_highlight_and_only_flags(san_mod, fails: list[str]) 
         ms_before_dx = work_master.stat().st_mtime_ns
         time.sleep(0.05)
         pr_dx = run_ncs(ws, "report", "SAFE", "--docx-only")
-        if pr_dx.returncode != 0 or work_master.stat().st_mtime_ns != ms_before_dx or (s_root / "report" / "SAFE_Report.pdf").exists():
+        if pr_dx.returncode != 0 or work_master.stat().st_mtime_ns != ms_before_dx or (s_root / "report" / f"{s_root.name}_Report.pdf").exists():
             fails.append(f"report --docx-only sai: {_out_of(pr_dx)}")
 
         if run_ncs(ws, "init", "NO_DOCX").returncode == 0:
@@ -852,7 +882,7 @@ def test_masked_pipeline_and_unmask_docx(san_mod, fails: list[str]) -> None:
         if run_ncs(ws, "init", "DEMO").returncode != 0:
             fails.append("init DEMO (masked pipeline) thất bại")
             return
-        demo_root = ws / "projects" / "DEMO"
+        demo_root = ws / "projects" / "1.DEMO"
         scan_in = demo_root / "input" / "scan.nessus"
         shutil.copy2(FIX / "fixture_small.nessus", scan_in)
         _prepare_master(demo_root / "input" / "Master_DEMO.xlsx")
@@ -872,17 +902,17 @@ def test_masked_pipeline_and_unmask_docx(san_mod, fails: list[str]) -> None:
             fails.append("masked flow: trước parse không được có work/manifest.json")
 
         p_pm = run_ncs(ws, "parse", "DEMO", "--masked")
-        ai_root = ws / "ai_workspace" / "DEMO"
+        ai_root = ws / "ai_workspace" / "1.SYS-01"
         if p_pm.returncode != 0 or not (ai_root / "manifest.json").is_file() \
                 or not list((ai_root / "xlsx").rglob("*_VA.xlsx")) \
-                or not (ai_root / "xlsx" / "DEMO_Audit.xlsx").is_file():
+                or not (ai_root / "xlsx" / "1.DEMO_Audit.xlsx").is_file():
             fails.append(f"masked flow: parse DEMO --masked thất bại hoặc thiếu DEMO_Audit.xlsx gộp: {_out_of(p_pm)}")
             return
         if (demo_root / "work" / "manifest.json").exists() or list((demo_root / "work").rglob("*.xlsx")):
             fails.append("masked flow: parse --masked không được ghi vào projects/DEMO/work/")
 
         p_rm = run_ncs(ws, "review", "DEMO", "--masked")
-        if p_rm.returncode != 0 or not (ai_root / "DEMO_Audit_Review.xlsx").is_file():
+        if p_rm.returncode != 0 or not (ai_root / "1.SYS-01_Audit_Review.xlsx").is_file():
             fails.append(f"masked flow: review DEMO --masked thất bại: {_out_of(p_rm)}")
             return
         p_ram = run_ncs(ws, "review", "DEMO", "--masked", "--apply")
@@ -891,14 +921,14 @@ def test_masked_pipeline_and_unmask_docx(san_mod, fails: list[str]) -> None:
             return
 
         p_repm = run_ncs(ws, "report", "DEMO", "--masked")
-        ai_docx = ai_root / "report" / "DEMO_Report.docx"
+        ai_docx = ai_root / "report" / "1.SYS-01_Report.docx"
         if p_repm.returncode != 0 or not ai_docx.is_file() or ai_docx.stat().st_size < 1000:
             fails.append(f"masked flow: report DEMO --masked thất bại: {_out_of(p_repm)}")
             return
-        if (demo_root / "report" / "DEMO_Report.docx").exists():
+        if (demo_root / "report" / "1.DEMO_Report.docx").exists():
             fails.append("masked flow: report --masked không được ghi vào projects/DEMO/report/")
 
-        smap_p = demo_root / ".secret_map.json"
+        smap_p = ws / "projects" / "_shared" / ".secret_map.json"
         leaks_doc = san_mod.check_path(ai_docx, smap_p)
         if leaks_doc:
             fails.append(f"masked flow: ai_workspace/DEMO/report/DEMO_Report.docx còn rò rỉ: {leaks_doc[:5]}")
@@ -907,12 +937,12 @@ def test_masked_pipeline_and_unmask_docx(san_mod, fails: list[str]) -> None:
         p_ud = run_ncs(ws, "unmask", "DEMO", "--dry-run")
         if p_ud.returncode != 0 or "DEMO_Report.docx" not in (p_ud.stdout or ""):
             fails.append(f"masked flow: unmask --dry-run thiếu DEMO_Report.docx: {_out_of(p_ud)}")
-        if (demo_root / "report" / "DEMO_Report.docx").exists():
+        if (demo_root / "report" / "1.DEMO_Report.docx").exists():
             fails.append("masked flow: unmask --dry-run không được tạo projects/DEMO/report/DEMO_Report.docx")
 
         # 3. unmask -> tạo projects/DEMO/report/DEMO_Report.docx bản thật & không đụng input/scan.nessus
         p_u = run_ncs(ws, "unmask", "DEMO")
-        real_docx = demo_root / "report" / "DEMO_Report.docx"
+        real_docx = demo_root / "report" / "1.DEMO_Report.docx"
         if p_u.returncode != 0 or not real_docx.is_file():
             fails.append(f"masked flow: unmask DEMO thất bại hoặc thiếu DEMO_Report.docx thật: {_out_of(p_u)}")
             return
@@ -995,7 +1025,7 @@ def test_assets_command(fails: list[str]) -> None:
         if run_ncs(ws, "init", "PROJ_A").returncode != 0:
             fails.append("init PROJ_A thất bại")
             return
-        shutil.copy2(FIX / "fixture_small.nessus", ws / "projects" / "PROJ_A" / "input" / "scan.nessus")
+        shutil.copy2(FIX / "fixture_small.nessus", _project_root(ws, "PROJ_A") / "input" / "scan.nessus")
         base_ms = ws / "base_partial.xlsx"
         _prepare_master(base_ms)
         wb_b = load_workbook(base_ms)
@@ -1005,7 +1035,7 @@ def test_assets_command(fails: list[str]) -> None:
         wb_b.close()
 
         p_pa = run_ncs(ws, "assets", "PROJ_A", "--base", str(base_ms))
-        pa_out = ws / "projects" / "PROJ_A" / "work" / "PROJ_A_Assets.xlsx"
+        pa_out = _project_root(ws, "PROJ_A") / "work" / f"{_project_root(ws, 'PROJ_A').name}_Assets.xlsx"
         if p_pa.returncode != 0 or not pa_out.is_file():
             fails.append(f"ncs.py assets PROJ_A --base thất bại: {_out_of(p_pa)}")
             return
@@ -1025,13 +1055,13 @@ def test_unified_audit_and_50host_benchmark(fails: list[str]) -> None:
         if run_ncs(ws, "init", "UNI").returncode != 0:
             fails.append("init UNI thất bại")
             return
-        u_root = ws / "projects" / "UNI"
+        u_root = _project_root(ws, "UNI")
         shutil.copy2(FIX / "fixture_small.nessus", u_root / "input" / "scan.nessus")
         _prepare_master(u_root / "input" / "Master_UNI.xlsx")
         if run_ncs(ws, "parse", "UNI").returncode != 0:
             fails.append("parse UNI thất bại")
             return
-        au_path = u_root / "work" / "xlsx" / "UNI_Audit.xlsx"
+        au_path = u_root / "work" / "xlsx" / f"{u_root.name}_Audit.xlsx"
         if not au_path.is_file():
             fails.append("parse UNI không tạo UNI_Audit.xlsx")
             return
@@ -1057,7 +1087,7 @@ def test_unified_audit_and_50host_benchmark(fails: list[str]) -> None:
         if pr.returncode != 0:
             fails.append(f"report UNI --update-master thất bại: {_out_of(pr)}")
             return
-        wb_m = load_workbook(u_root / "work" / "xlsx" / "UNI_Master.xlsx", data_only=True)
+        wb_m = load_workbook(u_root / "work" / "xlsx" / f"{u_root.name}_Master.xlsx", data_only=True)
         ws_aud = wb_m["Audit"]
         pass_map = {str(ws_aud.cell(rr, 3).value or "").strip(): int(ws_aud.cell(rr, 7).value or 0)
                     for rr in range(3, ws_aud.max_row + 1) if ws_aud.cell(rr, 3).value}
@@ -1088,7 +1118,7 @@ def test_unified_audit_and_50host_benchmark(fails: list[str]) -> None:
         if pr_rev.returncode != 0:
             fails.append(f"review UNI khi có file lẻ cũ thất bại: {_out_of(pr_rev)}")
         else:
-            rev_u = u_root / "work" / "UNI_Audit_Review.xlsx"
+            rev_u = u_root / "work" / f"{u_root.name}_Audit_Review.xlsx"
             wbr_u = load_workbook(rev_u, data_only=True)
             ws_det_u = wbr_u["Chi tiết từng máy"]
             det_keys = [
@@ -1111,7 +1141,7 @@ def test_unified_audit_and_50host_benchmark(fails: list[str]) -> None:
         if pr_rep_u.returncode != 0:
             fails.append(f"report UNI --update-master khi có file lẻ cũ thất bại: {_out_of(pr_rep_u)}")
         else:
-            wb_m2 = load_workbook(u_root / "work" / "xlsx" / "UNI_Master.xlsx", data_only=True)
+            wb_m2 = load_workbook(u_root / "work" / "xlsx" / f"{u_root.name}_Master.xlsx", data_only=True)
             ws_aud2 = wb_m2["Audit"]
             p_after = next((int(ws_aud2.cell(rr, 7).value or 0) for rr in range(3, ws_aud2.max_row + 1)
                             if str(ws_aud2.cell(rr, 3).value or "").strip() == "10.0.0.1"), 0)
@@ -1173,6 +1203,174 @@ def test_unified_audit_and_50host_benchmark(fails: list[str]) -> None:
             fails.append(f"Benchmark 50 host quá chậm: build={gen_s:.2f}s, read={read_s:.2f}s")
     finally:
         shutil.rmtree(ws, ignore_errors=True)
+
+
+def _scan_col_values(master_path: Path) -> dict[str, str]:
+    """Đọc cột Scan (nếu có) ở cuối sheet Danh mục tài sản → {IP: giá trị Scan}."""
+    from src import master_input
+
+    wb = load_workbook(master_path, data_only=True)
+    try:
+        name = master_input.find_asset_sheet(wb) or master_input.ASSET_SHEET
+        ws = wb[name]
+        hdr = master_input.ASSET_HDR_ROW
+        scan_col = None
+        ip_col = master_input.ASSET_COL["ip"]
+        for c in range(1, ws.max_column + 1):
+            v = str(ws.cell(hdr, c).value or "").strip()
+            if v.casefold() == "scan":
+                scan_col = c
+            if v == "Địa chỉ IP":
+                ip_col = c
+        if scan_col is None:
+            return {}
+        out: dict[str, str] = {}
+        for r in range(master_input.ASSET_FIRST, ws.max_row + 1):
+            ip = str(ws.cell(r, ip_col).value or "").strip()
+            if ip:
+                out[ip] = str(ws.cell(r, scan_col).value or "").strip()
+        return out
+    finally:
+        wb.close()
+
+
+def test_numbering_masked_dirs_and_scan_column(fails: list[str]) -> None:
+    from src import workspace as ws_mod
+
+    ws = Path(tempfile.mkdtemp(prefix="ncs_v202_num_"))
+    try:
+        if run_ncs(ws, "init").returncode != 0:
+            fails.append("init (numbering test) thất bại")
+            return
+        proj_root = ws / "projects"
+        # 1.CoreApp đã có số; AlphaSys/BetaSys chưa có số -> A-Z: AlphaSys=2, BetaSys=3.
+        for name in ("BetaSys", "AlphaSys", "1.CoreApp"):
+            (proj_root / name / "input").mkdir(parents=True, exist_ok=True)
+            (proj_root / name / "work").mkdir(parents=True, exist_ok=True)
+            (proj_root / name / "work" / "note.txt").write_text(
+                f"Host trong {name} IP 10.88.77.66\n", encoding="utf-8"
+            )
+        renamed = ws_mod.ensure_numbered_project_dirs(ws)
+        expected = {"AlphaSys": "2.AlphaSys", "BetaSys": "3.BetaSys"}
+        if renamed != expected:
+            fails.append(f"ensure_numbered_project_dirs sai: {renamed!r}, cần {expected!r}")
+        for new_name in ("2.AlphaSys", "3.BetaSys", "1.CoreApp"):
+            if not (proj_root / new_name).is_dir():
+                fails.append(f"thiếu thư mục đã đánh số {new_name}/")
+
+        # Manifest cũ trỏ đường dẫn cũ phải được cập nhật sang tên mới.
+        man_path = proj_root / "2.AlphaSys" / "work" / "manifest.json"
+        man_path.write_text(json.dumps(
+            {"project": "AlphaSys", "nessus_paths": ["projects/AlphaSys/input/scan.nessus"]},
+            ensure_ascii=False,
+        ), encoding="utf-8")
+        # (manifest vừa tạo sau rename không nằm trong diện rewrite; tạo lại scenario rename)
+        (proj_root / "GammaSys").mkdir()
+        (proj_root / "GammaSys" / "work").mkdir(parents=True, exist_ok=True)
+        (proj_root / "GammaSys" / "work" / "manifest.json").write_text(json.dumps(
+            {"project": "GammaSys", "nessus_paths": ["projects/GammaSys/input/scan.nessus"]},
+            ensure_ascii=False,
+        ), encoding="utf-8")
+        ws_mod.ensure_numbered_project_dirs(ws)
+        gamma_man = proj_root / "4.GammaSys" / "work" / "manifest.json"
+        if not gamma_man.is_file():
+            fails.append("rename GammaSys không tạo 4.GammaSys/work/manifest.json")
+        else:
+            g = json.loads(gamma_man.read_text(encoding="utf-8"))
+            if "4.GammaSys" not in str(g.get("nessus_paths")):
+                fails.append(f"manifest chưa cập nhật đường dẫn sau rename: {g}")
+
+        # Mask cả 3 hệ thống -> ai_workspace/1.SYS-01, 2.SYS-02, 3.SYS-03 (giữ số N).
+        for proj in ("1.CoreApp", "2.AlphaSys", "3.BetaSys"):
+            p = run_ncs(ws, "mask", proj)
+            if p.returncode != 0:
+                fails.append(f"mask {proj} (numbering) rc={p.returncode}\n{p.stdout}\n{p.stderr}")
+                return
+        ai_root = ws / "ai_workspace"
+        masked_dirs = sorted(d.name for d in ai_root.iterdir() if d.is_dir())
+        # SYS-NN theo thứ tự đăng ký mask đầu tiên; kiểm tra đủ 3 thư mục N.SYS-NN với N=1,2,3.
+        nums = sorted(int(d.split(".")[0]) for d in masked_dirs if re.fullmatch(r"\d+\.SYS-\d+", d))
+        if nums != [1, 2, 3] or len(masked_dirs) != 3:
+            fails.append(f"thư mục mask sai: {masked_dirs}")
+        # Unmask theo tên mask phải trả đúng file về thư mục thật tương ứng.
+        a_masked = next(d for d in ai_root.iterdir() if d.name.startswith("2.SYS-"))
+        p_u = run_ncs(ws, "unmask", a_masked.name)
+        if p_u.returncode != 0:
+            fails.append(f"unmask theo tên mask {a_masked.name} rc={p_u.returncode}\n{p_u.stdout}\n{p_u.stderr}")
+        else:
+            restored = proj_root / "2.AlphaSys" / "work" / "note.txt"
+            if not restored.is_file() or "AlphaSys" not in restored.read_text(encoding="utf-8"):
+                fails.append("unmask theo tên mask không khôi phục đúng 2.AlphaSys/work/note.txt")
+
+        # ---- Cột Scan trong Master: parse + assets + round-trip masked ------
+        ws2 = Path(tempfile.mkdtemp(prefix="ncs_v202_scan_"))
+        try:
+            if run_ncs(ws2, "init", "SCAN").returncode != 0:
+                fails.append("init (scan test) thất bại")
+                return
+            s_root = _project_root(ws2, "SCAN")
+            shutil.copy2(FIX / "fixture_small.nessus", s_root / "input" / "KhachHangABC_CoreDB.nessus")
+            _prepare_master(s_root / "input" / "Master_SCAN.xlsx")
+            p_parse = run_ncs(ws2, "parse", "SCAN", "--force")
+            if p_parse.returncode != 0:
+                fails.append(f"parse SCAN rc={p_parse.returncode}\n{p_parse.stdout}\n{p_parse.stderr}")
+                return
+            master_out = s_root / "work" / "xlsx" / f"{s_root.name}_Master.xlsx"
+            scan_vals = _scan_col_values(master_out)
+            if not scan_vals:
+                fails.append("Master sau parse thiếu cột Scan hoặc ô Scan trống")
+            elif any("KhachHangABC_CoreDB.nessus" not in v for v in scan_vals.values()):
+                fails.append(f"cột Scan sau parse sai tên file nguồn: {scan_vals}")
+
+            assets_out = ws2 / "assets_scan.xlsx"
+            p_assets = run_ncs(ws2, "assets", "--nessus", str(s_root / "input" / "KhachHangABC_CoreDB.nessus"),
+                               "--out", str(assets_out))
+            if p_assets.returncode != 0:
+                fails.append(f"assets SCAN rc={p_assets.returncode}\n{p_assets.stdout}\n{p_assets.stderr}")
+            else:
+                av = _scan_col_values(assets_out)
+                if not av or any("KhachHangABC_CoreDB.nessus" not in v for v in av.values()):
+                    fails.append(f"cột Scan sau assets sai: {av}")
+
+            # Round-trip masked: mask --nessus-only -> parse --masked -> unmask.
+            p_mask_nes = run_ncs(ws2, "mask", "SCAN", "--nessus-only")
+            if p_mask_nes.returncode != 0:
+                fails.append(f"mask --nessus-only SCAN rc={p_mask_nes.returncode}\n{p_mask_nes.stdout}\n{p_mask_nes.stderr}")
+                return
+            masked_nes = sorted((ws2 / "ai_workspace").rglob("SCAN-*.nessus"))
+            if not masked_nes or any("KhachHangABC" in f.name for f in masked_nes):
+                fails.append(f"mask --nessus-only không sinh SCAN-*.nessus sạch: {[f.name for f in masked_nes]}")
+                return
+            p_pm = run_ncs(ws2, "parse", "SCAN", "--masked")
+            if p_pm.returncode != 0:
+                fails.append(f"parse --masked SCAN rc={p_pm.returncode}\n{p_pm.stdout}\n{p_pm.stderr}")
+                return
+            # Master masked nằm trong ai_workspace/<N.SYS-NN>/ hoặc ai_workspace/SCAN (legacy fallback).
+            masked_masters = sorted((ws2 / "ai_workspace").rglob("*_Master.xlsx"))
+            if not masked_masters:
+                fails.append("parse --masked không sinh Master trong ai_workspace/")
+                return
+            mvals = _scan_col_values(masked_masters[0])
+            # SCAN token phải xuất hiện, KHÔNG còn tên gốc.
+            if mvals and any("KhachHangABC" in v for v in mvals.values()):
+                fails.append(f"Master masked vẫn lộ tên .nessus gốc trong cột Scan: {mvals}")
+            if mvals and not any("SCAN-" in v for v in mvals.values()):
+                fails.append(f"Cột Scan masked thiếu token SCAN-*: {mvals}")
+
+            p_um = run_ncs(ws2, "unmask", "SCAN")
+            if p_um.returncode != 0:
+                fails.append(f"unmask SCAN rc={p_um.returncode}\n{p_um.stdout}\n{p_um.stderr}")
+            else:
+                # Sau unmask, Master thật phải khôi phục tên file gốc trong cột Scan.
+                # (sync có thể ghi đè work/xlsx/SCAN_Master.xlsx từ bản masked đã giải mã)
+                back = _scan_col_values(master_out)
+                if back and any("KhachHangABC" not in v for v in back.values()):
+                    fails.append(f"unmask không khôi phục tên .nessus gốc trong cột Scan: {back}")
+        finally:
+            shutil.rmtree(ws2, ignore_errors=True)
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+    return
 
 
 if __name__ == "__main__":

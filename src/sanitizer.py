@@ -119,7 +119,7 @@ _WHITELIST_SPAN_RE = re.compile(
 
 _FAKE_MARKERS_RE = re.compile(
     r"^(?:KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
-    r"HOST-\d+|user\d+@example\.com|domain-\d+\.example\.local|"
+    r"HOST-\d+|SYS-\d+|SCAN-\d+|user\d+@example\.com|domain-\d+\.example\.local|"
     r"00:00:5E:00:[0-9A-F]{2}:[0-9A-F]{2}|"
     r"2001:db8::[0-9a-f:]+|"
     r"(?:192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3})$",
@@ -127,7 +127,7 @@ _FAKE_MARKERS_RE = re.compile(
 )
 _FAKE_TOKEN_INLINE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
-    r"HOST-\d+|user\d+@example\.com|domain-\d+\.example\.local)(?![A-Za-z0-9_])|"
+    r"HOST-\d+|SYS-\d+|SCAN-\d+|user\d+@example\.com|domain-\d+\.example\.local)(?![A-Za-z0-9_])|"
     r"(?<![0-9A-Fa-f:])00:00:5E:00:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])|"
     r"(?<![0-9A-Fa-f:])2001:db8::[0-9A-Fa-f:]+(?![0-9A-Fa-f:])|"
     r"(?<![\d.])(?:192\.0\.2|198\.51\.100|203\.0\.113)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])",
@@ -341,6 +341,10 @@ class SecretMap:
                 fake = f"OWNER_{n:02d}"
             elif category == "host":
                 fake = f"HOST-{n:02d}"
+            elif category == "project":
+                fake = f"SYS-{n:02d}"
+            elif category == "scan":
+                fake = f"SCAN-{n:02d}"
             elif category == "ip":
                 pool_idx = (n - 1) // 254
                 host_oct = ((n - 1) % 254) + 1
@@ -391,6 +395,8 @@ class SecretMap:
             return False
         if category == "host" and (val.isdigit() or len(val) < 2):
             return False
+        if category == "project" and val.casefold() == "shared":
+            return False
         return True
 
     def get_or_add(self, real: str, category: str) -> str | None:
@@ -417,6 +423,33 @@ class SecretMap:
         if category in _CI_CATS:
             self._ci_forward[val.casefold()] = val
         return fake
+
+    def merge_from(self, other: "SecretMap") -> int:
+        """Hợp nhất map cũ vào map hiện tại, giữ nguyên mọi mapping đã có.
+
+        Key/fake đã tồn tại trong map hiện tại luôn thắng; chỉ thêm cặp
+        (real → fake) mà real chưa có trong map hiện tại. Trả số cặp đã thêm.
+        """
+        added = 0
+        for real, fake in sorted((other.forward or {}).items()):
+            if not real or not fake or real in self.forward or fake in self.reverse:
+                continue
+            cat = (other.categories or {}).get(real, "") or ""
+            self.forward[real] = fake
+            self.reverse[fake] = real
+            self.categories[real] = cat
+            if cat in _CI_CATS:
+                self._ci_forward.setdefault(real.casefold(), real)
+            added += 1
+        for cat, n in (other.counters or {}).items():
+            try:
+                self.counters[cat] = max(int(self.counters.get(cat, 0)), int(n))
+            except (TypeError, ValueError):
+                pass
+        for rel, st in (other.files or {}).items():
+            if isinstance(st, dict) and rel not in self.files:
+                self.files[rel] = dict(st)
+        return added
 
 
 def _token_pattern(key: str) -> str:
@@ -795,6 +828,34 @@ def _seed_from_master(sm: SecretMap, master_path: Path, known_ips: set[str]) -> 
 _HOST_IP_NAME_RE = re.compile(
     r"^([A-Za-z][A-Za-z0-9._-]{1,63})-(\d{1,3}(?:\.\d{1,3}){3})(?:$|[_.-])"
 )
+_PROJECT_PREFIX_RE = re.compile(r"^\s*\d+\.\s*(.+)$")
+
+
+def _register_scan_stem(sm: SecretMap, stem: str) -> str | None:
+    """Đăng ký stem file `.nessus` vào map tổng với category `scan` (`SCAN-NN`)."""
+    val = str(stem or "").strip()
+    if not val:
+        return None
+    return sm.get_or_add(val, "scan")
+
+
+def _seed_from_project_name(sm: SecretMap, project_name: str) -> None:
+    """Đăng ký tên thư mục hệ thống vào map tổng để đổi sang `N.SYS-NN` khi mask.
+
+    Đăng ký cả tên đầy đủ (`1.CoreApp`) lẫn phần sau dấu chấm (`CoreApp`) cùng
+    trỏ về một token `SYS-NN` duy nhất. Số thứ tự thật được giữ nguyên ở tầng
+    workspace (chỉ `SYS-NN` thay phần tên); hàm này chỉ lo phần tên.
+    """
+    full = str(project_name or "").strip()
+    if not full or full.casefold() == "_shared":
+        return
+    m = _PROJECT_PREFIX_RE.match(full)
+    bare = m.group(1).strip() if m else full
+    token = sm.get_or_add(bare, "project") or sm.get_or_add(full, "project")
+    if token:
+        sm.forward[full] = token
+        sm.categories[full] = "project"
+        sm.reverse.setdefault(token, full)
 
 
 def _seed_from_manifest(sm: SecretMap, manifest_path: Path, known_ips: set[str]) -> None:
@@ -843,6 +904,7 @@ def _seed_from_host_ip_names(sm: SecretMap, src: Path, files: list[Path],
 
 
 def _seed_from_nessus(sm: SecretMap, nessus_path: Path, known_ips: set[str]) -> None:
+    _register_scan_stem(sm, nessus_path.stem)
     try:
         for _, elem in ET.iterparse(str(nessus_path), events=("end",)):
             if elem.tag == "ReportHost":
@@ -1098,6 +1160,42 @@ def _rewrite_rel_path(rel: Path, fn: Callable[[str], str]) -> Path:
     return Path(*out_parts) if out_parts else rel
 
 
+def _rewrite_rel_path_keep_prefix(rel: Path, fn: Callable[[str], str]) -> Path:
+    """Như `_rewrite_rel_path` nhưng giữ nguyên tiền tố số `N.` của từng segment.
+
+    VD `1.CoreApp_Master.xlsx` → `1.SYS-01_Master.xlsx`, thư mục
+    `1.CoreApp` → `1.SYS-01`. Segment không có tiền tố số giữ nguyên cách
+    thay bằng `fn` như cũ.
+    """
+    denom = ""
+    if rel.is_absolute():
+        denom = rel.drive
+    parts = list(rel.parts)
+
+    def _masked_part(part: str, *, is_file_leaf: bool) -> str:
+        stem = part
+        suffix = ""
+        if is_file_leaf:
+            p = Path(part)
+            stem, suffix = p.stem, p.suffix
+        m = _PROJECT_PREFIX_RE.match(stem)
+        if not m:
+            return fn(stem) + suffix
+        prefix = stem[: m.start(1)]
+        fake = fn(m.group(1).strip())
+        return f"{prefix}{fake}{suffix}"
+
+    out_parts: list[str] = []
+    for i, part in enumerate(parts):
+        if denom and i == 0:
+            continue
+        is_leaf = i == len(parts) - 1
+        out_parts.append(_masked_part(part, is_file_leaf=is_leaf))
+    if rel.is_absolute() and denom:
+        return Path(denom, *out_parts) if out_parts else Path(denom)
+    return Path(*out_parts) if out_parts else rel
+
+
 def _resolve_out_file(target_file: Path, out_arg: str | Path | None,
                       fn: Callable[[str], str]) -> Path:
     new_name = fn(target_file.stem) + target_file.suffix
@@ -1138,8 +1236,16 @@ def _progress_step(done: int, total: int, label: str) -> None:
 
 
 def _build_secret_pattern(forward: dict[str, str]) -> str | None:
-    secrets = sorted((k for k in forward if len(k) >= 3 and not _FAKE_MARKERS_RE.match(k)),
-                     key=lambda s: (-len(s), s))
+    # Bỏ key thật trùng với token giả hợp lệ (vd key "SCAN" khi fake là
+    # "SCAN-01") để leak-check không bắt nhầm tiền tố của chính token giả.
+    _fakes = {str(v) for v in (forward or {}).values() if v}
+    secrets = sorted(
+        (k for k in forward
+         if len(k) >= 3 and not _FAKE_MARKERS_RE.match(k) and k not in _fakes
+         and not any(f == k or f.startswith(k + "-") or f.startswith(k + "_")
+                     for f in _fakes if _FAKE_MARKERS_RE.match(f))),
+        key=lambda s: (-len(s), s),
+    )
     if not secrets:
         return None
     return "|".join(_token_pattern(k) for k in secrets)
@@ -1288,6 +1394,12 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
     if src.is_dir() and (src / "manifest.json").is_file():
         _seed_from_manifest(sm, src / "manifest.json", known_ips)
 
+    # Đăng ký stem mọi file .nessus theo thứ tự A-Z/0-9 để token SCAN-NN
+    # ổn định và triệt để (không sót tên khách/hệ thống trên tên file).
+    for f in sorted((p for p in files if p.suffix.lower() == ".nessus"),
+                    key=lambda p: (p.name.casefold(), p.name)):
+        _register_scan_stem(sm, f.stem)
+
     for f in to_process:
         if f.name.lower() == "manifest.json":
             _seed_from_manifest(sm, f, known_ips)
@@ -1301,6 +1413,9 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
         unchanged = []
         if src.is_dir() and (src / "manifest.json").is_file():
             _seed_from_manifest(sm, src / "manifest.json", known_ips)
+        for f in sorted((p for p in files if p.suffix.lower() == ".nessus"),
+                        key=lambda p: (p.name.casefold(), p.name)):
+            _register_scan_stem(sm, f.stem)
         for f in to_process:
             if f.name.lower() == "manifest.json":
                 _seed_from_manifest(sm, f, known_ips)
@@ -1361,7 +1476,7 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
             for f in to_process:
                 rel_path = f.relative_to(src)
                 rel_key = rel_path.as_posix()
-                dst = out_root / _rewrite_rel_path(rel_path, fn)
+                dst = out_root / _rewrite_rel_path_keep_prefix(rel_path, fn)
                 new_ai_rel = dst.relative_to(out_root).as_posix()
                 old_ai_rel = (sm.files.get(rel_key) or {}).get("ai_rel") or ""
                 if record_state and old_ai_rel and old_ai_rel != new_ai_rel:
@@ -1448,10 +1563,10 @@ def _default_restore_target(src: Path, fn: Callable[[str], str]) -> Path:
     if hit is not None:
         root, rel = hit
         if src.is_file():
-            return root / "Restored" / _rewrite_rel_path(rel, fn)
+            return root / "Restored" / _rewrite_rel_path_keep_prefix(rel, fn)
         if rel == Path("."):
             return root / "Restored"
-        return root / "Restored" / Path(*(fn(pt) for pt in rel.parts))
+        return root / "Restored" / _rewrite_rel_path_keep_prefix(rel, fn)
     if src.is_file():
         return _resolve_out_file(src, Path("Restored"), fn)
     return Path("Restored") / fn(src.name)
@@ -1493,7 +1608,7 @@ def restore_path(target: str | Path, map_path: str | Path,
         out_root = Path(out_dir) if out_dir is not None else _default_restore_target(src, fn)
         out_root.mkdir(parents=True, exist_ok=True)
         for f in files:
-            dst = out_root / _rewrite_rel_path(f.relative_to(src), fn)
+            dst = out_root / _rewrite_rel_path_keep_prefix(f.relative_to(src), fn)
             _apply_file_transform(f, dst, fn)
             written.append(str(dst))
 
@@ -1520,6 +1635,14 @@ def _scan_text_leaks(text: str, rel_label: str, loc: str,
 
     if secret_regex is not None:
         for m in secret_regex.finditer(text):
+            _tok = m.group(0)
+            if _FAKE_MARKERS_RE.match(_tok):
+                continue
+            # Bỏ qua tiền tố của token giả hợp lệ (vd "SCAN" trong "SCAN-01").
+            _follows = text[m.end():m.end() + 1]
+            _window = text[m.start():m.end() + 8].split(".")[0].strip()
+            if _tok and _follows in ("-", "_") and _FAKE_MARKERS_RE.match(_window):
+                continue
             st, en = _get_span_idx()
             if st and _in_span_index(st, en, m.start(), m.end()):
                 continue
@@ -1627,7 +1750,11 @@ def check_path(target: str | Path, map_path: str | Path | None = None,
 
 # ---------------------------------------------------------------- giải mã tại chỗ trên outputs/
 def find_secret_map(project_name_or_dir: str | Path, root: Path | None = None) -> Path | None:
-    """Tìm `.secret_map.json` trong `projects/<DuAn>/` hoặc fallback `Masked/.maps/` (hỗ trợ bỏ `_vN`)."""
+    """Tìm SecretMap: ưu tiên map tổng `projects/_shared/.secret_map.json`.
+
+    Tương thích ngược: map riêng cũ trong `projects/<DuAn>/` vẫn được tìm
+    nếu map tổng chưa tồn tại.
+    """
     base = Path(root) if root is not None else Path(".")
     p = Path(project_name_or_dir)
     is_file_hint = p.is_file() or (not p.is_dir() and p.suffix.lower() in (TEXT_EXTS | {".xlsx", ".docx", ".pdf"}))
@@ -1643,6 +1770,9 @@ def find_secret_map(project_name_or_dir: str | Path, root: Path | None = None) -
         candidates.append(stripped)
 
     proj_root = base / "projects"
+    shared_map = proj_root / "_shared" / ".secret_map.json"
+    if shared_map.is_file():
+        return shared_map
     if proj_root.is_dir():
         for cand_name in candidates:
             cand = proj_root / cand_name / ".secret_map.json"
@@ -2009,9 +2139,9 @@ def _route_ai_rel(ai_rel: str, fn: Callable[[str], str],
         return None
     if ai_rel.startswith("report/"):
         sub = ai_rel[len("report/"):]
-        unmasked_sub = _rewrite_rel_path(Path(sub), fn).as_posix()
+        unmasked_sub = _rewrite_rel_path_keep_prefix(Path(sub), fn).as_posix()
         return ("report", f"report/{unmasked_sub}", report_dir / unmasked_sub)
-    unmasked_rel = _rewrite_rel_path(Path(ai_rel), fn).as_posix()
+    unmasked_rel = _rewrite_rel_path_keep_prefix(Path(ai_rel), fn).as_posix()
     return ("work", unmasked_rel, work_dir / unmasked_rel)
 
 
