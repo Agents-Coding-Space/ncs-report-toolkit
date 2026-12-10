@@ -46,6 +46,7 @@ ASSET_HEADERS = {
     "std": ("Tiêu chuẩn đánh giá",),
     "note": ("Ghi chú",),
     "asset_id": ("Asset_ID",),
+    "scan": ("Scan",),
 }
 
 # nhãn trong sheet 1 → khóa trong meta
@@ -261,7 +262,7 @@ def read_assets(master_path: str | Path) -> list[dict]:
         finally:
             with_headers.close()
 
-        defaults = {**ASSET_COL, "asset_id": ASSET_ID_COL}
+        defaults = {**ASSET_COL, "asset_id": ASSET_ID_COL, "scan": ASSET_ID_COL + 1}
         columns: dict[str, int] = {}
         for key, aliases in ASSET_HEADERS.items():
             for label in aliases:

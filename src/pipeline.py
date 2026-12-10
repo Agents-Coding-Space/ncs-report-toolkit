@@ -323,6 +323,8 @@ def write_manifest(ctx: dict, out_dir: Path, nessus_paths: list[Path],
             "os_family": getattr(h, "os_family", "") or "",
             "va": rel_path(rec.get("va", "")),
             "audit": rel_path(rec.get("audit", "")),
+            "source_files": sorted(set(getattr(h, "source_files", []) or []),
+                                   key=str.casefold) if h is not None else [],
         })
     va_vi = bool(read_manifest(out_dir).get("va_groups_vi", False)) if preserve_va_vi else False
     extra: dict = {}

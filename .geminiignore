@@ -4,4 +4,5 @@ outputs/
 Masked/.maps/
 Restored/
 *secret_map*.json
+projects/_shared/.secret_map.json
 *.nessus

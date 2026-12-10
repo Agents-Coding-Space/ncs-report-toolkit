@@ -161,6 +161,7 @@ class Host:
     start: str = ""
     end: str = ""
     scan_name: str = ""
+    source_files: list[str] = field(default_factory=list)
     vulns: list[Vuln] = field(default_factory=list)
     audits: list[Audit] = field(default_factory=list)
     audit_recommends: dict[str, str] = field(default_factory=dict)
@@ -335,6 +336,7 @@ def parse_file(path: str | Path, counters: dict | None = None) -> list[Host]:
                 cur = Host()
                 cur.ip = el.get("name", "")
                 cur.scan_name = scan_name
+                cur.source_files = [path.name] if path.name else []
             continue
 
         # ---- end events
@@ -521,6 +523,8 @@ def parse_paths(paths: list[str | Path]) -> ScanResult:
                 tgt.cpes.extend(h.cpes)
                 tgt.system_type = tgt.system_type or h.system_type
                 tgt.virt_hint = tgt.virt_hint or h.virt_hint
+                tgt.source_files = sorted(set(tgt.source_files) | set(h.source_files),
+                                          key=str.casefold)
             else:
                 merged[key] = h
                 order.append(key)

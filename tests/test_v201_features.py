@@ -404,10 +404,13 @@ def test_unmask_force_resyncs_unchanged_files(tmp_path):
     p_parse = run_ncs(ws, "parse", "FORCEDEMO", "--mask")
     assert p_parse.returncode == 0, _out_of(p_parse)
 
+    # parse --mask đã đánh số FORCEDEMO -> 1.FORCEDEMO, mask sang ai_workspace/1.SYS-01,
+    # map tổng tại projects/_shared/.secret_map.json (tên file trong work/ giữ nguyên)
+    root = ws / "projects" / "1.FORCEDEMO"
     work_audit = root / "work" / "xlsx" / "FORCEDEMO_Audit.xlsx"
     assert work_audit.is_file()
-    assert (root / ".secret_map.json").is_file()
-    assert list((ws / "ai_workspace" / "FORCEDEMO").rglob("*_Audit.xlsx"))
+    assert (ws / "projects" / "_shared" / ".secret_map.json").is_file()
+    assert list((ws / "ai_workspace" / "1.SYS-01").rglob("*_Audit.xlsx"))
 
     p_force = run_ncs(ws, "unmask", "FORCEDEMO", "--force")
     assert p_force.returncode == 0, _out_of(p_force)

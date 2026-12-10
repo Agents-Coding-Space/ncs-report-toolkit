@@ -10,6 +10,7 @@ Nguyên tắc (theo Docs/Master_guilde):
 from __future__ import annotations
 
 import shutil
+from copy import copy as _copy_style
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -202,6 +203,7 @@ def build(ctx: dict, out_path: Path, template: Path | None = None,
     matched = _reconcile(ws_asset, hosts, declared)
     _write_asset_ids(ws_asset, declared)
     _autofill_assets(ws_asset, hosts, declared)
+    _fill_scan_column(ws_asset, hosts)
     _fit_header(ws_asset, _sheet_widths(ws_asset), ASSET_HDR_ROW, ASSET_HDR_ROW, size=11)
     _autofill_info(wb[master_input.INFO_SHEET], hosts, ctx.get("date") or "")
     _apply_survey_cf(wb)
@@ -241,6 +243,7 @@ def export_assets_sheet(hosts, out_path: Path, *, base_master: Path | None = Non
         matched = _reconcile(ws_asset, hosts, declared)
         _write_asset_ids(ws_asset, declared)
         filled = _autofill_assets(ws_asset, hosts, declared)
+        _fill_scan_column(ws_asset, hosts)
 
         for r in range(ASSET_FIRST, ws_asset.max_row + 1):
             stt_v = str(ws_asset.cell(r, 1).value or "").strip().casefold()
@@ -363,11 +366,11 @@ def update_metrics_only(ctx: dict, master_path: Path) -> dict:
     benchmark = ((ctx.get("meta") or {}).get("benchmark") or "").strip()
 
     asset_name = master_input.find_asset_sheet(wb)
-    highlighted = (
-        highlight_reported_assets(wb[asset_name], hosts)
-        if asset_name is not None
-        else 0
-    )
+    if asset_name is not None:
+        _fill_scan_column(wb[asset_name], hosts)
+        highlighted = highlight_reported_assets(wb[asset_name], hosts)
+    else:
+        highlighted = 0
 
     if "VA_Grouped" in wb.sheetnames:
         vg_stats = _update_grouped_metrics_only(wb["VA_Grouped"], groups)
@@ -653,6 +656,83 @@ def _autofill_info(ws, hosts, report_date: str = "") -> None:
         cell.font = F(11)
         cell.fill = P(AUTOFILL)
         cell.alignment = AL("left", "center")
+
+
+def _ensure_scan_column(ws) -> int:
+    """Đảm bảo sheet Danh mục tài sản có cột `Scan` ở cuối bảng.
+
+    Quét dòng header (`ASSET_HDR_ROW`): đã có `Scan` → dùng cột đó; chưa có →
+    thêm 1 cột ngay sau cột header cuối cùng, copy đúng style header của cột
+    liền kề (font / fill / border / alignment). Không sửa file mẫu.
+    """
+    last_col = ASSET_ID_COL
+    scan_col: int | None = None
+    for c in range(1, max(ws.max_column, ASSET_ID_COL) + 1):
+        val = ws.cell(ASSET_HDR_ROW, c).value
+        if val is None or not str(val).strip():
+            continue
+        last_col = max(last_col, c)
+        if str(val).strip().casefold() == "scan":
+            scan_col = c
+    if scan_col is not None:
+        return scan_col
+    col = last_col + 1
+    hdr = ws.cell(ASSET_HDR_ROW, col)
+    hdr.value = "Scan"
+    ref = ws.cell(ASSET_HDR_ROW, col - 1)
+    try:
+        hdr.font = _copy_style(ref.font)
+        hdr.fill = _copy_style(ref.fill)
+        hdr.border = _copy_style(ref.border)
+        hdr.alignment = _copy_style(ref.alignment)
+        hdr.number_format = ref.number_format
+    except Exception:
+        hdr.font = F(12, True, WHITE)
+        hdr.fill = P("FF2E5496")
+        hdr.border = BORDER
+        hdr.alignment = AL("center", "center")
+    letter = get_column_letter(col)
+    if not (ws.column_dimensions[letter].width or 0) >= 20:
+        ws.column_dimensions[letter].width = 34
+    return col
+
+
+def _fill_scan_column(ws, hosts) -> int:
+    """Điền tên file `.nessus` nguồn (`", ".join(h.source_files)`) cho từng host.
+
+    Đối soát theo IP → Hostname (cùng chuẩn `_autofill_assets`); host chưa có
+    dòng khai báo nhưng đã được `_autofill_assets` tạo dòng vẫn được điền vì
+    đọc IP/hostname trực tiếp từ ô trong sheet. Style ô dữ liệu copy font /
+    border / alignment của ô liền kề trái trong cùng dòng (wrap text giữ nguyên).
+    """
+    col = _ensure_scan_column(ws)
+    by_ip = {str(getattr(h, "ip", "") or ""): h for h in hosts
+             if str(getattr(h, "ip", "") or "")}
+    by_name = {_norm(getattr(h, "label", "") or ""): h for h in hosts}
+    filled = 0
+    ip_col = ASSET_COL["ip"]
+    hn_col = ASSET_COL["hostname"]
+    for r in range(ASSET_FIRST, ws.max_row + 1):
+        ip_val = str(ws.cell(r, ip_col).value or "").strip()
+        hn_val = str(ws.cell(r, hn_col).value or "").strip()
+        h = by_ip.get(ip_val) or by_name.get(_norm(hn_val))
+        srcs = sorted(set(getattr(h, "source_files", []) or []), key=str.casefold) if h else []
+        if not srcs:
+            continue
+        cell = ws.cell(r, col)
+        cell.value = ", ".join(srcs)
+        if col > 1:
+            ref = ws.cell(r, col - 1)
+            try:
+                cell.font = _copy_style(ref.font)
+                cell.border = _copy_style(ref.border)
+                cell.alignment = _copy_style(ref.alignment)
+            except Exception:
+                cell.font = F(11)
+                cell.border = BORDER
+                cell.alignment = AL("left", "center")
+        filled += 1
+    return filled
 
 
 def _write_asset_ids(ws, declared: list[dict]) -> None:

@@ -742,7 +742,7 @@ def test_nessus_extended_seed_and_discover(tmp: Path, san_mod) -> list[str]:
     mpath = tmp / "nessus_ext_map.json"
     san_mod.mask_path(ext_in, out_dir=masked_dir, map_path=mpath, include_nessus=True)
 
-    masked_file = masked_dir / "ext.nessus"
+    masked_file = masked_dir / "SCAN-01.nessus"
     try:
         ET.parse(str(masked_file))
     except ET.ParseError as exc:
@@ -821,7 +821,7 @@ def test_large_nessus_performance(tmp: Path, san_mod) -> list[str]:
     if leaks:
         fails.append(f"check_path file lớn còn {len(leaks)} rò rỉ: {leaks[:3]}")
     try:
-        ET.parse(str(masked_dir / "large.nessus"))
+        ET.parse(str(masked_dir / "SCAN-01.nessus"))
     except ET.ParseError as exc:
         fails.append(f"large.nessus sau mask lỗi XML: {exc}")
     return fails

@@ -132,6 +132,69 @@ def _project_keywords(cfg: dict, extra_csv: str = "") -> list[str]:
     return out
 
 
+def _normalize_projects(root: Path) -> dict:
+    renames = workspace.normalize_project_numbering(root)
+    for old, new in renames.items():
+        print(f"[INFO] Đánh số thư mục hệ thống: {old} -> {new}")
+    return renames
+
+
+def _prepare_mask_map(pp: workspace.ProjectPaths) -> Path:
+    """Chuẩn bị File SecretMap dùng cho mask: merge map cục bộ cũ, seed từ
+    Master tổng `projects/_shared/Master.xlsx` (nếu có), đăng ký thư mục hệ
+    thống vào map tổng rồi lưu lại — đảm bảo `pp.ai_dir` dịch sang `N.SYS-xx`."""
+    mp = pp.secret_map_path
+    if pp.local_map:
+        sm = sanitizer.SecretMap.load(mp)
+    else:
+        sm = sanitizer.load_and_merge_map(mp, pp.local_secret_map_path)
+        shared_dir = pp.shared_dir
+        shared_master = None
+        if shared_dir.is_dir():
+            for pat in ("Master.xlsx", "Master*.xlsx", "*_Master.xlsx"):
+                hits = sorted(p for p in shared_dir.glob(pat)
+                              if p.is_file() and not p.name.startswith("~$"))
+                if hits:
+                    shared_master = hits[0]
+                    break
+        if shared_master is not None:
+            known = {k for k, c in sm.categories.items() if c == "ip"}
+            sanitizer._seed_from_master(sm, shared_master, known)
+            print(f"[INFO] {pp.name}: seed map tổng từ Master dùng chung {shared_master}")
+    sm.register_project(pp.name)
+    sm.save(mp)
+    return mp
+
+
+def _merge_legacy_map(pp: workspace.ProjectPaths) -> None:
+    if not pp.local_map:
+        sanitizer.load_and_merge_map(pp.secret_map_path, pp.local_secret_map_path)
+
+
+def _mask_shared_master(pp: workspace.ProjectPaths, *, workers: int | None = None) -> None:
+    """Mask `projects/_shared/Master.xlsx` → `ai_workspace/_shared/Master.xlsx`.
+
+    Các lệnh `--masked` dùng chung file Master tổng đã ẩn danh này.
+    """
+    if pp.local_map:
+        return
+    shared_dir = pp.shared_dir
+    shared_master = None
+    if shared_dir.is_dir():
+        for pat in ("Master.xlsx", "Master*.xlsx", "*_Master.xlsx"):
+            hits = sorted(p for p in shared_dir.glob(pat)
+                          if p.is_file() and not p.name.startswith("~$"))
+            if hits:
+                shared_master = hits[0]
+                break
+    if shared_master is None:
+        return
+    out_dir = pp.root_base / workspace.AI_DIRNAME / workspace.SHARED_DIRNAME
+    sanitizer.mask_path(shared_master, out_dir=out_dir, map_path=pp.secret_map_path,
+                        master_path=shared_master, workers=workers)
+    print(f"[OK] Mask Master dùng chung -> {out_dir / shared_master.name}")
+
+
 def _find_master_for_mask(pp: workspace.ProjectPaths) -> Path | None:
     for folder in (pp.xlsx_dir, pp.work_dir, pp.report_dir, pp.input_dir, pp.shared_dir):
         if not folder.is_dir():
@@ -188,7 +251,15 @@ def _find_nessus_input_dir(pp: workspace.ProjectPaths) -> Path | None:
 
 def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
                       force: bool = False, include_nessus: bool = False,
-                      workers: int | None = None, mask_only: str | None = None) -> int:
+                      workers: int | None = None, mask_only: str | None = None,
+                      local_map: bool = False) -> int:
+    if local_map and not pp.local_map:
+        pp = replace(pp, local_map=True)
+    renames = _normalize_projects(pp.root_base)
+    if pp.name in renames:
+        pp = replace(pp, name=renames[pp.name])
+    _prepare_mask_map(pp)
+    _mask_shared_master(pp, workers=workers)
     if mask_only == "nessus":
         nessus_input_dir = _find_nessus_input_dir(pp)
         if nessus_input_dir is None:
@@ -212,6 +283,7 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
             track_state=False,
             workers=workers,
             check_leaks=True,
+            project_name=pp.name,
         )
         print(f"[OK] Mask input .nessus {pp.name}: {len(res_nes['files'])} file -> {res_nes['out']}")
         print(f"     ai_workspace: {pp.ai_dir}")
@@ -219,7 +291,7 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
         leaks = list(res_nes.get("leaks") or [])
         checked_files = int(res_nes.get("checked_files", len(res_nes["files"])))
         if leaks:
-            print(f"[FAIL] Phát hiện {len(leaks)} nguy cơ rò rỉ trong ai_workspace/{pp.name}/:")
+            print(f"[FAIL] Phát hiện {len(leaks)} nguy cơ rò rỉ trong ai_workspace/{pp.masked_name}/:")
             for lk in leaks[:15]:
                 print(f"  - {lk['file']} ({lk['location']}): [{lk['kind']}] {lk['value']}")
             return 1
@@ -235,10 +307,12 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
         return 2
 
     file_pred = None
+    _bare_name = workspace.split_project_number(pp.name)[1]
+    _name_variants = {pp.name, _bare_name, pp.effective_name}
     if mask_only == "review":
-        file_pred = lambda f, _n=pp.name: f.name == f"{_n}_Audit_Review.xlsx"
+        file_pred = lambda f, _ns=_name_variants: any(f.name == f"{_n}_Audit_Review.xlsx" for _n in _ns)
     elif mask_only == "master":
-        file_pred = lambda f, _d=pp.xlsx_dir, _n=pp.name: f.parent == _d and f.name == f"{_n}_Master.xlsx"
+        file_pred = lambda f, _d=pp.xlsx_dir, _ns=_name_variants: f.parent == _d and any(f.name == f"{_n}_Master.xlsx" for _n in _ns)
     elif mask_only == "va":
         file_pred = lambda f: f.name.endswith("_VA.xlsx")
     elif mask_only == "audit":
@@ -275,6 +349,7 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
             track_state=False,
             workers=workers,
             check_leaks=True,
+            project_name=pp.name,
         )
         print(f"[OK] Mask input .nessus {pp.name}: {len(res_nes['files'])} file -> {res_nes['out']}")
 
@@ -294,6 +369,7 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
             track_state=True,
             workers=workers,
             check_leaks=True,
+            project_name=pp.name,
         )
         if res_work.get("skipped_nessus"):
             print(f"[INFO] Đã loại trừ {res_work['skipped_nessus']} file .nessus (mặc định; dùng --include-nessus nếu cần).")
@@ -321,7 +397,7 @@ def _run_mask_project(pp: workspace.ProjectPaths, *, keywords_csv: str = "",
                 leaks.extend(res_nes.get("leaks") or [])
                 checked_files += int(res_nes.get("checked_files", len(res_nes["files"])))
         if leaks:
-            print(f"[FAIL] Phát hiện {len(leaks)} nguy cơ rò rỉ trong ai_workspace/{pp.name}/:")
+            print(f"[FAIL] Phát hiện {len(leaks)} nguy cơ rò rỉ trong ai_workspace/{pp.masked_name}/:")
             for lk in leaks[:15]:
                 print(f"  - {lk['file']} ({lk['location']}): [{lk['kind']}] {lk['value']}")
             return 1
@@ -373,7 +449,7 @@ def cmd_parse(args, root: Path) -> int:
 
     if args.nessus:
         if args.project:
-            targets = [args.project]
+            targets = [workspace.resolve_project_arg(args.project, root, masked=masked)]
         else:
             targets = [Path(args.nessus[0]).stem]
     else:
@@ -383,6 +459,7 @@ def cmd_parse(args, root: Path) -> int:
             else [name for name, _ in workspace.discover_nessus_projects(root)]
         )
         if args.project:
+            args.project = workspace.resolve_project_arg(args.project, root, masked=masked)
             pp_check = workspace.ProjectPaths(args.project, root, masked=masked)
             if masked:
                 if not pp_check.input_dir.is_dir() or not workspace.resolve_nessus_files(pp_check):
@@ -507,6 +584,8 @@ def cmd_review(args, root: Path) -> int:
     proj_arg, apply_xlsx = _resolve_review_apply_args(args)
     workers = getattr(args, "workers", None)
     masked = bool(getattr(args, "masked", False))
+    if proj_arg:
+        proj_arg = workspace.resolve_project_arg(proj_arg, root, masked=masked)
     if args.apply is not None:
         if apply_xlsx and not proj_arg:
             rpath = Path(apply_xlsx)
@@ -588,6 +667,9 @@ def cmd_review(args, root: Path) -> int:
 
 
 def cmd_mask(args, root: Path) -> int:
+    _normalize_projects(root)
+    if args.project:
+        args.project = workspace.resolve_project_arg(args.project, root)
     nessus_only = bool(getattr(args, "nessus_only", False))
     if nessus_only:
         avail = sorted({name for name, _ in workspace.discover_nessus_projects(root)})
@@ -621,12 +703,13 @@ def cmd_mask(args, root: Path) -> int:
         )
     rc = 0
     for name in targets:
-        pp = workspace.ProjectPaths(name, root)
+        pp = workspace.ProjectPaths(name, root, local_map=bool(getattr(args, "local_map", False)))
         rc |= _run_mask_project(
             pp, keywords_csv=args.keywords or "",
             force=args.force, include_nessus=args.include_nessus,
             workers=getattr(args, "workers", None),
             mask_only=mask_only,
+            local_map=bool(getattr(args, "local_map", False)),
         )
     return rc
 
@@ -753,6 +836,8 @@ def _norm_host_name(s: str) -> str:
 
 def cmd_merge_audit(args, root: Path) -> int:
     masked = bool(getattr(args, "masked", False))
+    if getattr(args, "project", None):
+        args.project = workspace.resolve_project_arg(args.project, root, masked=masked)
     if masked:
         avail = workspace.discover_ai_projects(root, kind="audit")
     else:
@@ -795,10 +880,25 @@ def cmd_merge_audit(args, root: Path) -> int:
 
 
 def cmd_unmask(args, root: Path) -> int:
-    avail = [
-        name for name in workspace.discover_projects(root)
-        if workspace.ProjectPaths(name, root).secret_map_path.is_file()
-    ]
+    local_map = bool(getattr(args, "local_map", False))
+    if args.project:
+        args.project = workspace.resolve_project_arg(
+            args.project, root,
+            map_path=(workspace.local_secret_map_path(root, args.project) if local_map else None))
+    if local_map:
+        avail = [
+            name for name in workspace.discover_projects(root)
+            if workspace.ProjectPaths(name, root, local_map=True).secret_map_path.is_file()
+        ]
+    else:
+        _gsm_path = workspace.global_secret_map_path(root)
+        _gsm = sanitizer.SecretMap.load(_gsm_path) if _gsm_path.is_file() else sanitizer.SecretMap()
+        avail = []
+        for name in workspace.discover_projects(root):
+            _pp0 = workspace.ProjectPaths(name, root)
+            if (name in _gsm.forward or _pp0.local_secret_map_path.is_file()
+                    or _pp0.ai_dir.is_dir()):
+                avail.append(name)
     targets = _pick_projects(
         avail, args.project, args.all, "DỰ ÁN CẦN UNMASK",
         empty_msg=f"[ERR] Không có dự án nào có .secret_map.json trong {root / 'projects'}",
@@ -811,7 +911,8 @@ def cmd_unmask(args, root: Path) -> int:
 
     rc = 0
     for name in targets:
-        pp = workspace.ProjectPaths(name, root)
+        pp = workspace.ProjectPaths(name, root, local_map=local_map)
+        _merge_legacy_map(pp)
         try:
             res = sanitizer.sync_unmask_project(
                 pp, dry_run=args.dry_run, from_ai=from_ai,
@@ -857,6 +958,8 @@ def cmd_unmask(args, root: Path) -> int:
 def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
     _load_config(args.config)
     masked = bool(getattr(args, "masked", False))
+    if getattr(args, "project", None):
+        args.project = workspace.resolve_project_arg(args.project, root, masked=masked)
     if getattr(args, "pdf_only", False):
         docx_projs = (
             workspace.discover_ai_projects(root, kind="docx")
@@ -921,7 +1024,10 @@ def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
         if unapplied and rev_path is not None:
             print(f"  [WARN] Phát hiện {rev_path.name} mới sửa nhưng chưa --apply")
             if interactive and sys.stdin.isatty():
-                ans = input("  Áp dụng ngay trước khi xuất báo cáo? [y/N]: ").strip().lower()
+                try:
+                    ans = input("  Áp dụng ngay trước khi xuất báo cáo? [y/N]: ").strip().lower()
+                except EOFError:
+                    ans = ""
                 if ans in ("y", "yes"):
                     w = getattr(args, "workers", None)
                     if not masked:
@@ -1117,6 +1223,7 @@ def cmd_status(args, root: Path) -> int:
 
     avail = workspace.discover_projects(root)
     if args.project:
+        args.project = workspace.resolve_project_arg(args.project, root)
         if args.project not in avail:
             print(f"[ERR] Không tìm thấy dự án '{args.project}' trong {root / 'projects'}")
             return 2
@@ -1200,6 +1307,8 @@ def cmd_assets(args, root: Path) -> int:
               f"({_format_os_counts(res['os_counts'])}) -> {res['path']}")
         return 0
 
+    if args.project:
+        args.project = workspace.resolve_project_arg(args.project, root)
     avail = [name for name, _ in workspace.discover_nessus_projects(root)]
     targets = _pick_projects(
         avail, args.project, args.all, "DỰ ÁN CẦN XUẤT DANH SÁCH MÁY CHỦ (.nessus)",
@@ -1311,12 +1420,12 @@ def _interactive_menu(root: Path) -> int:
                 cmd_mask(argparse.Namespace(
                     project=proj, all=False, keywords="", force=False, include_nessus=False,
                     review_only=False, master_only=False, va_only=False, audit_only=False,
-                    nessus_only=False,
+                    nessus_only=False, local_map=False,
                 ), root)
             elif act == "5":
                 cmd_unmask(argparse.Namespace(
                     project=proj, all=False, dry_run=False, from_ai=False, in_place=False, include_nessus=False,
-                    force=False,
+                    force=False, local_map=False,
                 ), root)
             elif act == "6":
                 cmd_report(argparse.Namespace(
@@ -1378,6 +1487,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_mask.add_argument("project", nargs="?", help="Tên dự án.")
     p_mask.add_argument("--all", action="store_true", help="Mask toàn bộ dự án có dữ liệu work/.")
     p_mask.add_argument("--keywords", default="", help="Từ khoá nhạy cảm bổ sung, cách nhau bởi dấu phẩy.")
+    p_mask.add_argument("--local-map", action="store_true",
+                        help="Dùng map riêng projects/<DuAn>/.secret_map.json thay vì map tổng _shared/.")
     p_mask.add_argument("--force", action="store_true", help="Mask lại toàn bộ thay vì incremental.")
     p_mask.add_argument("--include-nessus", action="store_true", help="Bao gồm cả file .nessus (mặc định loại trừ).")
     mask_only_grp = p_mask.add_mutually_exclusive_group()
@@ -1400,6 +1511,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_um.add_argument("--include-nessus", action="store_true", help="Bao gồm cả file .nessus (mặc định loại trừ).")
     p_um.add_argument("--force", action="store_true",
                       help="Bỏ qua kiểm tra hash ai_sha256 — ép đồng bộ & giải mã lại toàn bộ file từ ai_workspace/.")
+    p_um.add_argument("--local-map", action="store_true",
+                      help="Đọc/ghi map riêng projects/<DuAn>/.secret_map.json thay vì map tổng _shared/.")
     _add_workers_arg(p_um)
 
     p_rep = sub.add_parser("report", help="Xuất báo cáo Word (.docx) (mặc định không sửa Master, tạm tắt PDF).")

@@ -118,7 +118,7 @@ _WHITELIST_SPAN_RE = re.compile(
 )
 
 _FAKE_MARKERS_RE = re.compile(
-    r"^(?:KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
+    r"^(?:SYS-\d+|SCAN-\d+|KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
     r"HOST-\d+|user\d+@example\.com|domain-\d+\.example\.local|"
     r"00:00:5E:00:[0-9A-F]{2}:[0-9A-F]{2}|"
     r"2001:db8::[0-9a-f:]+|"
@@ -126,7 +126,7 @@ _FAKE_MARKERS_RE = re.compile(
     re.I | re.ASCII,
 )
 _FAKE_TOKEN_INLINE_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
+    r"(?<![A-Za-z0-9_])(?:SYS-\d+|SCAN-\d+|KHACH_HANG_\d+|HE_THONG_\d+|HD_\d+|NHAN_SU_\d+|OWNER_\d+|"
     r"HOST-\d+|user\d+@example\.com|domain-\d+\.example\.local)(?![A-Za-z0-9_])|"
     r"(?<![0-9A-Fa-f:])00:00:5E:00:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])|"
     r"(?<![0-9A-Fa-f:])2001:db8::[0-9A-Fa-f:]+(?![0-9A-Fa-f:])|"
@@ -135,7 +135,7 @@ _FAKE_TOKEN_INLINE_RE = re.compile(
 )
 
 _IGNORED_STRINGS = frozenset({"", "—", "-", "…", "n/a", "na", "none", "null", "localhost"})
-_CI_CATS = frozenset({"mac", "email", "domain", "host", "ipv6"})
+_CI_CATS = frozenset({"mac", "email", "domain", "host", "ipv6", "project", "scan"})
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
@@ -358,6 +358,10 @@ class SecretMap:
                 fake = f"user{n:02d}@example.com"
             elif category == "domain":
                 fake = f"domain-{n:02d}.example.local"
+            elif category == "project":
+                fake = f"SYS-{n:02d}"
+            elif category == "scan":
+                fake = f"SCAN-{n:02d}"
             else:
                 fake = f"REDACTED_{n:02d}"
             if fake not in self.reverse:
@@ -417,6 +421,97 @@ class SecretMap:
         if category in _CI_CATS:
             self._ci_forward[val.casefold()] = val
         return fake
+
+    def merge_from(self, other: "SecretMap") -> int:
+        """Hợp nhất map cũ vào map hiện tại (không ghi đè ánh xạ đã có).
+
+        Bỏ qua mục trùng khoá thật hoặc trùng token giả; bộ đếm lấy max để
+        token sinh sau không trùng. Trả về số mục mới thêm.
+        """
+        added = 0
+        for real, fake in other.forward.items():
+            if real in self.forward or fake in self.reverse:
+                continue
+            self.forward[real] = fake
+            self.reverse[fake] = real
+            cat = other.categories.get(real, "")
+            if cat:
+                self.categories[real] = cat
+            if cat in _CI_CATS:
+                self._ci_forward.setdefault(real.casefold(), real)
+            added += 1
+        for k, v in (other.counters or {}).items():
+            try:
+                self.counters[k] = max(self.counters.get(k, 0), int(v))
+            except (TypeError, ValueError):
+                continue
+        for k, v in (other.files or {}).items():
+            self.files.setdefault(k, v)
+        return added
+
+    def register_project(self, real: str) -> str | None:
+        """Đăng ký thư mục hệ thống thật → token `N.SYS-xx` (giữ số thứ tự).
+
+        Tên đầy đủ `1.QuanLy...` → `1.SYS-01`; phần tên sau dấu chấm
+        `QuanLy...` → `SYS-01`. Tên chưa đánh số → `SYS-xx` (bare = full).
+        """
+        val = str(real or "").strip()
+        if not val:
+            return None
+        m = re.match(r"^\s*(\d+)\.\s*(.+)$", val)
+        num = int(m.group(1)) if m else None
+        bare = m.group(2).strip() if m else val
+        if val in self.forward:
+            fake_full = self.forward[val]
+            token = fake_full
+            if num is not None and fake_full.startswith(f"{num}."):
+                token = fake_full[len(str(num)) + 1:]
+            if bare and bare != val and bare not in self.forward:
+                if self.reverse.get(token) in (None, bare, val):
+                    self.forward[bare] = token
+                    self.reverse[token] = bare
+                    self.categories[bare] = "project"
+                    self._ci_forward[bare.casefold()] = bare
+            return fake_full
+        if not bare:
+            return None
+        token = self.get_or_add(bare, "project")
+        if token is None:
+            return None
+        fake_full = f"{num}.{token}" if num is not None else token
+        if fake_full in self.reverse and self.reverse[fake_full] != val:
+            return fake_full
+        self.forward[val] = fake_full
+        self.reverse[fake_full] = val
+        self.categories[val] = "project"
+        self._ci_forward[val.casefold()] = val
+        return fake_full
+
+    def register_scan_stems(self, stems) -> dict[str, str]:
+        """Đăng ký stem file `.nessus` → `SCAN-xx` theo thứ tự A–Z, 0–9."""
+        out: dict[str, str] = {}
+        uniq = {str(s or "").strip() for s in stems if str(s or "").strip()}
+        for stem in sorted(uniq, key=lambda s: (s.casefold(), s)):
+            fake = self.get_or_add(stem, "scan")
+            if fake:
+                out[stem] = fake
+        return out
+
+
+def load_and_merge_map(global_path: str | Path, legacy_path: str | Path | None) -> "SecretMap":
+    """Nạp map tổng, hợp nhất map cục bộ cũ (nếu có) rồi lưu lại map tổng."""
+    sm = SecretMap.load(global_path)
+    if legacy_path:
+        lp = Path(legacy_path)
+        gp = Path(global_path)
+        try:
+            same = lp.resolve() == gp.resolve()
+        except OSError:
+            same = lp == gp
+        if not same and lp.is_file():
+            sm.merge_from(SecretMap.load(lp))
+            sm.save(gp)
+    return sm
 
 
 def _token_pattern(key: str) -> str:
@@ -806,10 +901,18 @@ def _seed_from_manifest(sm: SecretMap, manifest_path: Path, known_ips: set[str])
         return
     if not isinstance(data, dict):
         return
+    scan_stems: list[str] = []
+    for raw_path in data.get("nessus_paths") or ():
+        ppth = Path(str(raw_path or ""))
+        if ppth.suffix.lower() == ".nessus" and ppth.stem:
+            scan_stems.append(ppth.stem)
     for key in ("project", "system"):
         val = str(data.get(key) or "").strip()
         if val:
-            sm.get_or_add(val, "system")
+            if key == "project":
+                sm.register_project(val)
+            elif val not in sm.forward:
+                sm.get_or_add(val, "system")
     for item in data.get("hosts") or ():
         if not isinstance(item, dict):
             continue
@@ -821,6 +924,12 @@ def _seed_from_manifest(sm: SecretMap, manifest_path: Path, known_ips: set[str])
         if ip and _valid_ipv4(ip) is not None:
             known_ips.add(ip)
             sm.get_or_add(ip, "ip")
+        for sf in item.get("source_files") or ():
+            sp = Path(str(sf or ""))
+            if sp.suffix.lower() == ".nessus" and sp.stem:
+                scan_stems.append(sp.stem)
+    if scan_stems:
+        sm.register_scan_stems(scan_stems)
 
 
 def _seed_from_host_ip_names(sm: SecretMap, src: Path, files: list[Path],
@@ -1211,7 +1320,8 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
               force: bool = False,
               track_state: bool = False,
               workers: int | None = None,
-              check_leaks: bool | None = None) -> dict:
+              check_leaks: bool | None = None,
+              project_name: str | None = None) -> dict:
     """Ẩn danh tệp hoặc thư mục → bản sạch + secret_map.json (mặc định loại trừ .nessus)."""
     src = Path(target)
     if not src.exists():
@@ -1233,6 +1343,8 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
                 "skipped_unchanged": 0, "leaks": [], "checked_files": 0}
 
     sm = SecretMap.load(mpath)
+    if project_name:
+        sm.register_project(project_name)
     prev_entries = len(sm.forward)
     known_ips: set[str] = {k for k, c in sm.categories.items() if c == "ip"}
     w = resolve_workers(workers)
@@ -1307,6 +1419,11 @@ def mask_path(target: str | Path, out_dir: str | Path | None = None,
             elif f.suffix.lower() == ".nessus":
                 _seed_from_nessus(sm, f, known_ips)
         _seed_from_host_ip_names(sm, src, to_process, known_ips)
+
+    # Đăng ký stem mọi file .nessus được mask -> SCAN-xx theo A-Z (giữ đuôi .nessus khi đổi tên)
+    _scan_stems = [f.stem for f in files if f.suffix.lower() == ".nessus"]
+    if _scan_stems:
+        sm.register_scan_stems(_scan_stems)
 
     # Phase 2 & 3: Discover + Transform (dùng chung 1 ProcessPoolExecutor tránh spawn 2 lần trên Windows)
     use_pool = bool(src.is_dir() and len(to_process) >= 2 and w > 1)
@@ -1643,6 +1760,10 @@ def find_secret_map(project_name_or_dir: str | Path, root: Path | None = None) -
         candidates.append(stripped)
 
     proj_root = base / "projects"
+    # Map tổng dùng chung toàn hệ thống luôn được ưu tiên (mặc định mới)
+    shared_map = proj_root / "_shared" / ".secret_map.json"
+    if shared_map.is_file():
+        return shared_map
     if proj_root.is_dir():
         for cand_name in candidates:
             cand = proj_root / cand_name / ".secret_map.json"
@@ -2015,12 +2136,23 @@ def _route_ai_rel(ai_rel: str, fn: Callable[[str], str],
     return ("work", unmasked_rel, work_dir / unmasked_rel)
 
 
+def _effective_map_path(project_paths) -> Path:
+    """Map mặc định của dự án; thiếu map tổng thì fallback map cục bộ cũ."""
+    mp = Path(project_paths.secret_map_path)
+    if mp.is_file():
+        return mp
+    local = getattr(project_paths, "local_secret_map_path", None)
+    if local is not None and Path(local).is_file():
+        return Path(local)
+    return mp
+
+
 def find_modified_ai_files(project_paths, *, include_nessus: bool = False) -> list[str]:
     """Liệt kê các file trong `ai_workspace/<DuAn>/` có thay đổi sau lần mask gần nhất."""
     ai_dir = Path(project_paths.ai_dir)
     if not ai_dir.is_dir():
         return []
-    mpath = Path(project_paths.secret_map_path)
+    mpath = _effective_map_path(project_paths)
     sm = SecretMap.load(mpath) if mpath.is_file() else SecretMap()
     by_ai_rel: dict[str, tuple[str, dict]] = {}
     for wrel, st in sm.files.items():
@@ -2059,8 +2191,8 @@ def sync_unmask_project(project_paths, *, dry_run: bool = False,
                         include_nessus: bool = False,
                         workers: int | None = None,
                         force: bool = False) -> dict:
-    """Đồng bộ & giải mã từ `ai_workspace/<DuAn>/` về `work/` và `report/` + giải mã tại chỗ `work/`."""
-    mpath = Path(project_paths.secret_map_path)
+    """Đồng bộ & giải mã từ ai_workspace về work/ và report/ + giải mã tại chỗ work/."""
+    mpath = _effective_map_path(project_paths)
     if not mpath.is_file():
         raise FileNotFoundError(
             f"Không tìm thấy {mpath.name} cho dự án '{project_paths.name}' — hãy chạy `ncs.py mask {project_paths.name}` trước."

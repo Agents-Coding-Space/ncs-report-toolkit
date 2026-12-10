@@ -25,6 +25,7 @@ outputs/*
 Masked/
 Restored/
 *secret_map*.json
+projects/_shared/.secret_map.json
 Assets/_Reference/
 *.nessus
 !tests/fixtures/*.nessus
@@ -36,6 +37,7 @@ Assets/TCVN_audits/
 Skills/*
 # Skill ncs-checklist-builder: commit code, KHÔNG commit bộ .audit nguồn
 !Skills/ncs-checklist-builder/
+!Skills/va-audit-conclusion/
 Skills/ncs-checklist-builder/assets/
 # Skill ncs-va-grouper: commit code + cache mẫu, KHÔNG commit catalog/
 !Skills/ncs-va-grouper/
