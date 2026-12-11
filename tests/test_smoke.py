@@ -1301,7 +1301,7 @@ def main() -> int:
 
             t21_def = _tbl_by_hdr(mdoc, "Phạm vi tổng hợp")
             t22_def = _tbl_by_hdr(mdoc, "Thiết bị / Máy chủ")
-            t52_def = _tbl_by_hdr(mdoc, "Nhóm nội dung", "Tỉ lệ Pass")
+            t52_def = _tbl_by_hdr(mdoc, "Nhóm nội dung", "Tỉ lệ Đạt")
             if not t21_def or len(t21_def[0].rows[1].cells) != 6:
                 fails.append("Mặc định (--show-warning tắt) bảng 2.1 phải giữ nguyên 6 cột")
             if not t22_def or len(t22_def[0].rows[1].cells) != 8:
@@ -1317,7 +1317,7 @@ def main() -> int:
             wdoc = Document(str(warn_docx))
             t21_w = _tbl_by_hdr(wdoc, "Phạm vi tổng hợp")
             t22_w = _tbl_by_hdr(wdoc, "Thiết bị / Máy chủ")
-            t52_w = _tbl_by_hdr(wdoc, "Nhóm nội dung", "Tỉ lệ Pass")
+            t52_w = _tbl_by_hdr(wdoc, "Nhóm nội dung", "Tỉ lệ Đạt")
             if not t21_w or len(t21_w[0].rows[1].cells) != 7 \
                     or len(t21_w[0]._tbl.tblGrid.findall(qn("w:gridCol"))) != 7 \
                     or t21_w[0].rows[1].cells[6].text.strip() != "Cảnh báo" \

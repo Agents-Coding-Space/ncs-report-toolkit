@@ -1371,7 +1371,9 @@ def _impact_text(g) -> str:
 
 # ---------------------------------------------------------------- 7. audit overview
 def _fill_audit_overview(doc, hosts, stats):
-    tbls = find_tables(doc, "STT", "Hostname", "IP", "Hệ điều hành", "Tỉ lệ Pass")
+    # Mẫu mới dùng header "Tỉ lệ Đạt"; mẫu cũ "Tỉ lệ Pass" vẫn được nhận diện (tương thích ngược)
+    tbls = (find_tables(doc, "STT", "Hostname", "IP", "Hệ điều hành", "Tỉ lệ Đạt")
+            or find_tables(doc, "STT", "Hostname", "IP", "Hệ điều hành", "Tỉ lệ Pass"))
     if not tbls:
         return
     t = tbls[0]
@@ -1422,7 +1424,9 @@ def _fill_group_stats(doc, hosts, checklist):
                 break
         elif kind == "tbl" and in_stats:
             hdr = _table_header(obj).lower()
-            if all(n in hdr for n in ("nhóm nội dung", "passed", "failed")):
+            _hdr_en = "passed" in hdr and "failed" in hdr
+            _hdr_vi = "không đạt" in hdr and "đạt" in hdr
+            if "nhóm nội dung" in hdr and (_hdr_en or _hdr_vi):
                 t = obj
                 break
     if t is None:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cổng CLI duy nhất cho ncs-report-toolkit.
+"""Cổng CLI duy nhất cho ncs-report-toolkit (v2.0.2).
 
 Cách dùng:
     python ncs.py                          # Menu tương tác tổng

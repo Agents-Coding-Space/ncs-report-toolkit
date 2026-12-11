@@ -1,7 +1,7 @@
-"""Cổng CLI thống nhất cho ncs-report-toolkit (v2).
+"""Cổng CLI thống nhất cho ncs-report-toolkit (v2.0.2).
 
-10 lệnh con (kèm assets):
- init, parse, review, merge-audit, mask, unmask, report, assets, status, cis
+Các lệnh con (kèm assets):
+ init, parse, parse-docx, review, merge-audit, mask, unmask, report, assets, status, cis
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
 
-from . import audit_read, audit_review, build_audit, build_master, checklist as ck_mod, config, nessus, pipeline, report, sanitizer, workspace  # noqa: E402
+from . import audit_read, audit_review, build_audit, build_master, checklist as ck_mod, config, docx_tools, nessus, pipeline, report, sanitizer, workspace  # noqa: E402
 from .menu import select  # noqa: E402
 
 
@@ -666,10 +666,118 @@ def cmd_review(args, root: Path) -> int:
     return rc
 
 
+def _run_mask_docx(pp: workspace.ProjectPaths, docx_path: Path, *, local_map: bool = False) -> int:
+    """Mask riêng 1 file DOCX bằng map sẵn có của dự án -> Markdown + DOCX đã mask."""
+    if local_map and not pp.local_map:
+        pp = replace(pp, local_map=True)
+    renames = _normalize_projects(pp.root_base)
+    if pp.name in renames:
+        pp = replace(pp, name=renames[pp.name])
+    _prepare_mask_map(pp)
+    try:
+        res = docx_tools.mask_docx_file(docx_path, pp.secret_map_path, pp.ai_dir,
+                                        project_name=pp.name)
+    except FileNotFoundError as exc:
+        print(f"[ERR] {exc}")
+        return 2
+    print(f"[OK] Mask DOCX {pp.name}: -> {res['md']}")
+    if res.get("docx"):
+        print(f"     DOCX đã mask: {res['docx']}")
+    print(f"     SecretMap   : {res['map']} ({res['entries']} mục)")
+    new_entries = res.get("new_entries") or {}
+    if new_entries:
+        print(f"[WARN] Phát hiện {len(new_entries)} thực thể mới chưa có trong map — đã bổ sung vào SecretMap:")
+        for real_v, fake_v in list(new_entries.items())[:20]:
+            print(f"  - {real_v} -> {fake_v}")
+    leaks = res.get("leaks") or []
+    if leaks:
+        print(f"[FAIL] Còn {len(leaks)} nguy cơ rò rỉ sau mask DOCX:")
+        for lk in leaks[:15]:
+            print(f"  - {lk['file']} ({lk['location']}): [{lk['kind']}] {lk['value']}")
+        return 1
+    print("[OK] Kiểm tra chống rò rỉ bản DOCX đã mask: 0 rò rỉ.")
+    return 0
+
+
+def cmd_parse_docx(args, root: Path) -> int:
+    """v2.0.2: Parse bảng phụ lục Audit từ DOCX, đối chiếu/tính lại số liệu Audit."""
+    masked = bool(getattr(args, "masked", False))
+    docx_path = Path(getattr(args, "docx", "") or "")
+    if not docx_path.is_file():
+        print(f"[ERR] Không thấy file DOCX: {docx_path} — truyền --docx <path_to_docx>.")
+        return 2
+    _load_config(getattr(args, "config", str(pipeline.DEFAULT_CONFIG)))
+    if not getattr(args, "project", None):
+        print("[ERR] parse-docx cần tên dự án: python ncs.py parse-docx <DuAn> --docx <path_to_docx> --audit-only")
+        return 2
+    proj_name = workspace.resolve_project_arg(args.project, root, masked=masked)
+    pp = workspace.ProjectPaths(proj_name, root, masked=masked)
+    rows, summary, info = docx_tools.parse_audit_tables(docx_path)
+    if not info.get("tables_audit"):
+        print(f"[ERR] {proj_name}: không nhận diện được bảng Audit/Kiểm tra tuân thủ nào trong {docx_path.name} "
+              f"(quét {info.get('tables_total', 0)} bảng, bỏ qua {info.get('tables_va_skipped', 0)} bảng VA, "
+              f"{info.get('tables_other_skipped', 0)} bảng khác).")
+        return 2
+    tot = summary.get("total") or {}
+    counts = tot.get("counts") or {}
+    print(f"[OK] {proj_name}: parse {info['tables_audit']} bảng Audit, {tot.get('total', 0)} tiêu chí "
+          f"(Đạt {counts.get('Đạt', 0)}, Không đạt {counts.get('Không đạt', 0)}, "
+          f"N/A {counts.get('N/A', 0)}, Khác {counts.get('Khác', 0)}); "
+          f"bỏ qua {info.get('tables_va_skipped', 0)} bảng VA, {info.get('tables_other_skipped', 0)} bảng khác.")
+    if masked:
+        mp = pp.secret_map_path
+        sm = sanitizer.SecretMap.load(mp) if mp.is_file() else sanitizer.SecretMap()
+        if not mp.is_file():
+            print(f"[WARN] Chưa có SecretMap tại {mp} — ghi JSON/MD như bản gốc trích xuất, hãy chạy mask trước.")
+        ci_keys = {k for k, cat in sm.categories.items() if cat in sanitizer._CI_CATS}
+        fn = sanitizer._build_replacer(sm.forward, ci_keys) if sm.forward else (lambda s: s)
+        json_path, md_path = docx_tools.write_audit_masked_outputs(
+            rows, summary, info, pp.ai_dir, pp.effective_name, fn)
+        print(f"[OK] Đã ghi {json_path}")
+        print(f"[OK] Đã ghi {md_path}")
+        return 0
+    if not pp.root.is_dir():
+        print(f"[ERR] Không thấy dự án '{proj_name}' trong {root / 'projects'}.")
+        return 2
+    out_path = pp.work_dir / f"{pp.name}_Audit_From_Docx.xlsx"
+    docx_tools.write_audit_from_docx_xlsx(rows, summary, out_path)
+    print(f"[OK] Đã ghi {out_path}")
+    return 0
+
+
 def cmd_mask(args, root: Path) -> int:
-    _normalize_projects(root)
+    renames = _normalize_projects(root)
     if args.project:
         args.project = workspace.resolve_project_arg(args.project, root)
+    docx_arg = getattr(args, "docx", None)
+    if docx_arg:
+        docx_path = Path(docx_arg)
+        if not docx_path.is_file() and renames:
+            # Đường dẫn truyền vào theo tên cũ trước khi thư mục được đánh số -> ánh xạ lại
+            parts = list(docx_path.parts)
+            for idx, part in enumerate(parts[:-1]):
+                if part == "projects" and parts[idx + 1] in renames:
+                    parts[idx + 1] = renames[parts[idx + 1]]
+                    break
+            cand = Path(*parts)
+            if cand.is_file():
+                docx_path = cand
+        if not docx_path.is_file():
+            print(f"[ERR] Không thấy file DOCX: {docx_path}")
+            return 2
+        if args.project:
+            targets = [args.project]
+        else:
+            targets = _pick_projects(
+                workspace.discover_projects(root), None, bool(getattr(args, "all", False)),
+                "DỰ ÁN ĐỂ MASK FILE DOCX", empty_msg=f"[ERR] Chưa có dự án nào trong {root / 'projects'}")
+            if not targets:
+                return 2
+        rc = 0
+        for name in targets:
+            pp = workspace.ProjectPaths(name, root, local_map=bool(getattr(args, "local_map", False)))
+            rc |= _run_mask_docx(pp, docx_path, local_map=bool(getattr(args, "local_map", False)))
+        return rc
     nessus_only = bool(getattr(args, "nessus_only", False))
     if nessus_only:
         avail = sorted({name for name, _ in workspace.discover_nessus_projects(root)})
@@ -1363,7 +1471,7 @@ def _interactive_menu(root: Path) -> int:
     workspace.ensure_workspace(root)
     while True:
         projects = workspace.discover_projects(root)
-        print("\n=== NCS REPORT TOOLKIT (v2) ===")
+        print("\n=== NCS REPORT TOOLKIT (v2.0.2) ===")
         for idx, name in enumerate(projects, 1):
             st = _project_status_row(workspace.ProjectPaths(name, root))
             stage_s = ",".join(st["stages"]) if st["stages"] else f"{st['nessus']} .nessus"
@@ -1446,7 +1554,7 @@ def _interactive_menu(root: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="ncs.py",
-        description="Cổng CLI thống nhất cho ncs-report-toolkit (projects/ + ai_workspace/).",
+        description="Cổng CLI thống nhất cho ncs-report-toolkit v2.0.2 (projects/ + ai_workspace/).",
     )
     sub = p.add_subparsers(dest="cmd")
 
@@ -1500,7 +1608,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--nessus-only", action="store_true",
         help="Chỉ mask các file *.nessus trong input/ sang ai_workspace/<DuAn>/input/ (không cần parse trước, không mask work/).",
     )
+    mask_only_grp.add_argument(
+        "--docx", metavar="PATH", default=None,
+        help="v2.0.2: Mask riêng 1 file DOCX bằng .secret_map.json sẵn có -> <TenFile>_masked.md (+ .docx) trong ai_workspace/<DuAn>/.",
+    )
     _add_workers_arg(p_mask)
+
+    p_pd = sub.add_parser(
+        "parse-docx",
+        help="v2.0.2: Parse bảng phụ lục Audit từ DOCX (bỏ qua VA) -> <DuAn>_Audit_From_Docx.xlsx.",
+    )
+    p_pd.add_argument("project", nargs="?", help="Tên dự án trong projects/.")
+    p_pd.add_argument("--docx", required=True, metavar="PATH", help="File .docx chứa bảng phụ lục Audit.")
+    p_pd.add_argument("--audit-only", action="store_true",
+                      help="Chỉ parse bảng Audit/Kiểm tra tuân thủ (bỏ qua bảng VA có cột CVE/CVSS/Port/Plugin) — hành vi mặc định.")
+    p_pd.add_argument("--masked", action="store_true",
+                      help="Ghi JSON/MD đã mask vào ai_workspace/<DuAn>/ thay vì XLSX vào projects/<DuAn>/work/.")
+    p_pd.add_argument("--config", default=str(pipeline.DEFAULT_CONFIG), metavar="JSON",
+                      help="File cấu hình (mặc định Assets/config/ncs_config.json).")
 
     p_um = sub.add_parser("unmask", help="Đồng bộ từ ai_workspace/ về work/ và giải mã tại chỗ token giả.")
     p_um.add_argument("project", nargs="?", help="Tên dự án.")
@@ -1610,6 +1735,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_assets(args, root)
     if args.cmd == "status":
         return cmd_status(args, root)
+    if args.cmd == "parse-docx":
+        return cmd_parse_docx(args, root)
     if args.cmd == "cis":
         return cmd_cis(args, root)
     return 2
