@@ -1,7 +1,7 @@
-"""Cổng CLI thống nhất cho ncs-report-toolkit (v2.0.2).
+"""Cổng CLI thống nhất cho ncs-report-toolkit (v2.0.3).
 
 Các lệnh con (kèm assets):
- init, parse, parse-docx, review, merge-audit, mask, unmask, report, assets, status, cis
+ init, parse, parse-docx, recalc-docx, review, merge-audit, mask, unmask, report, assets, status, cis
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
 
-from . import audit_read, audit_review, build_audit, build_master, checklist as ck_mod, config, docx_tools, nessus, pipeline, report, sanitizer, workspace  # noqa: E402
+from . import audit_metrics, audit_read, audit_review, build_audit, build_master, checklist as ck_mod, config, docx_tools, nessus, pipeline, report, sanitizer, workspace  # noqa: E402
 from .menu import select  # noqa: E402
 
 
@@ -38,6 +38,8 @@ def _add_advanced_meta_args(p: argparse.ArgumentParser, *, include_template: boo
     adv.add_argument("--staff", metavar="TEXT", help="Nhân sự thực hiện.")
     adv.add_argument("--workers", type=int, default=None, metavar="N",
                      help="Số tiến trình song song (mặc định tự động, 1 = tuần tự).")
+    adv.add_argument("--audit-cols", metavar="KEYS", default=None,
+                     help='Cột trạng thái Audit hiển thị trong bảng tổng kết, vd "PASSED,FAILED,CAUTION" hoặc "Đạt,Không đạt,Cảnh báo" (mặc định theo ncs_config.json).')
 
 
 def _add_workers_arg(p: argparse.ArgumentParser) -> None:
@@ -51,6 +53,18 @@ def _load_config(config_path: str | Path) -> None:
     config.apply()
     for w in config.WARNED:
         print(f"[WARN] config: {w}")
+
+
+def _apply_audit_cols(args) -> list[str]:
+    """Resolve cột Audit từ --audit-cols/--show-warning/config và ghi đè vào config runtime."""
+    cols = audit_metrics.resolve_summary_columns(
+        getattr(args, "audit_cols", None),
+        show_warning=bool(getattr(args, "show_warning", False)))
+    try:
+        config.CFG.setdefault("audit", {})["summary_columns"] = cols
+    except Exception:
+        pass
+    return cols
 
 
 def _build_opts(args, pp: workspace.ProjectPaths, cfg: dict) -> pipeline.Options:
@@ -444,6 +458,7 @@ def cmd_init(args, root: Path) -> int:
 
 def cmd_parse(args, root: Path) -> int:
     _load_config(args.config)
+    _apply_audit_cols(args)
     workspace.ensure_workspace(root)
     masked = bool(getattr(args, "masked", False))
 
@@ -699,6 +714,43 @@ def _run_mask_docx(pp: workspace.ProjectPaths, docx_path: Path, *, local_map: bo
     return 0
 
 
+def cmd_recalc_docx(args, root: Path) -> int:
+    """v2.0.3: Detect Phụ lục Audit trong DOCX đã sửa tay -> XLSX chuẩn + (tuỳ chọn) cập nhật ngược DOCX."""
+    docx_path = Path(getattr(args, "docx", "") or "")
+    if not docx_path.is_file():
+        print(f"[ERR] Không thấy file DOCX: {docx_path} — truyền --docx <path_to_edited.docx>.")
+        return 2
+    _load_config(getattr(args, "config", str(pipeline.DEFAULT_CONFIG)))
+    cols = _apply_audit_cols(args)
+    if not getattr(args, "project", None):
+        print("[ERR] recalc-docx cần tên dự án: python ncs.py recalc-docx <DuAn> --docx <path_to_edited.docx> [--update-docx]")
+        return 2
+    proj_name = workspace.resolve_project_arg(args.project, root)
+    pp = workspace.ProjectPaths(proj_name, root)
+    if not pp.root.is_dir():
+        print(f"[ERR] Không thấy dự án '{proj_name}' trong {root / 'projects'}.")
+        return 2
+    parsed = docx_tools.parse_docx_appendix(docx_path)
+    tot = parsed.get("summary", {}).get("total") or {}
+    if not parsed.get("rows"):
+        print(f"[ERR] {proj_name}: không detect được bảng chi tiết Phụ lục Audit nào trong {docx_path.name} "
+              f"(cần bảng có cột Kết quả + Cấu hình an toàn/Tiêu chí).");
+        return 2
+    out_path = Path(args.out) if getattr(args, "out", None) else pp.work_dir / f"{pp.name}_Audit_Recalc.xlsx"
+    docx_tools.write_recalc_xlsx(parsed, out_path, cols)
+    counts = tot.get("counts") or {}
+    print(f"[OK] {proj_name}: recalc {tot.get('total', 0)} dòng Phụ lục "
+          f"({len(parsed.get('hosts') or [])} máy, {len(parsed.get('groups') or [])} nhóm; "
+          f"Đạt {counts.get('Đạt', 0)}, Không đạt {counts.get('Không đạt', 0)}, "
+          f"Cảnh báo {counts.get('Cảnh báo', 0)}, N/A {counts.get('N/A', 0)}; "
+          f"% tuân thủ toàn hệ thống {tot.get('pass_rate_str', '—')}).")
+    print(f"[OK] Đã ghi {out_path}")
+    if getattr(args, "update_docx", False):
+        backup = docx_tools.update_docx_summary_tables(docx_path, parsed, cols)
+        print(f"[OK] Đã cập nhật bảng tổng hợp trong {docx_path.name} (backup: {backup})")
+    return 0
+
+
 def cmd_parse_docx(args, root: Path) -> int:
     """v2.0.2: Parse bảng phụ lục Audit từ DOCX, đối chiếu/tính lại số liệu Audit."""
     masked = bool(getattr(args, "masked", False))
@@ -707,6 +759,7 @@ def cmd_parse_docx(args, root: Path) -> int:
         print(f"[ERR] Không thấy file DOCX: {docx_path} — truyền --docx <path_to_docx>.")
         return 2
     _load_config(getattr(args, "config", str(pipeline.DEFAULT_CONFIG)))
+    _apply_audit_cols(args)
     if not getattr(args, "project", None):
         print("[ERR] parse-docx cần tên dự án: python ncs.py parse-docx <DuAn> --docx <path_to_docx> --audit-only")
         return 2
@@ -1065,6 +1118,7 @@ def cmd_unmask(args, root: Path) -> int:
 
 def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
     _load_config(args.config)
+    _audit_cols_resolved = _apply_audit_cols(args)
     masked = bool(getattr(args, "masked", False))
     if getattr(args, "project", None):
         args.project = workspace.resolve_project_arg(args.project, root, masked=masked)
@@ -1182,6 +1236,7 @@ def cmd_report(args, root: Path, *, interactive: bool = False) -> int:
         )
         try:
             ctx = pipeline.load_system(pipeline.System(name, paths), sys_opts, pp.work_dir)
+            ctx["audit_cols"] = _audit_cols_resolved
         except Exception as exc:
             print(f"[ERR] {name}: {exc}")
             rc = 1
@@ -1471,7 +1526,7 @@ def _interactive_menu(root: Path) -> int:
     workspace.ensure_workspace(root)
     while True:
         projects = workspace.discover_projects(root)
-        print("\n=== NCS REPORT TOOLKIT (v2.0.2) ===")
+        print("\n=== NCS REPORT TOOLKIT (v2.0.3) ===")
         for idx, name in enumerate(projects, 1):
             st = _project_status_row(workspace.ProjectPaths(name, root))
             stage_s = ",".join(st["stages"]) if st["stages"] else f"{st['nessus']} .nessus"
@@ -1554,7 +1609,7 @@ def _interactive_menu(root: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="ncs.py",
-        description="Cổng CLI thống nhất cho ncs-report-toolkit v2.0.2 (projects/ + ai_workspace/).",
+        description="Cổng CLI thống nhất cho ncs-report-toolkit v2.0.3 (projects/ + ai_workspace/).",
     )
     sub = p.add_subparsers(dest="cmd")
 
@@ -1625,6 +1680,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_pd.add_argument("--masked", action="store_true",
                       help="Ghi JSON/MD đã mask vào ai_workspace/<DuAn>/ thay vì XLSX vào projects/<DuAn>/work/.")
     p_pd.add_argument("--config", default=str(pipeline.DEFAULT_CONFIG), metavar="JSON",
+                      help="File cấu hình (mặc định Assets/config/ncs_config.json).")
+    p_pd.add_argument("--audit-cols", metavar="KEYS", default=None,
+                      help='Cột trạng thái Audit hiển thị, vd "PASSED,FAILED,CAUTION" hoặc "Đạt,Không đạt,Cảnh báo" (mặc định theo ncs_config.json).')
+    p_pd.add_argument("--show-warning", action="store_true",
+                      help="Tương thích ngược: tự thêm cột Cảnh báo (CAUTION) vào tổng kết nếu chưa có.")
+
+    p_rc = sub.add_parser(
+        "recalc-docx",
+        help="v2.0.3: Detect Phụ lục Audit trong DOCX đã sửa tay -> <DuAn>_Audit_Recalc.xlsx (COUNTIFS động) [--update-docx].",
+    )
+    p_rc.add_argument("project", nargs="?", help="Tên dự án trong projects/.")
+    p_rc.add_argument("--docx", required=True, metavar="PATH", help="File .docx đã sửa tay chứa Phụ lục Audit.")
+    p_rc.add_argument("--audit-cols", metavar="KEYS", default=None,
+                      help='Cột trạng thái Audit hiển thị, vd "PASSED,FAILED,CAUTION" hoặc "Đạt,Không đạt,Cảnh báo".')
+    p_rc.add_argument("--show-warning", action="store_true",
+                      help="Tương thích ngược: tự thêm cột Cảnh báo (CAUTION) nếu chưa có.")
+    p_rc.add_argument("--update-docx", action="store_true",
+                      help="Sau khi tính lại, tự cập nhật số liệu các bảng tổng hợp ngay trong file DOCX (có backup).")
+    p_rc.add_argument("--out", metavar="XLSX", default=None,
+                      help="Đường dẫn file .xlsx đầu ra (mặc định projects/<DuAn>/work/<DuAn>_Audit_Recalc.xlsx).")
+    p_rc.add_argument("--config", default=str(pipeline.DEFAULT_CONFIG), metavar="JSON",
                       help="File cấu hình (mặc định Assets/config/ncs_config.json).")
 
     p_um = sub.add_parser("unmask", help="Đồng bộ từ ai_workspace/ về work/ và giải mã tại chỗ token giả.")
@@ -1737,6 +1813,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status(args, root)
     if args.cmd == "parse-docx":
         return cmd_parse_docx(args, root)
+    if args.cmd == "recalc-docx":
+        return cmd_recalc_docx(args, root)
     if args.cmd == "cis":
         return cmd_cis(args, root)
     return 2

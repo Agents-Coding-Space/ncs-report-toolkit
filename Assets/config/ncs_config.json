@@ -161,6 +161,19 @@
   "master": {
     "include_failed_detail": false
   },
+  "audit": {
+    "_comment": "Schema trạng thái Audit động (v2.0.3): cột tổng kết sinh theo summary_columns (ghi đè nhanh bằng CLI --audit-cols). Tỉ lệ Đạt = Đạt / (Tổng - Không áp dụng): chỉ các trạng thái exclude_from_denom=true mới bị loại khỏi mẫu số. Trạng thái không có cột riêng sẽ gộp theo merge_into.",
+    "statuses": [
+      {"key": "PASSED", "label": "Đạt", "aliases": ["Đạt", "Pass", "Passed", "PASSED"], "exclude_from_denom": false, "fill": "FFC6EFCE", "font": "FF006100"},
+      {"key": "FAILED", "label": "Không đạt", "aliases": ["Không đạt", "Fail", "Failed", "FAILED"], "exclude_from_denom": false, "fill": "FFFFC7CE", "font": "FF9C0006"},
+      {"key": "CAUTION", "label": "Cảnh báo", "aliases": ["Cảnh báo", "Caution", "CAUTION"], "exclude_from_denom": false, "fill": "FFFFE699", "font": "FF833C00"},
+      {"key": "WARNING", "label": "Cần kiểm tra thủ công", "aliases": ["Cần kiểm tra thủ công", "Warning", "WARNING", "Manual"], "exclude_from_denom": false, "fill": "FFFFEB9C", "font": "FF9C6500"},
+      {"key": "ERROR", "label": "Lỗi thực thi", "aliases": ["Lỗi thực thi", "Error", "ERROR"], "exclude_from_denom": false, "merge_into": "FAILED", "fill": "FFF8CBAD", "font": "FF833C00"},
+      {"key": "N/A", "label": "Không áp dụng", "aliases": ["Không áp dụng", "N/A", "NA"], "exclude_from_denom": true, "fill": "FFF2F2F2", "font": "FF595959"},
+      {"key": "UNASSESSED", "label": "Chưa đánh giá", "aliases": ["Chưa đánh giá", "Unassessed", "UNASSESSED", "Chưa có kết luận"], "exclude_from_denom": false, "fill": "FFF2F2F2", "font": "FF595959"}
+    ],
+    "summary_columns": ["PASSED", "FAILED"]
+  },
   "report": {
     "show_warning": false
   },

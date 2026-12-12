@@ -21,6 +21,7 @@ from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Protection
 from openpyxl.utils import get_column_letter
 
+from . import audit_metrics
 from .theme import (AUTOFILL, BORDER, F, NAVY, P, P_CF, RESULT_FILL, RESULT_RANK,
                     RESULT_VI, ROW_CAP, WHITE, YELLOW, AL, clip, is_missing, need,
                     sev_levels)
@@ -74,6 +75,32 @@ MANUAL_RESULT = "Cần kiểm tra thủ công"
 RESULTS = [RESULT_VI[k] for k in ("PASSED", "FAILED", "CAUTION", "N/A", "WARNING", "ERROR", "UNASSESSED")]
 RESULT_REV = {v: k for k, v in RESULT_VI.items()}
 SUM_W_IDX = {i: w for i, w in enumerate(SUM_W.values(), 1)}
+
+
+def _excel_status_columns() -> list[str]:
+    """Cột trạng thái hiển thị trong Excel: summary_columns + N/A + UNASSESSED ở cuối."""
+    return audit_metrics.excel_columns_for_summary(audit_metrics.resolve_summary_columns())
+
+
+def _group_header() -> list[str]:
+    cols = _excel_status_columns()
+    return (["STT", "Nhóm nội dung", "Số tiêu chí"]
+            + [audit_metrics.excel_header(k) for k in cols] + ["Tỉ lệ Đạt"])
+
+
+def _group_widths(cols: list[str]) -> dict:
+    widths = {"A": 5, "B": 56, "C": 12}
+    for j, k in enumerate(cols):
+        widths[get_column_letter(4 + j)] = 16 if k == "UNASSESSED" else 11
+    widths[get_column_letter(4 + len(cols))] = 12
+    return widths
+
+
+def _sum_widths(cols: list[str]) -> dict:
+    widths = {"A": 6, "B": 26, "C": 16, "D": 20, "E": 46, "F": 24}
+    for j, k in enumerate(cols):
+        widths[get_column_letter(7 + j)] = 16 if k == "UNASSESSED" else 11
+    return widths
 
 
 def build_merged(project: str, date: str, hosts_meta: list[dict], rows: list[dict],
@@ -386,8 +413,12 @@ def _collect(hosts, checklist) -> dict:
 # ---------------------------------------------------------------- sheet 1
 def _sheet_summary(ws, project, date, hosts, meta, note, last_row, *, unified: bool = False):
     """Bảng ngang 1 dòng / máy — số liệu là COUNTIFS trên sheet Checklist."""
-    set_widths(ws, SUM_W)
-    title_block(ws, "J", "BÁO CÁO KIỂM TRA CẤU HÌNH AN TOÀN (AUDIT)",
+    cols = _excel_status_columns()
+    widths = _sum_widths(cols)
+    widths_idx = {i: w for i, w in enumerate(widths.values(), 1)}
+    last_letter = get_column_letter(6 + len(cols))
+    set_widths(ws, widths)
+    title_block(ws, last_letter, "BÁO CÁO KIỂM TRA CẤU HÌNH AN TOÀN (AUDIT)",
                 project, date, note)
 
     hdr, sub = 6, 7
@@ -398,13 +429,13 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row, *, unified: b
         cell.alignment = AL("center", "center")
         cell.border = BORDER
         ws.merge_cells(start_row=hdr, start_column=c, end_row=sub, end_column=c)
-    ws.merge_cells(start_row=hdr, start_column=7, end_row=hdr, end_column=10)
+    ws.merge_cells(start_row=hdr, start_column=7, end_row=hdr, end_column=6 + len(cols))
     cell = ws.cell(hdr, 7, "Đánh giá cấu hình")
     cell.font = F(11, True, WHITE)
     cell.fill = P(NAVY)
     cell.alignment = AL("center", "center")
     cell.border = BORDER
-    for j, h in enumerate(SUM_SUB):
+    for j, h in enumerate([audit_metrics.excel_header(k) for k in cols]):
         cell = ws.cell(sub, 7 + j, h)
         cell.font = F(10, True, WHITE)
         cell.fill = P(NAVY)
@@ -433,43 +464,50 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row, *, unified: b
                 ws.cell(r, c).fill = P(YELLOW)
         if auto_bench:
             ws.cell(r, 6).fill = P(AUTOFILL)
+        sts = audit_metrics.get_statuses()
         if unified:
             ip_col = f"Checklist!$C${CHECK_FIRST}:$C${n}"
             code_col = f"Checklist!$D${CHECK_FIRST}:$D${n}"
             res = f"Checklist!$J${CHECK_FIRST}:$J${n}"
             ip_ref = f"$C{r}"
-            formulas = [
-                f'=COUNTIFS({ip_col},{ip_ref},{res},"Đạt")',
-                f'=COUNTIFS({ip_col},{ip_ref},{res},"Không đạt")'
-                f'+COUNTIFS({ip_col},{ip_ref},{res},"Lỗi thực thi")',
-                f'=COUNTIFS({ip_col},{ip_ref},{res},"Không áp dụng")',
-                f'=COUNTIFS({ip_col},{ip_ref},{res},"Cần kiểm tra thủ công")'
-                f'+COUNTIFS({ip_col},{ip_ref},{res},"Cảnh báo")'
-                f'+COUNTIFS({ip_col},{ip_ref},{res},"Chưa đánh giá")'
-                f'+COUNTIFS({ip_col},{ip_ref},{code_col},"<>",{res},"")',
-            ]
         else:
             # 1 file = 1 máy → không cần lọc theo IP, đếm trực tiếp trên Checklist
-            grp = f"Checklist!$C${CHECK_FIRST}:$C${n}"
+            grp_crit = f"Checklist!$C${CHECK_FIRST}:$C${n}"
             res = f"Checklist!$H${CHECK_FIRST}:$H${n}"
-            formulas = [
-                f'=COUNTIFS({grp},"<>",{res},"Đạt")',
-                f'=COUNTIFS({grp},"<>",{res},"Không đạt")'
-                f'+COUNTIFS({grp},"<>",{res},"Lỗi thực thi")',
-                f'=COUNTIFS({grp},"<>",{res},"Không áp dụng")',
-                f'=COUNTIFS({grp},"<>",{res},"Cần kiểm tra thủ công")'
-                f'+COUNTIFS({grp},"<>",{res},"Cảnh báo")'
-                f'+COUNTIFS({grp},"<>",{res},"Chưa đánh giá")'
-                f'+COUNTIFS({grp},"<>",{res},"")',
-            ]
-        fills = ("FFC6EFCE", "FFFFC7CE", "FFF2F2F2", YELLOW)
+
+        def _count_formula(key: str) -> str:
+            labels = audit_metrics.labels_for_display_key(key, cols, sts)
+            if key == "UNASSESSED":
+                for lab in audit_metrics.residual_labels(cols, sts):
+                    if lab not in labels:
+                        labels.append(lab)
+            if unified:
+                terms = [f'COUNTIFS({ip_col},{ip_ref},{res},"{lab}")' for lab in labels]
+                if key == "UNASSESSED":
+                    terms.append(f'COUNTIFS({code_col},"<>",{res},"")')
+            else:
+                terms = [f'COUNTIFS({grp_crit},"<>",{res},"{lab}")' for lab in labels]
+                if key == "UNASSESSED":
+                    terms.append(f'COUNTIFS({grp_crit},"<>",{res},"")')
+            return "=" + "+".join(terms)
+
+        formulas = [_count_formula(k) for k in cols]
+        _fill_map = {"PASSED": "FFC6EFCE", "FAILED": "FFFFC7CE",
+                     "CAUTION": "FFFFE699", "N/A": "FFF2F2F2"}
+        fills = []
+        for k in cols:
+            if k == "UNASSESSED":
+                fills.append(YELLOW)
+            else:
+                st_def = audit_metrics.status_by_key(k, sts)
+                fills.append((st_def or {}).get("fill") or _fill_map.get(k, "FFFFFFFF"))
         for j, f in enumerate(formulas):
             cell = ws.cell(r, 7 + j, f)
             cell.font = F(11, True)
             cell.border = BORDER
             cell.alignment = AL("center", "center")
             cell.fill = P(fills[j])
-        autoheight_all(ws, r, SUM_W_IDX, ncols=10, line_h=14.0, factor=0.85)
+        autoheight_all(ws, r, widths_idx, ncols=6 + len(cols), line_h=14.0, factor=0.85)
         r += 1
 
     if not hosts:
@@ -481,7 +519,7 @@ def _sheet_summary(ws, project, date, hosts, meta, note, last_row, *, unified: b
         total = r
         ws.cell(total, 2, "Tổng cộng").font = F(11, True)
         ws.row_dimensions[total].height = 22
-        for c in range(1, 11):
+        for c in range(1, 7 + len(cols)):
             cell = ws.cell(total, c)
             cell.border = BORDER
             cell.fill = P("FFDEEAF6")
@@ -641,12 +679,31 @@ def _sheet_checklist(ws, project, date, hosts, checklist, *, unified: bool = Fal
 
 # ---------------------------------------------------------------- sheet 3
 def _sheet_groups(ws, project, date, last_row, stats, *, unified: bool = False):
-    """Toàn bộ số liệu là công thức trên Checklist → tự nhận nhóm mới."""
-    set_widths(ws, GROUP_W)
-    title_block(ws, "H", "THỐNG KÊ KẾT QUẢ THEO NHÓM NỘI DUNG", project, date,
+    """Toàn bộ số liệu là công thức trên Checklist → tự nhận nhóm mới.
+
+    v2.0.3: cột trạng thái sinh động theo `summary_columns` (bật CAUTION sẽ tách
+    cột Cảnh báo riêng thay vì gộp vào Chưa đánh giá); Tỉ lệ Đạt thống nhất
+    ``Đạt / (Tổng - Không áp dụng)`` cho cả dòng nhóm và dòng Tổng cộng.
+    """
+    cols = _excel_status_columns()
+    sts = audit_metrics.get_statuses()
+    headers = _group_header()
+    widths = _group_widths(cols)
+    ncols = len(headers)
+    last_letter = get_column_letter(ncols)
+    pass_idx = 4 + cols.index("PASSED") if "PASSED" in cols else 4
+    na_idx = 4 + cols.index("N/A")
+    unass_idx = 4 + cols.index("UNASSESSED") if "UNASSESSED" in cols else ncols - 1
+    pass_l = get_column_letter(pass_idx)
+    na_l = get_column_letter(na_idx)
+    unass_l = get_column_letter(unass_idx)
+    rate_idx = ncols
+    rate_l = last_letter
+    set_widths(ws, widths)
+    title_block(ws, last_letter, "THỐNG KÊ KẾT QUẢ THEO NHÓM NỘI DUNG", project, date,
                 "Số liệu lấy trực tiếp từ sheet Checklist bằng công thức (INDEX/MATCH + "
                 "COUNTIFS). Thêm dòng hoặc nhóm mới trong Checklist → bảng này tự cập nhật.")
-    header_row(ws, 6, GROUP_HDR, height=40)
+    header_row(ws, 6, headers, height=40)
 
     span = max(last_row + 100, 300)
     n_rows = max(50, len(stats.get("cats") or {}) + 5)
@@ -656,48 +713,55 @@ def _sheet_groups(ws, project, date, last_row, stats, *, unified: bool = False):
     res_col = "J" if unified else "H"
     gidx_col = "R" if unified else "P"
     e = f"Checklist!${grp_col}${CHECK_FIRST}:${grp_col}${span}"
-    j = f"Checklist!${res_col}${CHECK_FIRST}:${res_col}${span}"
+    jres = f"Checklist!${res_col}${CHECK_FIRST}:${res_col}${span}"
     p = f"Checklist!${gidx_col}${CHECK_FIRST}:${gidx_col}${span}"
 
     # Dòng 7: Tổng cộng cố định ở đầu bảng (để thêm tới 50 nhóm không bao giờ đụng)
     ws.cell(7, 2, "Tổng cộng").font = F(10, True)
     ws.row_dimensions[7].height = 22
-    for c in range(1, 9):
+    for c in range(1, ncols + 1):
         cell = ws.cell(7, c)
         cell.border = BORDER
         cell.fill = P("FFDEEAF6")
-        if 3 <= c <= 7:
+        if 3 <= c < ncols:
             cell.value = f"=SUM({get_column_letter(c)}{first}:{get_column_letter(c)}{last})"
             cell.font = F(10, True)
             cell.alignment = AL("center", "center")
-    cell = ws.cell(7, 8, '=IF(($D7+$E7)=0,"—",$D7/($D7+$E7))')
+    cell = ws.cell(7, rate_idx, f'=IF(($C7-${na_l}7)=0,"—",${pass_l}7/($C7-${na_l}7))')
     cell.font = F(10, True)
     cell.alignment = AL("center", "center")
     cell.number_format = "0.0%"
 
+    status_letters = [get_column_letter(4 + t) for t in range(len(cols))]
     for r in range(first, last + 1):
         ws.cell(r, 2, f'=IFERROR(INDEX({e},MATCH(ROW()-7,{p},0)),"")')
         ws.cell(r, 1, f'=IF($B{r}="","",ROW()-7)')
         ws.cell(r, 3, f'=IF($B{r}="","",COUNTIF({e},$B{r}))')
-        ws.cell(r, 4, f'=IF($B{r}="","",COUNTIFS({e},$B{r},{j},"Đạt"))')
-        ws.cell(r, 5, (f'=IF($B{r}="","",COUNTIFS({e},$B{r},{j},"Không đạt")'
-                       f'+COUNTIFS({e},$B{r},{j},"Lỗi thực thi"))'))
-        ws.cell(r, 6, f'=IF($B{r}="","",COUNTIFS({e},$B{r},{j},"Không áp dụng"))')
-        ws.cell(r, 7, f'=IF($B{r}="","",$C{r}-$D{r}-$E{r}-$F{r})')
-        ws.cell(r, 8, f'=IF($B{r}="","",IF(($D{r}+$E{r})=0,"—",$D{r}/($D{r}+$E{r})))')
-        for c in range(1, 9):
+        for t_idx, key in enumerate(cols):
+            cidx = 4 + t_idx
+            if key == "UNASSESSED":
+                others = "-".join(f"${status_letters[t]}{r}"
+                                   for t in range(len(cols)) if cols[t] != key)
+                ws.cell(r, cidx, f'=IF($B{r}="","",$C{r}-{others})')
+            else:
+                labels = audit_metrics.labels_for_display_key(key, cols, sts)
+                terms = "+".join(f'COUNTIFS({e},$B{r},{jres},"{lab}")' for lab in labels)
+                ws.cell(r, cidx, f'=IF($B{r}="","",{terms})')
+        ws.cell(r, rate_idx,
+                f'=IF($B{r}="","",IF(($C{r}-${na_l}{r})=0,"—",${pass_l}{r}/($C{r}-${na_l}{r})))')
+        for c in range(1, ncols + 1):
             cell = ws.cell(r, c)
             cell.font = F(10)
             cell.alignment = AL("left" if c == 2 else "center", "center")
-        ws.cell(r, 8).number_format = "0.0%"
+        ws.cell(r, rate_idx).number_format = "0.0%"
         ws.row_dimensions[r].height = 20
 
     # Chỉ kẻ viền cho dòng đã có tên nhóm → bảng gọn khít, không lộ ô trống phía dưới
-    ws.conditional_formatting.add(f"A{first}:H{last}", FormulaRule(
+    ws.conditional_formatting.add(f"A{first}:{last_letter}{last}", FormulaRule(
         formula=[f'$B{first}<>""'], border=BORDER, stopIfTrue=False))
 
     # Conditional formatting: ≥80% xanh, 50–79% vàng, <50% đỏ (dùng P_CF để lên bgColor)
-    rng = f"H{first}:H{last}"
+    rng = f"{rate_l}{first}:{rate_l}{last}"
     ws.conditional_formatting.add(rng, CellIsRule(
         operator="greaterThanOrEqual", formula=["0.8"], fill=P_CF("FFC6EFCE")))
     ws.conditional_formatting.add(rng, CellIsRule(
@@ -705,11 +769,11 @@ def _sheet_groups(ws, project, date, last_row, stats, *, unified: bool = False):
     ws.conditional_formatting.add(rng, CellIsRule(
         operator="lessThan", formula=["0.5"], fill=P_CF("FFFFC7CE")))
     # nhóm chưa có kết quả nào → tô vàng cảnh báo
-    ws.conditional_formatting.add(f"B{first}:G{last}", FormulaRule(
-        formula=[f'AND($B{first}<>"",$C{first}=$G{first})'],
+    ws.conditional_formatting.add(f"B{first}:{unass_l}{last}", FormulaRule(
+        formula=[f'AND($B{first}<>"",$C{first}=${unass_l}{first})'],
         fill=P_CF(YELLOW), stopIfTrue=False))
 
-    page(ws, "H", last, 6, f"A{first}", landscape=False)
+    page(ws, last_letter, last, 6, f"A{first}", landscape=False)
 
 
 # ---------------------------------------------------------------- sheet 4

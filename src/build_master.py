@@ -24,7 +24,7 @@ from .theme import (AUTOFILL, BORDER, F, NAVY, P, P_CF, RESULT_FILL, RESULT_RANK
                     RESULT_VI, ROW_CAP, SEV_FILL, SEV_FONT, SEV_ORDER, WHITE, AL, clip,
                     is_missing, need, sev_levels, YELLOW, MISSING_MARK)
 from .xlsx_util import add_dropdown, cf_level, fit_header_block, fit_height
-from . import config, master_input
+from . import audit_metrics, config, master_input
 
 SURVEY_SHEETS = ["0. Mô tả", "2. Thông tin chung", "3. Danh mục tài sản",
                  "3. Compromise Assessment", "4. VA & Security Audit", "5. Pentest ứng dụng"]
@@ -860,7 +860,43 @@ AUDIT_HDR = ["STT", "Hostname", "IP", "MAC", "Hệ điều hành & phiên bản"
 AUDIT_SUB = [None] * 6 + ["Pass", "Failed", "N/A", "Chưa đánh giá"]
 
 
+def _audit_excel_columns() -> list[str]:
+    """Cột trạng thái hiển thị trên sheet Audit (Master/Audit xlsx) theo config."""
+    return audit_metrics.excel_columns_for_summary(audit_metrics.resolve_summary_columns())
+
+
+def _audit_display_counts(res: Counter, cols: list[str]) -> dict:
+    """Đếm hiển thị: gộp theo merge_into + phần dư (WARNING…) vào Chưa đánh giá."""
+    disp = audit_metrics.display_counts(res, cols)
+    if "UNASSESSED" in disp:
+        sts = audit_metrics.get_statuses()
+        for st in sts:
+            key = st["key"]
+            if key in cols:
+                continue
+            # Đã gộp vào cột hiển thị theo merge_into thì thôi
+            cur, merged = key, False
+            for _ in range(5):
+                nxt = st.get("merge_into") if cur == key else None
+                st_cur = audit_metrics.status_by_key(cur, sts)
+                nxt = st_cur.get("merge_into") if st_cur else None
+                if not nxt:
+                    break
+                if nxt in cols:
+                    merged = True
+                    break
+                cur = nxt
+            if not merged:
+                disp["UNASSESSED"] += int(res.get(key, 0))
+        disp["UNASSESSED"] += int(res.get("", 0))
+    return disp
+
+
 def _build_audit_sheet(ws, hosts, checklist, benchmark=""):
+    cols = _audit_excel_columns()
+    n_status = len(cols)
+    pct_col = 7 + n_status
+    last_letter = get_column_letter(pct_col)
     for c, h in enumerate(AUDIT_HDR, 1):
         if h:
             cell = ws.cell(1, c, h)
@@ -868,19 +904,25 @@ def _build_audit_sheet(ws, hosts, checklist, benchmark=""):
             cell.fill = P("FF2E5496")
             cell.alignment = AL("center", "center")
             cell.border = BORDER
-    for c, h in enumerate(AUDIT_SUB, 1):
-        if h:
-            cell = ws.cell(2, c, h)
-            cell.font = F(12, True, WHITE)
-            cell.fill = P("FF2E5496")
-            cell.alignment = AL("center", "center")
-            cell.border = BORDER
+    for j, h in enumerate([audit_metrics.excel_header(k) for k in cols]):
+        cell = ws.cell(2, 7 + j, h)
+        cell.font = F(12, True, WHITE)
+        cell.fill = P("FF2E5496")
+        cell.alignment = AL("center", "center")
+        cell.border = BORDER
+    pct_cell = ws.cell(2, pct_col, "% tuân thủ")
+    pct_cell.font = F(12, True, WHITE)
+    pct_cell.fill = P("FF2E5496")
+    pct_cell.alignment = AL("center", "center")
+    pct_cell.border = BORDER
     ws.merge_cells("A1:A2"); ws.merge_cells("B1:B2"); ws.merge_cells("C1:C2")
     ws.merge_cells("D1:D2"); ws.merge_cells("E1:E2"); ws.merge_cells("F1:F2")
-    ws.merge_cells("G1:J1")
+    ws.merge_cells(start_row=1, start_column=7, end_row=1, end_column=pct_col)
 
-    widths = {"A": 8, "B": 24, "C": 18, "D": 30, "E": 34, "F": 22,
-              "G": 10, "H": 10, "I": 10, "J": 14}
+    widths = {"A": 8, "B": 24, "C": 18, "D": 30, "E": 34, "F": 22}
+    for j, k in enumerate(cols):
+        widths[get_column_letter(7 + j)] = 16 if k == "UNASSESSED" else 11
+    widths[last_letter] = 13
     for k, v in widths.items():
         ws.column_dimensions[k].width = v
     _fit_header(ws, widths, 1, 2)
@@ -888,17 +930,20 @@ def _build_audit_sheet(ws, hosts, checklist, benchmark=""):
     for i, h in enumerate(hosts):
         r = 3 + i
         res = Counter(a.result for a in h.audits)
+        disp = _audit_display_counts(res, cols)
+        metrics = audit_metrics.calc_audit_metrics(res)
         bench = benchmark or (h.benchmark_name or "").strip()
         vals = [i + 1, h.label, h.ip, _mac_cell(h.mac), h.os or "—",
-                bench or need("Tiêu chuẩn đánh giá"),
-                res.get("PASSED", 0), res.get("FAILED", 0) + res.get("ERROR", 0),
-                res.get("N/A", 0),
-                res.get("CAUTION", 0) + res.get("WARNING", 0) + res.get("UNASSESSED", 0) + res.get("", 0)]
+                bench or need("Tiêu chuẩn đánh giá")]
+        vals += [disp.get(k, 0) for k in cols]
+        vals.append(metrics["pass_rate"] if metrics["pass_rate"] is not None else "—")
         for c, v in enumerate(vals, 1):
             cell = ws.cell(r, c, v)
             cell.font = F(11)
             cell.border = BORDER
             cell.alignment = AL("left" if c in (2, 5, 6) else "center", "center")
+            if c == pct_col and isinstance(v, (int, float)):
+                cell.number_format = '0.0"%"'
         if is_missing(ws.cell(r, 6).value):
             ws.cell(r, 6).fill = P(YELLOW)
         elif not benchmark:
@@ -1266,24 +1311,24 @@ def _update_audit_sheet_inplace(ws, hosts, checklist, benchmark="") -> None:
     has_err_col = "lỗi thực thi" in hdr
     has_warn_col = "cảnh báo" in hdr
     has_manual_col = "cần kiểm tra thủ công" in hdr
+    cols = _audit_excel_columns()
 
     for i, h in enumerate(hosts):
         res = Counter(a.result for a in h.audits)
-        n_pass = res.get("PASSED", 0)
+        disp = _audit_display_counts(res, cols)
         n_err = res.get("ERROR", 0)
         n_fail = res.get("FAILED", 0) + (0 if has_err_col else n_err)
         n_warn = res.get("CAUTION", 0) + res.get("WARNING", 0)
-        n_manual = res.get("MANUAL", 0)
-        n_na = res.get("N/A", 0)
-        n_unass = (
-            (0 if has_warn_col else n_warn)
-            + (0 if has_manual_col else n_manual)
-            + res.get("UNASSESSED", 0)
-            + res.get("", 0)
-        )
+        n_manual = res.get("WARNING", 0) + res.get("MANUAL", 0)
+        n_unass = disp.get("UNASSESSED", 0)
+        if has_warn_col and "CAUTION" not in cols:
+            n_unass -= n_warn
+        if has_manual_col and "WARNING" not in cols:
+            n_unass -= res.get("WARNING", 0) + res.get("MANUAL", 0)
+        n_unass = max(n_unass, 0)
         total = len(h.audits)
-        denom = max(total - n_na, 0)
-        pct = round(n_pass / denom * 100, 1) if denom > 0 else 0.0
+        _m = audit_metrics.calc_audit_metrics(res)
+        pct = _m["pass_rate"] if _m["pass_rate"] is not None else 0.0
 
         r = by_ip_row.get(h.ip) or by_hn_row.get(_norm(h.label))
         if r is None:
@@ -1303,19 +1348,20 @@ def _update_audit_sheet_inplace(ws, hosts, checklist, benchmark="") -> None:
                     cell.border = BORDER
                     cell.alignment = AL("left" if k in ("hostname", "hệ điều hành & phiên bản", "tiêu chuẩn đánh giá") else "center", "center")
 
-        metrics = {
-            "pass": n_pass,
-            "đạt": n_pass,
+        metrics = {audit_metrics.column_label(k).lower(): disp.get(k, 0) for k in cols}
+        metrics.update({
+            "pass": disp.get("PASSED", 0),
+            "đạt": disp.get("PASSED", 0),
             "failed": n_fail,
             "không đạt": n_fail,
             "lỗi thực thi": n_err,
-            "cảnh báo": n_warn,
+            "cảnh báo": disp.get("CAUTION", n_warn),
             "cần kiểm tra thủ công": n_manual,
-            "n/a": n_na,
+            "n/a": disp.get("N/A", res.get("N/A", 0)),
             "chưa đánh giá": n_unass,
             "tổng tiêu chí": total,
             "% tuân thủ": pct,
-        }
+        })
         for k, val in metrics.items():
             col = hdr.get(k)
             if col is not None:

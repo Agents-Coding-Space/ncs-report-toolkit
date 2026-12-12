@@ -89,6 +89,42 @@ DEFAULTS: dict = {
         # → mặc định không tạo (bật True nếu vẫn muốn sheet tổng hợp này).
         "include_failed_detail": False,
     },
+    # Schema trạng thái Audit động (v2.0.3): cột kết quả trong các bảng tổng kết
+    # sinh theo `summary_columns`; thêm trạng thái mới chỉ cần khai báo ở đây.
+    # Tỉ lệ Đạt thống nhất = Đạt / (Tổng - Không áp dụng) (xem audit_metrics).
+    "audit": {
+        "statuses": [
+            {"key": "PASSED", "label": "Đạt",
+             "aliases": ["Đạt", "Pass", "Passed", "PASSED"],
+             "exclude_from_denom": False,
+             "fill": "FFC6EFCE", "font": "FF006100"},
+            {"key": "FAILED", "label": "Không đạt",
+             "aliases": ["Không đạt", "Fail", "Failed", "FAILED"],
+             "exclude_from_denom": False,
+             "fill": "FFFFC7CE", "font": "FF9C0006"},
+            {"key": "CAUTION", "label": "Cảnh báo",
+             "aliases": ["Cảnh báo", "Caution", "CAUTION"],
+             "exclude_from_denom": False,
+             "fill": "FFFFE699", "font": "FF833C00"},
+            {"key": "WARNING", "label": "Cần kiểm tra thủ công",
+             "aliases": ["Cần kiểm tra thủ công", "Warning", "WARNING", "Manual"],
+             "exclude_from_denom": False,
+             "fill": "FFFFEB9C", "font": "FF9C6500"},
+            {"key": "ERROR", "label": "Lỗi thực thi",
+             "aliases": ["Lỗi thực thi", "Error", "ERROR"],
+             "exclude_from_denom": False, "merge_into": "FAILED",
+             "fill": "FFF8CBAD", "font": "FF833C00"},
+            {"key": "N/A", "label": "Không áp dụng",
+             "aliases": ["Không áp dụng", "N/A", "NA"],
+             "exclude_from_denom": True,
+             "fill": "FFF2F2F2", "font": "FF595959"},
+            {"key": "UNASSESSED", "label": "Chưa đánh giá",
+             "aliases": ["Chưa đánh giá", "Unassessed", "UNASSESSED", "Chưa có kết luận"],
+             "exclude_from_denom": False,
+             "fill": "FFF2F2F2", "font": "FF595959"},
+        ],
+        "summary_columns": ["PASSED", "FAILED"],
+    },
     # Báo cáo Word / PDF
     "report": {
         "show_warning": False,
@@ -201,6 +237,19 @@ def apply() -> None:
     theme.RESULT_FILL.update({k: tuple(v) for k, v in st["result_fill"].items()})
     theme.RESULT_FILL.setdefault("CAUTION", ("FFFFE699", "FF833C00"))
     theme.RESULT_FILL.setdefault("UNASSESSED", ("FFF2F2F2", "FF595959"))
+    # Schema Audit động ghi đè nhãn/màu theo từng trạng thái (kể cả key tự thêm)
+    for _st in (CFG.get("audit") or {}).get("statuses") or []:
+        if not isinstance(_st, dict):
+            continue
+        _k = str(_st.get("key") or "").strip()
+        if not _k:
+            continue
+        if _st.get("label"):
+            theme.RESULT_VI[_k] = str(_st["label"])
+        if _st.get("fill") or _st.get("font"):
+            _old = theme.RESULT_FILL.get(_k, ("FFFFFFFF", "FF000000"))
+            theme.RESULT_FILL[_k] = (str(_st.get("fill") or _old[0]),
+                                     str(_st.get("font") or _old[1]))
     theme.MAX_CELL = int(st["max_cell"])
 
     ov = CFG.get("overrides") or {}

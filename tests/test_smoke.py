@@ -333,8 +333,8 @@ def main() -> int:
                 h7 = str(ws.cell(7, 8).value or "")
                 if "SUM(" in h7.upper():
                     fails.append(f"cột H 'Tỉ lệ Pass' không được cộng dồn %: {h7[:90]}")
-                if "$D7/($D7+$E7)" not in h7:
-                    fails.append(f"cột H7 phải = D7/(D7+E7): {h7[:90]}")
+                if "$D7/($C7-$F7)" not in h7:
+                    fails.append(f"cột H7 phải = D7/(C7-F7) (Đạt/(Tổng-Không áp dụng)): {h7[:90]}")
             b8 = str(ws.cell(8, 2).value or "")
             if "INDEX(" not in b8 or "MATCH(ROW()-7" not in b8:
                 fails.append(f"Tổng hợp nhóm phải dùng INDEX/MATCH(ROW()-7): {b8[:90]}")

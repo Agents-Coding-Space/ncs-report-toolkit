@@ -153,10 +153,10 @@ def main() -> int:
                 total_row = next((r for r in srows if str(r[0]).startswith("TỔNG")), None)
                 if total_row is None:
                     fails.append(f"thiếu dòng TỔNG TOÀN DỰ ÁN trong Summary: {srows}")
-                elif list(total_row[1:]) != [7, 3, 42.9, 2, 28.6, 1, 14.3, 1, 14.3]:
+                elif list(total_row[1:]) != [7, 3, 42.9, 2, 28.6, 1, 14.3, 1, 14.3, 6, 50.0]:
                     fails.append(f"tổng thống kê sai (tổng/Đạt/%/Không đạt/%/N/A/%/Khác/%): {total_row}")
                 grp_a = next((r for r in srows if r[0] == "Hệ thống A"), None)
-                if grp_a is not None and list(grp_a[1:]) != [3, 1, 33.3, 1, 33.3, 1, 33.3, 0, 0.0]:
+                if grp_a is not None and list(grp_a[1:]) != [3, 1, 33.3, 1, 33.3, 1, 33.3, 0, 0.0, 2, 50.0]:
                     fails.append(f"thống kê Hệ thống A sai: {grp_a}")
             finally:
                 wb.close()
@@ -230,7 +230,8 @@ def main() -> int:
                 data = json.loads(jpath.read_text(encoding="utf-8"))
                 if len(data.get("rows") or []) != 7:
                     fails.append(f"JSON masked phải có 7 dòng Audit: {data.get('rows')}")
-                if data.get("summary", {}).get("total", {}).get("counts") != \
+                _counts = data.get("summary", {}).get("total", {}).get("counts") or {}
+                if {k: _counts.get(k) for k in ("Đạt", "Không đạt", "N/A", "Khác")} != \
                         {"Đạt": 3, "Không đạt": 2, "N/A": 1, "Khác": 1}:
                     fails.append(f"summary JSON masked sai: {data.get('summary')}")
                 blob = jpath.read_text(encoding="utf-8") + mpath.read_text(encoding="utf-8")

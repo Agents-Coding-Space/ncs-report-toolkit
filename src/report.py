@@ -23,7 +23,7 @@ from docx.shared import Pt, RGBColor
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-from . import cvss, master_input, theme
+from . import audit_metrics, cvss, master_input, theme
 from .theme import (PRIO_FILL, PRIO_FONT, PRIO_LABEL, RESULT_RANK, RESULT_VI)
 
 # ---------------------------------------------------------------- helpers
@@ -490,7 +490,43 @@ def _rollup_host(host, checklist) -> list[tuple]:
     ]
 
 
-def _host_stats(hosts, checklist, groups=None):
+def _extra_status_cols(cols: list[str]) -> list[str]:
+    """Các cột trạng thái hiện thêm ngoài PASSED/FAILED (vd CAUTION, custom)."""
+    return [c for c in cols if c not in ("PASSED", "FAILED")]
+
+
+def _status_fill(key: str) -> str:
+    st = audit_metrics.status_by_key(key)
+    fill = (st or {}).get("fill") or (RESULT_STYLE.get(key, (None,))[0])
+    return str(fill)[-6:] if fill else "FFE699"
+
+
+def _insert_extra_status_cols(tbl, *, header_row_idx: int, after_col: int,
+                              expected_cells: int, extras: list[str],
+                              new_w: int, shrink_col: int,
+                              merge_header_row0: bool = False) -> int:
+    """Chèn lần lượt các cột trạng thái phụ sau cột Failed. Trả về số cột đã chèn.
+
+    Chỉ chèn khi bảng đang có đúng số ô kỳ vọng (tránh chèn trùng lên mẫu đã
+    có sẵn cột phụ). Header mới dùng nhãn tiếng Việt từ schema + màu nền của
+    trạng thái (CAUTION giữ màu cam mẫu cũ SUMMARY_WARN_HDR_FILL).
+    """
+    inserted = 0
+    for key in extras:
+        if len(tbl.rows[header_row_idx].cells) != expected_cells + inserted:
+            break
+        _insert_table_col(tbl, after_col=after_col + inserted, shrink_col=shrink_col,
+                          new_w=new_w, merge_header_row0=merge_header_row0)
+        cell = tbl.rows[header_row_idx].cells[after_col + 1 + inserted]
+        set_cell(cell, audit_metrics.column_label(key), bold=True,
+                 align=WD_ALIGN_PARAGRAPH.CENTER)
+        shade_cell(cell, SUMMARY_WARN_HDR_FILL if key == "CAUTION" else _status_fill(key))
+        _text_color(cell, "FFFFFF")
+        inserted += 1
+    return inserted
+
+
+def _host_stats(hosts, checklist, groups=None, cols: list[str] | None = None):
     """Thống kê theo host.
 
     crit/high/med/low = số NHÓM nguyên nhân (MC-xx) ảnh hưởng host đó — khớp bảng
@@ -501,6 +537,7 @@ def _host_stats(hosts, checklist, groups=None):
     for g in (groups or []):
         for ip in g.get("hosts") or []:
             by_host[ip][_level(g)] += 1
+    cols_eff = list(cols) if cols else audit_metrics.resolve_summary_columns()
     out = {}
     for h in hosts:
         cnt = Counter(v.severity for v in h.vulns)
@@ -509,7 +546,7 @@ def _host_stats(hosts, checklist, groups=None):
         n_pass = res.get("PASSED", 0)
         n_fail = res.get("FAILED", 0) + res.get("ERROR", 0)
         n_caut = res.get("CAUTION", 0)
-        total = n_pass + n_fail
+        _m = audit_metrics.calc_audit_metrics(res)
         out[h.ip] = {
             "crit": gc.get("Nghiêm trọng", 0), "high": gc.get("Cao", 0),
             "med": gc.get("Trung bình", 0), "low": gc.get("Thấp", 0),
@@ -518,7 +555,10 @@ def _host_stats(hosts, checklist, groups=None):
             "raw_med": cnt.get(2, 0), "raw_low": cnt.get(1, 0), "raw_info": cnt.get(0, 0),
             "pass": n_pass, "fail": n_fail, "caution": n_caut, "na": res.get("N/A", 0),
             "warn": res.get("WARNING", 0) + res.get("", 0),
-            "rate": f"{n_pass / total * 100:.1f}%" if total else "—",
+            "counts": dict(res),
+            "disp": audit_metrics.display_counts(res, cols_eff),
+            "metrics": _m,
+            "rate": _m["pass_rate_str"],
         }
     return out
 
@@ -609,7 +649,7 @@ def _family_of_heading(text: str) -> str:
 
 # ---------------------------------------------------------------- main
 def build(ctx: dict, out_docx: Path, template: Path,
-          show_warning: bool | None = None) -> dict:
+          show_warning: bool | None = None, audit_cols: str | list[str] | None = None) -> dict:
     project = ctx["project"]
     date = ctx["date"]
     hosts = ctx["hosts"]
@@ -617,13 +657,19 @@ def build(ctx: dict, out_docx: Path, template: Path,
     checklist = ctx["checklist"]
     meta = ctx.get("meta", {})
     show_warn = bool(ctx.get("show_warning", False)) if show_warning is None else bool(show_warning)
+    if audit_cols is None:
+        audit_cols = ctx.get("audit_cols")
+    cols = audit_metrics.resolve_summary_columns(audit_cols, show_warning=show_warn)
+    ctx["audit_cols"] = cols
 
     doc = Document(str(template))
-    stats = _host_stats(hosts, checklist, groups)
+    stats = _host_stats(hosts, checklist, groups, cols=cols)
     tot = Counter()
+    tot_counts: Counter = Counter()
     for s in stats.values():
         for k in ("pass", "fail", "caution", "na", "warn"):
             tot[k] += s[k]
+        tot_counts.update(s.get("counts") or {})
     # VA đếm theo nhóm nguyên nhân (1 nhóm = 1 dòng ở Mục 4.2), không cộng dồn per-host
     for g in groups:
         key = {"Nghiêm trọng": "crit", "Cao": "high", "Trung bình": "med",
@@ -631,15 +677,19 @@ def build(ctx: dict, out_docx: Path, template: Path,
         if key:
             tot[key] += 1
 
+    tot["disp"] = audit_metrics.display_counts(tot_counts, cols)  # type: ignore[assignment]
+    tot["metrics"] = audit_metrics.calc_audit_metrics(tot_counts)  # type: ignore[assignment]
+    tot["counts"] = dict(tot_counts)  # type: ignore[assignment]
+
     _fill_metadata(doc, meta, project, date, hosts, _cvss_label(groups))
     _fill_scope(doc, hosts)
-    _fill_summary(doc, hosts, stats, tot, show_warning=show_warn)
+    _fill_summary(doc, hosts, stats, tot, show_warning=show_warn, cols=cols)
     _fill_va_overview(doc, hosts, stats, tot)
     _fill_va_list(doc, groups)
     _fill_finding_cards(doc, groups)
     _fill_audit_overview(doc, hosts, stats)
-    _fill_group_stats(doc, hosts, checklist)
-    _fill_per_host_blocks(doc, hosts, checklist, stats, show_warning=show_warn)
+    _fill_group_stats(doc, hosts, checklist, cols=cols)
+    _fill_per_host_blocks(doc, hosts, checklist, stats, show_warning=show_warn, cols=cols)
     _fill_roadmap(doc, groups)
     _fill_conclusion(doc, meta, hosts, groups, stats, tot)
     _fill_appendix(doc, hosts, checklist)
@@ -927,21 +977,22 @@ def _insert_table_col(tbl, after_col: int, shrink_col: int, new_w: int,
             tr.insert(list(tr).index(target_tc) + 1, new_tc)
 
 
-def _fill_summary(doc, hosts, stats, tot, show_warning: bool = False):
+def _fill_summary(doc, hosts, stats, tot, show_warning: bool = False, cols: list[str] | None = None):
+    cols = list(cols) if cols else audit_metrics.resolve_summary_columns(show_warning=show_warning)
+    extras = _extra_status_cols(cols)
+    tot_disp = tot.get("disp") or {}
     tbls = find_tables(doc, "Phạm vi tổng hợp")
     if tbls:
         t = tbls[0]
-        if show_warning and len(t.rows) >= 3 and len(t.rows[1].cells) == 6:
-            _insert_table_col(t, after_col=5, shrink_col=0, new_w=950, merge_header_row0=True)
-            set_cell(t.rows[1].cells[6], "Cảnh báo", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
-            shade_cell(t.rows[1].cells[6], SUMMARY_WARN_HDR_FILL)
-            _text_color(t.rows[1].cells[6], "FFFFFF")
         if len(t.rows) >= 3:
+            _insert_extra_status_cols(t, header_row_idx=1, after_col=5, expected_cells=6,
+                                      extras=extras, new_w=950, shrink_col=0,
+                                      merge_header_row0=True)
             row = t.rows[2]
             vals = [f"Toàn bộ {len(hosts)} thiết bị/máy chủ", tot["crit"], tot["high"],
-                    tot["med"], tot["pass"], tot["fail"]]
-            if show_warning:
-                vals.append(tot["caution"])
+                    tot["med"], tot_disp.get("PASSED", tot["pass"]),
+                    tot_disp.get("FAILED", tot["fail"])]
+            vals += [tot_disp.get(k, 0) for k in extras]
             for i, v in enumerate(vals):
                 if i < len(row.cells):
                     set_cell(row.cells[i], v,
@@ -950,19 +1001,21 @@ def _fill_summary(doc, hosts, stats, tot, show_warning: bool = False):
     tbls = find_tables(doc, "Thiết bị / Máy chủ")
     if tbls:
         t = tbls[0]
-        if show_warning and len(t.rows) >= 2 and len(t.rows[1].cells) == 8:
-            _insert_table_col(t, after_col=6, shrink_col=1, new_w=700, merge_header_row0=True)
-            set_cell(t.rows[1].cells[7], "Cảnh báo", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
-            shade_cell(t.rows[1].cells[7], SUMMARY_WARN_HDR_FILL)
-            _text_color(t.rows[1].cells[7], "FFFFFF")
+        inserted = 0
+        if len(t.rows) >= 2:
+            inserted = _insert_extra_status_cols(
+                t, header_row_idx=1, after_col=6, expected_cells=8,
+                extras=extras, new_w=700, shrink_col=1, merge_header_row0=True)
+            if not inserted and len(t.rows[1].cells) > 8:
+                inserted = len(t.rows[1].cells) - 8
         rows = ensure_rows(t, len(hosts), keep=2, template_idx=2)
-        link_col = 8 if show_warning else 7
+        link_col = 7 + inserted
         for i, (row, h) in enumerate(zip(rows, hosts), 1):
             s = stats[h.ip]
+            disp = s.get("disp") or {}
             vals = [i, f"{h.label} / {h.ip}", s["crit"], s["high"], s["med"],
-                    s["pass"], s["fail"]]
-            if show_warning:
-                vals.append(s["caution"])
+                    disp.get("PASSED", s["pass"]), disp.get("FAILED", s["fail"])]
+            vals += [disp.get(k, 0) for k in extras]
             vals.append(None)
             for c, v in enumerate(vals):
                 if c < len(row.cells) and v is not None:
@@ -1409,7 +1462,7 @@ def _ordered_groups(agg, hosts, checklist):
     return items
 
 
-def _fill_group_stats(doc, hosts, checklist):
+def _fill_group_stats(doc, hosts, checklist, cols: list[str] | None = None):
     t = None
     in_stats = False
     for _, kind, obj in _iter_body(doc):
@@ -1431,29 +1484,39 @@ def _fill_group_stats(doc, hosts, checklist):
                 break
     if t is None:
         return
+    cols = list(cols) if cols else audit_metrics.resolve_summary_columns()
+    extras = _extra_status_cols(cols)
+    _insert_extra_status_cols(t, header_row_idx=0, after_col=3, expected_cells=5,
+                              extras=extras, new_w=1177, shrink_col=1)
     agg = _group_stats(hosts, checklist)
     items = _ordered_groups(agg, hosts, checklist)
     rows = ensure_rows(t, len(items) + 1, keep=1, template_idx=1)
-    tp = tf = 0
+    tot_res: Counter = Counter()
     for i, (row, (grp, res)) in enumerate(zip(rows, items), 1):
-        npass = res.get("PASSED", 0)
-        nfail = res.get("FAILED", 0) + res.get("ERROR", 0)
-        tp += npass
-        tf += nfail
-        total = npass + nfail
-        vals = [i, grp, npass, nfail, f"{npass / total * 100:.1f}%" if total else "—"]
+        tot_res.update(res)
+        disp = audit_metrics.display_counts(res, cols)
+        _m = audit_metrics.calc_audit_metrics(res)
+        vals = ([i, grp, disp.get("PASSED", 0), disp.get("FAILED", 0)]
+                + [disp.get(k, 0) for k in extras] + [_m["pass_rate_str"]])
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
-        # SAMPLE T15: PASSED 92D050, FAILED + Tỉ lệ FBE2D5
-        shade_cell(row.cells[2], "92D050")
-        shade_cell(row.cells[3], "FBE2D5")
-        shade_cell(row.cells[4], "FBE2D5")
+        # SAMPLE T15: PASSED 92D050, FAILED + Tỉ lệ FBE2D5; cột phụ tô màu trạng thái
+        if len(row.cells) > 4:
+            shade_cell(row.cells[2], "92D050")
+            shade_cell(row.cells[3], "FBE2D5")
+            for j, k in enumerate(extras):
+                if 4 + j < len(row.cells):
+                    shade_cell(row.cells[4 + j],
+                               SUMMARY_WARN_HDR_FILL if k == "CAUTION" else _status_fill(k))
+            shade_cell(row.cells[4 + len(extras)], "FBE2D5")
     if len(rows) > len(items):
         row = rows[len(items)]
-        total = tp + tf
-        vals = ["", "Tổng cộng", tp, tf, f"{tp / total * 100:.1f}%" if total else "—"]
+        disp_t = audit_metrics.display_counts(tot_res, cols)
+        _mt = audit_metrics.calc_audit_metrics(tot_res)
+        vals = (["", "Tổng cộng", disp_t.get("PASSED", 0), disp_t.get("FAILED", 0)]
+                + [disp_t.get(k, 0) for k in extras] + [_mt["pass_rate_str"]])
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v, bold=True,
@@ -1462,7 +1525,8 @@ def _fill_group_stats(doc, hosts, checklist):
 
 
 # ---------------------------------------------------------------- 9. per-host 5.3
-def _fill_per_host_blocks(doc, hosts, checklist, stats, show_warning: bool = False):
+def _fill_per_host_blocks(doc, hosts, checklist, stats, show_warning: bool = False,
+                          cols: list[str] | None = None):
     """§5.2 / §5.3: 3 khối mẫu. Dùng đúng số host, xoá/thêm khối."""
     if not hosts:
         return
@@ -1500,13 +1564,14 @@ def _fill_per_host_blocks(doc, hosts, checklist, stats, show_warning: bool = Fal
     # bản đồ host → nhãn phụ lục (A.1, A.2, …, B.1, C.1 …)
     appendix_of = _appendix_of(hosts)
 
+    cols_eff = list(cols) if cols else audit_metrics.resolve_summary_columns(show_warning=show_warning)
     _fill_one_host_block(doc, proto, hosts[0], checklist, group_names, 1,
-                         appendix_of, prefix=prefix, show_warning=show_warning)
+                         appendix_of, prefix=prefix, show_warning=show_warning, cols=cols_eff)
     cursor = proto[-1]
     for n, h in enumerate(hosts[1:], 2):
         new_els = clone_block(proto, after=cursor)
         _fill_one_host_block(doc, new_els, h, checklist, group_names, n,
-                             appendix_of, prefix=prefix, show_warning=show_warning)
+                             appendix_of, prefix=prefix, show_warning=show_warning, cols=cols_eff)
         cursor = new_els[-1]
 
 
@@ -1556,7 +1621,8 @@ def _set_appendix_note(p: Paragraph, apx_label: str) -> None:
 
 
 def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_of,
-                         prefix: str = "5.2", show_warning: bool = False):
+                         prefix: str = "5.2", show_warning: bool = False,
+                         cols: list[str] | None = None):
     p = Paragraph(els[0], doc)
     _set_para_text(p, f"{prefix}.{seq}. Máy chủ ")
     # Không set size: để cả dòng kế thừa style Normal, tránh lệch cỡ chữ với phần tiêu đề
@@ -1572,9 +1638,11 @@ def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_o
             delete_element(els[1])
 
     tbl = Table(els[2], doc)
-    if show_warning and len(tbl.rows) >= 1 and len(tbl.rows[0].cells) == 5:
-        _insert_table_col(tbl, after_col=3, shrink_col=1, new_w=1177, merge_header_row0=False)
-        set_cell(tbl.rows[0].cells[4], "Cảnh báo", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    cols = list(cols) if cols else audit_metrics.resolve_summary_columns(show_warning=show_warning)
+    extras = _extra_status_cols(cols)
+    if len(tbl.rows) >= 1:
+        _insert_extra_status_cols(tbl, header_row_idx=0, after_col=3, expected_cells=5,
+                                  extras=extras, new_w=1177, shrink_col=1)
 
     per = defaultdict(Counter)
     for crit, res in _rollup_host(host, checklist):
@@ -1582,35 +1650,34 @@ def _fill_one_host_block(doc, els, host, checklist, group_names, seq, appendix_o
         per[grp][res] += 1
     host_groups = [g for g, _ in _ordered_groups(per, [host], checklist)] or list(group_names)
     rows = ensure_rows(tbl, len(host_groups) + 1, keep=1, template_idx=1)
-    tp = tf = tc = 0
+    tot_res: Counter = Counter()
     for i, (row, grp) in enumerate(zip(rows, host_groups), 1):
         res = per.get(grp, Counter())
-        npass = res.get("PASSED", 0)
-        nfail = res.get("FAILED", 0) + res.get("ERROR", 0)
-        ncaut = res.get("CAUTION", 0)
-        tp += npass
-        tf += nfail
-        tc += ncaut
-        total = npass + nfail
-        rate = f"{npass / total * 100:.1f}%" if total else "—"
-        vals = [i, grp, npass, nfail, ncaut, rate] if show_warning else [i, grp, npass, nfail, rate]
+        tot_res.update(res)
+        disp = audit_metrics.display_counts(res, cols)
+        _m = audit_metrics.calc_audit_metrics(res)
+        vals = ([i, grp, disp.get("PASSED", 0), disp.get("FAILED", 0)]
+                + [disp.get(k, 0) for k in extras] + [_m["pass_rate_str"]])
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v,
                          align=WD_ALIGN_PARAGRAPH.CENTER if c != 1 else None)
-        shade_cell(row.cells[2], "92D050")
-        shade_cell(row.cells[3], "FBE2D5")
-        if show_warning and len(row.cells) > 5:
-            shade_cell(row.cells[4], "FFE699")
-            _text_color(row.cells[4], "833C00")
-            shade_cell(row.cells[5], "FBE2D5")
-        else:
-            shade_cell(row.cells[4], "FBE2D5")
+        if len(row.cells) > 4:
+            shade_cell(row.cells[2], "92D050")
+            shade_cell(row.cells[3], "FBE2D5")
+            for j, k in enumerate(extras):
+                if 4 + j < len(row.cells):
+                    shade_cell(row.cells[4 + j],
+                               "FFE699" if k == "CAUTION" else _status_fill(k))
+                    if k == "CAUTION":
+                        _text_color(row.cells[4 + j], "833C00")
+            shade_cell(row.cells[4 + len(extras)], "FBE2D5")
     if len(rows) > len(host_groups):
         row = rows[len(host_groups)]
-        total = tp + tf
-        rate_tot = f"{tp / total * 100:.1f}%" if total else "—"
-        vals = ["", "Tổng cộng", tp, tf, tc, rate_tot] if show_warning else ["", "Tổng cộng", tp, tf, rate_tot]
+        disp_t = audit_metrics.display_counts(tot_res, cols)
+        _mt = audit_metrics.calc_audit_metrics(tot_res)
+        vals = (["", "Tổng cộng", disp_t.get("PASSED", 0), disp_t.get("FAILED", 0)]
+                + [disp_t.get(k, 0) for k in extras] + [_mt["pass_rate_str"]])
         for c, v in enumerate(vals):
             if c < len(row.cells):
                 set_cell(row.cells[c], v, bold=True,
@@ -1732,8 +1799,14 @@ def _fill_conclusion(doc, meta, hosts, groups, stats, tot):
                 _append_p(line, highlight=False)
         return
 
-    total_audit = tot["pass"] + tot["fail"]
-    rate = f"{tot['pass'] / total_audit * 100:.1f}%" if total_audit else "—"
+    _m = tot.get("metrics") if hasattr(tot, "get") else None
+    if not _m:
+        _m = audit_metrics.calc_audit_metrics(
+            tot.get("counts") or {"PASSED": tot["pass"], "FAILED": tot["fail"],
+                                   "N/A": tot.get("na", 0), "CAUTION": tot.get("caution", 0),
+                                   "WARNING": tot.get("warn", 0)})
+    total_audit = _m["applicable"]
+    rate = _m["pass_rate_str"]
     total_va = tot["crit"] + tot["high"] + tot["med"] + tot["low"]
     summary = (
         f"Qua đánh giá an toàn thông tin trên {len(hosts)} máy chủ, hệ thống ghi nhận "
